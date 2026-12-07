@@ -537,11 +537,24 @@ struct PopoverView: View {
 
                     HStack(spacing: 8) {
                         Button(action: { controller.sharePresetViaWeb(item) }) {
-                            Label("Copy Web Link", systemImage: "link")
-                                .font(.system(size: 10.5))
+                            if controller.isCreatingWebLinkForPresetId == item.id {
+                                HStack(spacing: 5) {
+                                    ProgressView().controlSize(.mini)
+                                    Text("Creating link...")
+                                        .font(.system(size: 10.5))
+                                }
+                            } else if controller.copiedWebLinkPresetId == item.id {
+                                Label("Copied!", systemImage: "checkmark")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundColor(.green)
+                            } else {
+                                Label("Copy Web Link", systemImage: "link")
+                                    .font(.system(size: 10.5))
+                            }
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.mini)
+                        .disabled(controller.isCreatingWebLinkForPresetId == item.id)
                         .help("Start via https://guest.tenuo.ai and copy a browser link for a teammate")
 
                         if isOn {

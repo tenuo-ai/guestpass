@@ -47,6 +47,8 @@ final class GuestpassController: ObservableObject {
     @Published var sessionError: String?
     @Published var countdownText: String = ""
     @Published var sharedWebLink: String?
+    @Published var isCreatingWebLinkForPresetId: String?
+    @Published var copiedWebLinkPresetId: String?
     @Published var lastReceiptPath: String?
     @Published var lastRootKey: String?
     @Published var receiptVerificationOutput: String?
@@ -89,6 +91,8 @@ final class GuestpassController: ObservableObject {
     private var sessionDiscoveryTimer: Timer?
     private var externalSessionMisses: Int = 0
     private var autoInviteWebGuest: Bool = false
+    private var sessionUsesWebBridge: Bool = false
+    private var copiedFeedbackTask: Task<Void, Never>?
 
     private var pairProcess: Process?
     private var pairStdin: FileHandle?
@@ -849,9 +853,61 @@ final class GuestpassController: ObservableObject {
     }
 
     /// Starts a preset with `--via https://guest.tenuo.ai` and copies a ready-to-send
-    /// 15-minute browser link directly to the clipboard.
+    /// 15-minute browser link directly to the clipboard. If the preset is already
+    /// running with the web bridge, reuses the live session immediately.
     func sharePresetViaWeb(_ item: PresetItem) {
+        if activePresetId == item.id, sessionUsesWebBridge, let desc = controlDescriptor {
+            if let existing = sharedWebLink, !existing.isEmpty {
+                copyToClipboard(existing)
+                flashCopiedWebLink(presetId: item.id)
+                return
+            }
+            let gen = sessionGeneration
+            isCreatingWebLinkForPresetId = item.id
+            Task {
+                await createAndCopyWebLink(desc, presetId: item.id, generation: gen)
+            }
+            return
+        }
         startSession(preset: item, viaWebBridge: true)
+    }
+
+    private func flashCopiedWebLink(presetId: String) {
+        copiedFeedbackTask?.cancel()
+        copiedWebLinkPresetId = presetId
+        copiedFeedbackTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled, self?.copiedWebLinkPresetId == presetId else { return }
+            self?.copiedWebLinkPresetId = nil
+        }
+    }
+
+    private func createAndCopyWebLink(_ desc: ControlDescriptor, presetId: String, generation: Int) async {
+        let resp = await sendActionReturningJSON(desc, body: [
+            "op": "invite",
+            "name": "Web guest",
+            "all": true,
+            "seconds": 900,
+            "depth": 0,
+        ])
+        guard generation == sessionGeneration else { return }
+        if isCreatingWebLinkForPresetId == presetId {
+            isCreatingWebLinkForPresetId = nil
+        }
+        if let link = resp?["link"] as? String, !link.isEmpty {
+            sharedWebLink = link
+            copyToClipboard(link)
+            flashCopiedWebLink(presetId: presetId)
+            sendNotification(
+                title: "Web guestpass link copied",
+                body: "Paste the link to your teammate. Approve them here when they open it."
+            )
+        } else {
+            let detail = (resp?["error_description"] as? String)
+                ?? (resp?["error"] as? String)
+                ?? "Could not create web guestpass link."
+            sessionError = detail
+        }
     }
 
     // MARK: - Live Session (`guestpass expose --preset --listen --control-file`)
@@ -878,6 +934,9 @@ final class GuestpassController: ObservableObject {
         let generation = sessionGeneration
         let shutdown = shutdownTask
         isStartingSession = true
+        if viaWebBridge {
+            isCreatingWebLinkForPresetId = preset.id
+        }
         Task {
             await shutdown?.value
             guard self.sessionGeneration == generation else { return }
@@ -890,6 +949,7 @@ final class GuestpassController: ObservableObject {
 
         guard let bin = binaryPath else {
             isStartingSession = false
+            isCreatingWebLinkForPresetId = nil
             sessionError = "guestpass CLI binary not found"
             return
         }
@@ -898,6 +958,10 @@ final class GuestpassController: ObservableObject {
         sessionError = nil
         sharedWebLink = nil
         autoInviteWebGuest = viaWebBridge
+        sessionUsesWebBridge = viaWebBridge
+        if viaWebBridge {
+            isCreatingWebLinkForPresetId = preset.id
+        }
         receiptVerificationOutput = nil
         notifiedPendingIds.removeAll()
         notifiedAskingIds.removeAll()
@@ -957,6 +1021,8 @@ final class GuestpassController: ObservableObject {
                 self.countdownTimer?.invalidate()
                 self.activePresetId = nil
                 self.isStartingSession = false
+                self.isCreatingWebLinkForPresetId = nil
+                self.sessionUsesWebBridge = false
                 self.exposeProcess = nil
                 self.controlDescriptor = nil
                 self.controlFilePath = nil
@@ -981,6 +1047,8 @@ final class GuestpassController: ObservableObject {
             startPollingControlFile(path: ctlPath, generation: gen)
         } catch {
             isStartingSession = false
+            isCreatingWebLinkForPresetId = nil
+            sessionUsesWebBridge = false
             sessionError = "Failed to start guestpass expose: \(error.localizedDescription)"
         }
     }
@@ -1175,6 +1243,20 @@ final class GuestpassController: ObservableObject {
                 self?.updateCountdown()
             }
         }
+        if let path {
+            Task { @MainActor [weak self] in
+                for _ in 0..<60 {
+                    guard let self,
+                          generation == self.sessionGeneration,
+                          self.controlFilePath == path,
+                          self.controlDescriptor == nil
+                    else { return }
+                    await self.pollOnce(controlPath: path, generation: generation)
+                    if self.controlDescriptor != nil { return }
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                }
+            }
+        }
     }
 
     private func pollOnce(controlPath: String?, generation: Int) async {
@@ -1191,20 +1273,8 @@ final class GuestpassController: ObservableObject {
 
             if autoInviteWebGuest {
                 autoInviteWebGuest = false
-                if let resp = await sendActionReturningJSON(desc, body: [
-                    "op": "invite",
-                    "name": "Web guest",
-                    "all": true,
-                    "seconds": 900,
-                    "depth": 0,
-                ]), generation == sessionGeneration, self.controlFilePath == controlPath, let link = resp["link"] as? String {
-                    sharedWebLink = link
-                    copyToClipboard(link)
-                    sendNotification(
-                        title: "Web guestpass link copied",
-                        body: "Paste the link to your teammate. Approve them here when they open it."
-                    )
-                }
+                let presetId = activePresetId ?? ""
+                await createAndCopyWebLink(desc, presetId: presetId, generation: generation)
             }
         }
         guard generation == sessionGeneration,
@@ -1414,7 +1484,12 @@ final class GuestpassController: ObservableObject {
         externalSessionMisses = 0
         isStartingSession = false
         sharedWebLink = nil
+        isCreatingWebLinkForPresetId = nil
+        copiedWebLinkPresetId = nil
+        copiedFeedbackTask?.cancel()
+        copiedFeedbackTask = nil
         autoInviteWebGuest = false
+        sessionUsesWebBridge = false
         controlDescriptor = nil
         controlFilePath = nil
         exposeProcess = nil
