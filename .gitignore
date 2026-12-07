@@ -5,3 +5,4 @@ target/
 # Diagnosis suite runs (evals/README.md); baselines live in evals/baselines/.
 evals/results/
 __pycache__/
+apps/macos/build/

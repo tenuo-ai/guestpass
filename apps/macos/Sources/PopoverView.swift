@@ -1,0 +1,1409 @@
+import AppKit
+import SwiftUI
+
+let brandAccent = Color(red: 0.73, green: 0.24, blue: 0.13) // #ba3c21
+
+/// Notched boarding-pass mark matching `docs/media/guestpass-logo-light.svg`.
+struct BoardingPassShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let sx = rect.width / 24.0
+        let sy = rect.height / 30.0
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: rect.minX + x * sx, y: rect.minY + y * sy)
+        }
+        var p = Path()
+        p.move(to: pt(0, 0))
+        p.addLine(to: pt(24, 0))
+        p.addLine(to: pt(24, 12))
+        p.addLine(to: pt(20.6, 15))
+        p.addLine(to: pt(24, 18))
+        p.addLine(to: pt(24, 30))
+        p.addLine(to: pt(0, 30))
+        p.addLine(to: pt(0, 18))
+        p.addLine(to: pt(3.4, 15))
+        p.addLine(to: pt(0, 12))
+        p.closeSubpath()
+        return p
+    }
+}
+
+struct BoardingPassMark: View {
+    var height: CGFloat = 26
+
+    var body: some View {
+        let width = height * (24.0 / 30.0)
+        ZStack {
+            BoardingPassShape()
+                .fill(brandAccent)
+            Text("g")
+                .font(.custom("Georgia-Bold", size: height * 0.66))
+                .foregroundColor(.white)
+                .offset(y: -height * 0.04)
+        }
+        .frame(width: width, height: height)
+    }
+}
+
+/// Renders the boarding-pass silhouette as a monochrome template NSImage for the menu bar.
+func makeMenuBarBoardingPassImage(active: Bool) -> NSImage {
+    let size = NSSize(width: 14, height: 17)
+    let img = NSImage(size: size, flipped: true) { rect in
+        let sx = rect.width / 24.0
+        let sy = rect.height / 30.0
+        let path = NSBezierPath()
+        path.move(to: NSPoint(x: 0, y: 0))
+        path.line(to: NSPoint(x: 24 * sx, y: 0))
+        path.line(to: NSPoint(x: 24 * sx, y: 12 * sy))
+        path.line(to: NSPoint(x: 20.6 * sx, y: 15 * sy))
+        path.line(to: NSPoint(x: 24 * sx, y: 18 * sy))
+        path.line(to: NSPoint(x: 24 * sx, y: 30 * sy))
+        path.line(to: NSPoint(x: 0, y: 30 * sy))
+        path.line(to: NSPoint(x: 0, y: 18 * sy))
+        path.line(to: NSPoint(x: 3.4 * sx, y: 15 * sy))
+        path.line(to: NSPoint(x: 0, y: 12 * sy))
+        path.close()
+
+        NSColor.black.setFill()
+        if active {
+            path.fill()
+            let hole = NSBezierPath(ovalIn: NSRect(
+                x: rect.midX - 2.3,
+                y: rect.midY - 2.3,
+                width: 4.6,
+                height: 4.6
+            ))
+            NSGraphicsContext.current?.compositingOperation = .destinationOut
+            hole.fill()
+        } else {
+            path.lineWidth = 1.5
+            NSColor.black.setStroke()
+            path.stroke()
+        }
+        return true
+    }
+    img.isTemplate = true
+    return img
+}
+
+private enum AppTab: String, CaseIterable, Identifiable {
+    case passes = "Passes"
+    case devices = "Devices"
+    case activity = "Activity"
+    var id: String { rawValue }
+}
+
+private enum PassOverlay {
+    case none
+    case addProject
+    case shareMcp
+}
+
+struct PopoverView: View {
+    @ObservedObject var controller: GuestpassController
+
+    @State private var selectedTab: AppTab = .passes
+    @State private var passOverlay: PassOverlay = .none
+    @State private var expandedPresetId: String?
+    @State private var searchText: String = ""
+    @State private var copiedFeedback = false
+    @State private var copiedWebLinkFeedback = false
+    @FocusState private var searchFocused: Bool
+
+    // Add-project form state
+    @State private var newProjectPath: String = ""
+    @State private var newPresetName: String = ""
+    @State private var newReadFiles: String = "package.json"
+    @State private var newListRoot: Bool = true
+    @State private var newEnvInfo: Bool = true
+    @State private var newCommand: String = ""
+    @State private var newGithubRepo: String = ""
+    @State private var newGithubPR: String = ""
+    @State private var newAllowComments: Bool = false
+    @State private var showAdvancedPresetFields: Bool = false
+
+    // Share-local-MCP form state
+    @State private var selectedMcpServer: DiscoveredMcpServer?
+    @State private var manualMcpTools: String = ""
+    @State private var manualMcpAsk: String = ""
+
+    private var filteredPresets: [PresetItem] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if q.isEmpty { return controller.presets }
+        return controller.presets.filter { item in
+            item.displayName.lowercased().contains(q)
+                || item.subtitle.lowercased().contains(q)
+                || item.spec.pills.contains(where: { $0.lowercased().contains(q) })
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            headerBar
+            Divider()
+
+            if let err = controller.sessionError {
+                errorBanner(err)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 10)
+            }
+
+            if let link = controller.incomingWebRequestLink {
+                webRequestBanner(link)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 10)
+            }
+
+            if controller.pendingApprovalCount > 0 {
+                approvalsSection
+                    .padding(.horizontal, 14)
+                    .padding(.top, 10)
+            }
+
+            tabBar
+                .padding(.horizontal, 14)
+                .padding(.top, 10)
+                .padding(.bottom, 6)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    switch selectedTab {
+                    case .passes:
+                        passesTab
+                    case .devices:
+                        devicesTab
+                    case .activity:
+                        activityTab
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+            }
+            .frame(minHeight: 270, maxHeight: 420)
+
+            Divider()
+            footerBar
+        }
+        .frame(width: 364)
+        .onAppear {
+            controller.reloadDiskState()
+        }
+        .onChange(of: controller.hotkeyFocusTick) { _, _ in
+            if controller.pendingApprovalCount == 0 {
+                selectedTab = .passes
+                passOverlay = .none
+                searchFocused = true
+            }
+        }
+        .onChange(of: controller.pairState) { _, newState in
+            if case .confirming = newState {
+                selectedTab = .devices
+            }
+        }
+    }
+
+    // MARK: - Header
+
+    private var headerBar: some View {
+        HStack(spacing: 10) {
+            BoardingPassMark(height: 26)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text("guestpass")
+                    .font(.system(size: 14, weight: .semibold))
+                statusSubtitle
+            }
+
+            Spacer()
+
+            if controller.isSharing || controller.isStartingSession {
+                Button(action: { controller.stopSession() }) {
+                    Label("End Pass", systemImage: "stop.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+                .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+    }
+
+    @ViewBuilder
+    private var statusSubtitle: some View {
+        if controller.pendingApprovalCount > 0 {
+            HStack(spacing: 5) {
+                Circle().fill(Color.orange).frame(width: 6, height: 6)
+                Text("\(controller.pendingApprovalCount) awaiting approval")
+                    .font(.system(size: 11))
+                    .foregroundColor(.orange)
+            }
+        } else if controller.isStartingSession {
+            HStack(spacing: 5) {
+                ProgressView().controlSize(.mini)
+                Text("Starting host...")
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+            }
+        } else if controller.isSharing {
+            HStack(spacing: 5) {
+                Circle().fill(Color.green).frame(width: 6, height: 6)
+                Text(controller.countdownText.isEmpty ? "Listening" : "Active · \(controller.countdownText)")
+                    .font(.system(size: 11))
+                    .foregroundColor(.green)
+                    .monospacedDigit()
+            }
+        } else {
+            Text("Idle · keys stay on this Mac")
+                .font(.system(size: 11))
+                .foregroundColor(.secondary)
+        }
+    }
+
+    // MARK: - Tab Bar
+
+    private var tabBar: some View {
+        Picker("", selection: $selectedTab) {
+            Text("Passes").tag(AppTab.passes)
+            Text(controller.trustedGuests.isEmpty ? "Devices" : "Devices (\(controller.trustedGuests.count))")
+                .tag(AppTab.devices)
+            Text("Activity").tag(AppTab.activity)
+        }
+        .pickerStyle(.segmented)
+        .controlSize(.small)
+    }
+
+    // MARK: - Tab 1: Passes
+
+    @ViewBuilder
+    private var passesTab: some View {
+        switch passOverlay {
+        case .addProject:
+            addPresetCard
+        case .shareMcp:
+            shareMcpCard
+        case .none:
+            if controller.isSharing {
+                protectionShieldBar
+            }
+
+            if let webLink = controller.sharedWebLink {
+                HStack(spacing: 8) {
+                    Image(systemName: "link.circle.fill")
+                        .foregroundColor(brandAccent)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Web guestpass link ready")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(webLink)
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer()
+                    Button(copiedWebLinkFeedback ? "Copied" : "Copy") {
+                        controller.copyToClipboard(webLink)
+                        copiedWebLinkFeedback = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                            copiedWebLinkFeedback = false
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+                .padding(9)
+                .background(brandAccent.opacity(0.08))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+
+            if controller.presets.count > 2 {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                    TextField("Filter passes... (Return toggles top match)", text: $searchText)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 11.5))
+                        .focused($searchFocused)
+                        .onSubmit {
+                            if let first = filteredPresets.first {
+                                controller.togglePreset(first)
+                            }
+                        }
+                    if !searchText.isEmpty {
+                        Button(action: { searchText = "" }) {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundColor(.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(Color.primary.opacity(0.05))
+                .clipShape(RoundedRectangle(cornerRadius: 7))
+            }
+
+            if filteredPresets.isEmpty && controller.presets.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Share a project or local MCP server")
+                        .font(.system(size: 12.5, weight: .semibold))
+                    Text("Choose exact files, offline commands, a GitHub PR, or a local MCP server. Credentials stay on this Mac.")
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    HStack(spacing: 8) {
+                        Button(action: { passOverlay = .addProject }) {
+                            Label("Add Project", systemImage: "folder.badge.plus")
+                                .font(.system(size: 11.5, weight: .medium))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(brandAccent)
+                        .controlSize(.small)
+
+                        if !controller.discoveredMcpServers.isEmpty {
+                            Button(action: { passOverlay = .shareMcp }) {
+                                Label("Share MCP", systemImage: "puzzlepiece.extension")
+                                    .font(.system(size: 11.5))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.primary.opacity(0.04))
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+            } else {
+                ForEach(filteredPresets) { item in
+                    presetRow(item)
+                }
+
+                HStack(spacing: 8) {
+                    Button(action: { passOverlay = .addProject }) {
+                        Label("Add Project", systemImage: "plus.circle")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                            .background(Color.primary.opacity(0.04))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+
+                    if !controller.discoveredMcpServers.isEmpty {
+                        Button(action: { passOverlay = .shareMcp }) {
+                            Label("Share Local MCP", systemImage: "puzzlepiece.extension")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                                .background(Color.primary.opacity(0.04))
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .foregroundColor(.secondary)
+            }
+
+            if controller.trustedGuests.isEmpty && !controller.presets.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "link.badge.plus")
+                        .foregroundColor(brandAccent)
+                        .font(.system(size: 12))
+                    Text("No paired devices yet.")
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Button("Pair") {
+                        selectedTab = .devices
+                        controller.startPairing()
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+                .padding(9)
+                .background(Color.primary.opacity(0.04))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+        }
+    }
+
+    private var protectionShieldBar: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "checkmark.shield.fill")
+                .foregroundColor(.green)
+                .font(.system(size: 11))
+            Text("Seatbelt offline · ~/.ssh, ~/.aws, .env hidden · redaction on")
+                .font(.system(size: 10))
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+            Spacer()
+            if controller.blockedCallCount > 0 {
+                Text("\(controller.blockedCallCount) blocked")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(Color.red.opacity(0.15))
+                    .foregroundColor(.red)
+                    .clipShape(Capsule())
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(Color.green.opacity(0.06))
+        .clipShape(RoundedRectangle(cornerRadius: 7))
+    }
+
+    private func presetRow(_ item: PresetItem) -> some View {
+        let isOn = controller.activePresetId == item.id
+        let isExpanded = expandedPresetId == item.id
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Button(action: {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        expandedPresetId = isExpanded ? nil : item.id
+                    }
+                }) {
+                    HStack(spacing: 8) {
+                        Image(systemName: item.spec.upstreams != nil ? "puzzlepiece.extension.fill" : (item.isNamed ? "tag.fill" : "folder.fill"))
+                            .foregroundColor(isOn ? .green : brandAccent)
+                            .font(.system(size: 12))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(item.displayName)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundColor(.primary)
+                            Text(summaryLine(for: item))
+                                .font(.system(size: 10.5))
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundColor(.secondary.opacity(0.7))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Toggle("", isOn: Binding(
+                    get: { controller.activePresetId == item.id },
+                    set: { _ in controller.togglePreset(item) }
+                ))
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .labelsHidden()
+            }
+
+            if isExpanded {
+                Divider().opacity(0.5)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(item.subtitle)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    if !item.spec.pills.isEmpty {
+                        FlowPills(pills: item.spec.pills)
+                    }
+
+                    HStack(spacing: 8) {
+                        Button(action: { controller.sharePresetViaWeb(item) }) {
+                            Label("Copy Web Link", systemImage: "link")
+                                .font(.system(size: 10.5))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .help("Start via https://guest.tenuo.ai and copy a browser link for a teammate")
+
+                        if isOn {
+                            Button("Activity") { selectedTab = .activity }
+                                .font(.system(size: 10.5))
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                        }
+                        Spacer()
+                        Button(role: .destructive, action: { controller.removePreset(item) }) {
+                            Image(systemName: "trash")
+                                .font(.system(size: 10.5))
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundColor(.red.opacity(0.85))
+                    }
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(10)
+        .background(isOn ? Color.green.opacity(0.08) : Color.primary.opacity(0.04))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9)
+                .stroke(isOn ? Color.green.opacity(0.35) : Color.clear, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 9))
+    }
+
+    private func summaryLine(for item: PresetItem) -> String {
+        let pills = item.spec.pills
+        if pills.isEmpty { return item.subtitle }
+        return pills.prefix(2).joined(separator: " · ")
+    }
+
+    // MARK: - Add Project Card
+
+    private var addPresetCard: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Text("Add Project")
+                    .font(.system(size: 12.5, weight: .semibold))
+                Spacer()
+                Button("Cancel") { passOverlay = .none }
+                    .font(.system(size: 11))
+                    .buttonStyle(.borderless)
+            }
+
+            HStack(spacing: 6) {
+                TextField("Project folder...", text: $newProjectPath)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11))
+                Button("Choose...") { pickProjectFolder() }
+                    .controlSize(.small)
+            }
+
+            TextField("Files to read (e.g. Cargo.toml, README.md)", text: $newReadFiles)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 11))
+
+            TextField("Offline command (optional, e.g. cargo test)", text: $newCommand)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 11))
+
+            DisclosureGroup("GitHub PR & options", isExpanded: $showAdvancedPresetFields) {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(spacing: 6) {
+                        TextField("owner/repo", text: $newGithubRepo)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11))
+                        TextField("PR #", text: $newGithubPR)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11))
+                            .frame(width: 56)
+                    }
+                    HStack(spacing: 12) {
+                        Toggle("List files", isOn: $newListRoot)
+                        Toggle("Env info", isOn: $newEnvInfo)
+                    }
+                    .font(.system(size: 11))
+                    if !newGithubRepo.trimmingCharacters(in: .whitespaces).isEmpty {
+                        Toggle("Allow PR comments (ask each time)", isOn: $newAllowComments)
+                            .font(.system(size: 11))
+                    }
+                    TextField("Custom preset name (optional)", text: $newPresetName)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11))
+                }
+                .padding(.top, 4)
+            }
+            .font(.system(size: 11, weight: .medium))
+
+            HStack {
+                Spacer()
+                Button("Save Preset") {
+                    let reads = newReadFiles
+                        .split(separator: ",")
+                        .map { $0.trimmingCharacters(in: .whitespaces) }
+                        .filter { !$0.isEmpty }
+                    controller.saveNewPreset(
+                        projectPath: newProjectPath,
+                        named: newPresetName.isEmpty ? nil : newPresetName,
+                        reads: reads,
+                        listRoot: newListRoot,
+                        envInfo: newEnvInfo,
+                        commandText: newCommand,
+                        githubRepo: newGithubRepo,
+                        githubPR: newGithubPR,
+                        allowComments: newAllowComments
+                    )
+                    passOverlay = .none
+                    newPresetName = ""
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(brandAccent)
+                .controlSize(.small)
+                .disabled(newProjectPath.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .padding(11)
+        .background(Color.primary.opacity(0.05))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    // MARK: - Share Local MCP Server Card (Tool Checkboxes + Touch ID Gates)
+
+    private var shareMcpCard: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Text("Share Local MCP Server")
+                    .font(.system(size: 12.5, weight: .semibold))
+                Spacer()
+                Button("Cancel") {
+                    selectedMcpServer = nil
+                    passOverlay = .none
+                }
+                .font(.system(size: 11))
+                .buttonStyle(.borderless)
+            }
+
+            Text("Detected in Claude Code / Cursor. Credentials stay on this Mac.")
+                .font(.system(size: 10.5))
+                .foregroundColor(.secondary)
+
+            if let srv = selectedMcpServer {
+                HStack {
+                    Image(systemName: "puzzlepiece.extension.fill")
+                        .foregroundColor(brandAccent)
+                    Text(srv.name)
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("(\(srv.source))")
+                        .font(.system(size: 10.5))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Button("Change") { selectedMcpServer = nil }
+                        .font(.system(size: 10.5))
+                        .buttonStyle(.borderless)
+                }
+
+                if controller.probingMcpServerId == srv.id {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Inspecting tools...")
+                            .font(.system(size: 11))
+                            .foregroundColor(.secondary)
+                    }
+                    .padding(.vertical, 6)
+                } else if !controller.probedTools.isEmpty {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack {
+                            Text("TOOL")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundColor(.secondary)
+                            Spacer()
+                            Text("ASK EACH CALL")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundColor(.secondary)
+                        }
+                        ForEach($controller.probedTools) { $tool in
+                            HStack(spacing: 6) {
+                                Toggle(isOn: $tool.enabled) {
+                                    Text(tool.name)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .lineLimit(1)
+                                }
+                                .toggleStyle(.checkbox)
+                                .controlSize(.small)
+                                Spacer()
+                                Toggle("", isOn: $tool.requireApproval)
+                                    .toggleStyle(.switch)
+                                    .controlSize(.mini)
+                                    .labelsHidden()
+                                    .disabled(!tool.enabled)
+                            }
+                        }
+                    }
+                    .padding(8)
+                    .background(Color.primary.opacity(0.04))
+                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                } else {
+                    if let note = controller.mcpProbeNote {
+                        Text(note)
+                            .font(.system(size: 10.5))
+                            .foregroundColor(.secondary)
+                    }
+                    TextField("Allowed tools (comma-separated, blank = all)", text: $manualMcpTools)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11))
+                    TextField("Tools requiring approval (comma-separated)", text: $manualMcpAsk)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11))
+                }
+
+                HStack {
+                    Spacer()
+                    Button("Save MCP Preset") {
+                        let mTools = manualMcpTools.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                        let mAsk = manualMcpAsk.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                        controller.saveMcpUpstreamPreset(
+                            server: srv,
+                            tools: controller.probedTools,
+                            manualTools: mTools,
+                            manualAsk: mAsk
+                        )
+                        selectedMcpServer = nil
+                        manualMcpTools = ""
+                        manualMcpAsk = ""
+                        passOverlay = .none
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(brandAccent)
+                    .controlSize(.small)
+                    .disabled(controller.probingMcpServerId == srv.id)
+                }
+            } else {
+                ForEach(controller.discoveredMcpServers) { srv in
+                    Button(action: {
+                        selectedMcpServer = srv
+                        controller.probeMcpTools(for: srv)
+                    }) {
+                        HStack {
+                            Image(systemName: "puzzlepiece.extension")
+                                .foregroundColor(brandAccent)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(srv.name)
+                                    .font(.system(size: 12, weight: .medium))
+                                Text("\(srv.source) · \(srv.isStdio ? "stdio" : "HTTP")")
+                                    .font(.system(size: 10))
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10))
+                                .foregroundColor(.secondary)
+                        }
+                        .padding(8)
+                        .background(Color.primary.opacity(0.04))
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(11)
+        .background(Color.primary.opacity(0.05))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func pickProjectFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Select Project"
+        NSApp.activate(ignoringOtherApps: true)
+        if panel.runModal() == .OK, let url = panel.url {
+            newProjectPath = url.path
+            for candidate in ["Cargo.toml", "package.json", "pyproject.toml", "go.mod", "README.md"] {
+                if FileManager.default.fileExists(atPath: url.appendingPathComponent(candidate).path) {
+                    newReadFiles = candidate
+                    break
+                }
+            }
+        }
+    }
+
+    // MARK: - Tab 2: Devices (Pairing + Local Docker Auto-Pair + Paired Devices)
+
+    @ViewBuilder
+    private var devicesTab: some View {
+        switch controller.pairState {
+        case .idle:
+            Button(action: { controller.startPairing() }) {
+                HStack {
+                    Image(systemName: "plus.circle.fill")
+                        .foregroundColor(brandAccent)
+                    Text("Pair a Remote VPS or Container")
+                        .font(.system(size: 12, weight: .semibold))
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10))
+                        .foregroundColor(.secondary)
+                }
+                .padding(10)
+                .background(Color.primary.opacity(0.05))
+                .clipShape(RoundedRectangle(cornerRadius: 9))
+            }
+            .buttonStyle(.plain)
+            .disabled(controller.isSharing)
+
+        case .starting:
+            VStack(alignment: .leading, spacing: 8) {
+                pairOptionsBar
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Opening pairing channel...")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Button("Cancel") { controller.cancelPairing() }
+                        .font(.system(size: 10.5))
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                }
+            }
+            .padding(10)
+            .background(Color.primary.opacity(0.05))
+            .clipShape(RoundedRectangle(cornerRadius: 9))
+
+        case .dockerPairing(let containerName):
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Pairing local container \(containerName)...")
+                    .font(.system(size: 11.5))
+                    .foregroundColor(.secondary)
+                Spacer()
+                Button("Cancel") { controller.cancelPairing() }
+                    .font(.system(size: 10.5))
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+            }
+            .padding(10)
+            .background(Color.primary.opacity(0.05))
+            .clipShape(RoundedRectangle(cornerRadius: 9))
+
+        case .waiting(let codeOrToken, let isDirect):
+            VStack(alignment: .leading, spacing: 8) {
+                pairOptionsBar
+
+                if !isDirect {
+                    Text(codeOrToken)
+                        .font(.system(size: 26, weight: .bold, design: .monospaced))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .background(Color.primary.opacity(0.05))
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                }
+
+                let cmd = controller.joinCommand(for: codeOrToken)
+                HStack(spacing: 8) {
+                    HStack(spacing: 5) {
+                        ProgressView().controlSize(.mini)
+                        Text("Waiting...")
+                            .font(.system(size: 10.5))
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Button(action: {
+                        controller.copyToClipboard(cmd)
+                        copiedFeedback = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                            copiedFeedback = false
+                        }
+                    }) {
+                        Label(copiedFeedback ? "Copied!" : "Copy Join Command", systemImage: copiedFeedback ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(brandAccent)
+                    .controlSize(.small)
+                }
+
+                DisclosureGroup("Show command") {
+                    Text(cmd)
+                        .font(.system(size: 10, design: .monospaced))
+                        .textSelection(.enabled)
+                        .padding(6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.black.opacity(0.07))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+                .font(.system(size: 10.5))
+                .foregroundColor(.secondary)
+            }
+            .padding(10)
+            .background(Color.primary.opacity(0.05))
+            .clipShape(RoundedRectangle(cornerRadius: 9))
+
+        case .confirming(let guestName, let guestKey, let confirmWords):
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Confirm code matches on \(guestName):")
+                    .font(.system(size: 11.5, weight: .medium))
+                Text(confirmWords)
+                    .font(.system(size: 19, weight: .bold, design: .monospaced))
+                    .foregroundColor(brandAccent)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(brandAccent.opacity(0.1))
+                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                Text(guestKey)
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                HStack {
+                    Button("Decline") { controller.confirmPairing(accept: false) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    Spacer()
+                    Button(action: { controller.confirmPairing(accept: true) }) {
+                        Label("Trust \(guestName)", systemImage: "checkmark.shield.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.green)
+                    .controlSize(.small)
+                }
+            }
+            .padding(10)
+            .background(Color.green.opacity(0.08))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9)
+                    .stroke(Color.green.opacity(0.35), lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 9))
+
+        case .paired(let guestName):
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundColor(.green)
+                Text("Paired with \(guestName).")
+                    .font(.system(size: 11.5, weight: .medium))
+                Spacer()
+                Button("Go to Passes") {
+                    controller.cancelPairing()
+                    selectedTab = .passes
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+            .padding(10)
+            .background(Color.green.opacity(0.10))
+            .clipShape(RoundedRectangle(cornerRadius: 9))
+
+        case .error(let message):
+            VStack(alignment: .leading, spacing: 8) {
+                pairOptionsBar
+                Text(message)
+                    .font(.system(size: 11))
+                    .foregroundColor(.red)
+                HStack {
+                    Button("Try Again") { controller.startPairing() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    Spacer()
+                    Button("Close") { controller.cancelPairing() }
+                        .font(.system(size: 11))
+                        .buttonStyle(.borderless)
+                }
+            }
+            .padding(10)
+            .background(Color.red.opacity(0.08))
+            .clipShape(RoundedRectangle(cornerRadius: 9))
+        }
+
+        // Zero-copy-paste 1-click pairing for running local Docker containers
+        if !controller.dockerContainers.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("LOCAL DOCKER CONTAINERS")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Button(action: { controller.refreshDockerContainers() }) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 10))
+                    }
+                    .buttonStyle(.borderless)
+                }
+                .padding(.top, 4)
+
+                ForEach(controller.dockerContainers) { c in
+                    HStack(spacing: 8) {
+                        Image(systemName: "shippingbox.fill")
+                            .font(.system(size: 11))
+                            .foregroundColor(.blue)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(c.name)
+                                .font(.system(size: 12, weight: .medium))
+                            Text(c.image)
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        Button("Pair") { controller.pairDockerContainer(c) }
+                            .font(.system(size: 10.5, weight: .medium))
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .disabled(controller.isSharing)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(Color.primary.opacity(0.04))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+            }
+        }
+
+        if !controller.trustedGuests.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("PAIRED DEVICES")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(.secondary)
+                    .padding(.top, 4)
+
+                ForEach(controller.trustedGuests) { guest in
+                    HStack(spacing: 8) {
+                        Image(systemName: "desktopcomputer")
+                            .font(.system(size: 11))
+                            .foregroundColor(.secondary)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(guest.label)
+                                .font(.system(size: 12, weight: .medium))
+                            Text(guest.shortKey)
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .foregroundColor(.secondary)
+                        }
+                        Spacer()
+                        Button(action: { controller.removeTrustedGuest(guest) }) {
+                            Image(systemName: "trash")
+                                .font(.system(size: 10.5))
+                                .foregroundColor(.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Revoke trust for \(guest.label)")
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(Color.primary.opacity(0.04))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+            }
+        }
+    }
+
+    private var pairOptionsBar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Picker("", selection: $controller.useDirectPairing) {
+                    Text("6-Digit").tag(false)
+                    Text("Direct").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .controlSize(.mini)
+                .onChange(of: controller.useDirectPairing) { _, _ in
+                    controller.startPairing()
+                }
+                Spacer()
+                Button("Close") { controller.cancelPairing() }
+                    .font(.system(size: 10.5))
+                    .buttonStyle(.borderless)
+            }
+            Picker("", selection: $controller.selectedClient) {
+                ForEach(ClientFlag.allCases) { flag in
+                    Text(flag.title).tag(flag)
+                }
+            }
+            .pickerStyle(.segmented)
+            .controlSize(.small)
+        }
+    }
+
+    // MARK: - Tab 3: Activity, Receipts & Settings
+
+    @ViewBuilder
+    private var activityTab: some View {
+        if let state = controller.sessionState {
+            ForEach(state.grants.filter { $0.active }) { env in
+                HStack {
+                    Circle().fill(Color.green).frame(width: 6, height: 6)
+                    Text(env.grant.displayName)
+                        .font(.system(size: 12, weight: .medium))
+                    Spacer()
+                    Button("Revoke") { controller.revokeGrant(env.grant) }
+                        .font(.system(size: 10.5))
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(Color.green.opacity(0.08))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text("RECENT CALLS")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(.secondary)
+                ForEach(state.events.prefix(12)) { signed in
+                    HStack(spacing: 6) {
+                        Text(signed.event.formattedTime)
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .foregroundColor(.secondary)
+                        Circle()
+                            .fill(signed.event.isWarning ? Color.red : Color.green)
+                            .frame(width: 5, height: 5)
+                        Text(signed.event.summary)
+                            .font(.system(size: 11))
+                            .foregroundColor(signed.event.isWarning ? .red : .primary)
+                            .lineLimit(1)
+                        Spacer()
+                    }
+                }
+            }
+            .padding(9)
+            .background(Color.primary.opacity(0.04))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+        } else {
+            Text("No active session. Flip a pass on the Passes tab to stream calls here.")
+                .font(.system(size: 11.5))
+                .foregroundColor(.secondary)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.primary.opacity(0.04))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+        }
+
+        if controller.lastReceiptPath != nil {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Label("Last Signed Receipt", systemImage: "checkmark.seal.fill")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(.green)
+                    Spacer()
+                    Button("Finder") { controller.revealLastReceipt() }
+                        .font(.system(size: 10.5))
+                        .buttonStyle(.borderless)
+                    if controller.lastRootKey != nil {
+                        Button("Verify") { controller.verifyLastReceipt() }
+                            .font(.system(size: 10.5, weight: .medium))
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                    }
+                }
+                if let output = controller.receiptVerificationOutput {
+                    Text(output)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(10)
+            .background(Color.primary.opacity(0.04))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+        }
+
+        DisclosureGroup("Settings & CLI") {
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle("Require Touch ID for approvals", isOn: $controller.requireTouchID)
+                    .font(.system(size: 11))
+                Text("Global shortcut: ⌃⌥⌘G")
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.secondary)
+                Text(controller.binaryVersion)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundColor(.secondary)
+            }
+            .padding(.top, 4)
+        }
+        .font(.system(size: 11, weight: .medium))
+        .foregroundColor(.secondary)
+        .padding(9)
+        .background(Color.primary.opacity(0.04))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    // MARK: - Deep-linked Web Request Banner (`guestpass://answer?link=...`)
+
+    private func webRequestBanner(_ link: String) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Image(systemName: "envelope.open.fill")
+                    .foregroundColor(brandAccent)
+                Text("Answer guestpass request")
+                    .font(.system(size: 12, weight: .semibold))
+                Spacer()
+                Button(action: { controller.incomingWebRequestLink = nil }) {
+                    Image(systemName: "xmark").font(.system(size: 9.5))
+                }
+                .buttonStyle(.borderless)
+            }
+            Text(link)
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            HStack {
+                Spacer()
+                Button("Choose Project & Open Dashboard") {
+                    let panel = NSOpenPanel()
+                    panel.canChooseFiles = false
+                    panel.canChooseDirectories = true
+                    panel.prompt = "Share This Project"
+                    NSApp.activate(ignoringOtherApps: true)
+                    if panel.runModal() == .OK, let url = panel.url {
+                        controller.answerWebRequest(projectPath: url.path)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(brandAccent)
+                .controlSize(.small)
+            }
+        }
+        .padding(10)
+        .background(brandAccent.opacity(0.1))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9)
+                .stroke(brandAccent.opacity(0.35), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 9))
+    }
+
+    // MARK: - Approvals Banner
+
+    @ViewBuilder
+    private var approvalsSection: some View {
+        if let state = controller.sessionState {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(state.pending) { guest in
+                    VStack(alignment: .leading, spacing: 7) {
+                        HStack {
+                            Image(systemName: "hand.raised.fill")
+                                .foregroundColor(.orange)
+                            Text("\(guest.displayName) wants a pass")
+                                .font(.system(size: 12, weight: .semibold))
+                            Spacer()
+                        }
+                        HStack(spacing: 8) {
+                            Button("Deny") { controller.denyPending(guest) }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            Spacer()
+                            Button(action: { controller.approvePending(guest) }) {
+                                Label(
+                                    controller.requireTouchID ? "Touch ID" : "Approve",
+                                    systemImage: controller.requireTouchID ? "touchid" : "checkmark"
+                                )
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.green)
+                            .controlSize(.small)
+                        }
+                    }
+                    .padding(10)
+                    .background(Color.orange.opacity(0.11))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9)
+                            .stroke(Color.orange.opacity(0.35), lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 9))
+                }
+
+                ForEach(state.asking) { call in
+                    VStack(alignment: .leading, spacing: 7) {
+                        HStack {
+                            Image(systemName: "lock.shield.fill")
+                                .foregroundColor(brandAccent)
+                            Text("\(call.name) · tool #\(call.item)")
+                                .font(.system(size: 12, weight: .semibold))
+                            Spacer()
+                        }
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            Text(call.prettyArguments)
+                                .font(.system(size: 10, design: .monospaced))
+                                .textSelection(.enabled)
+                                .padding(6)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.black.opacity(0.08))
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                        }
+                        HStack(spacing: 8) {
+                            Button("Deny") { controller.denyCall(call) }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            Spacer()
+                            Button(action: { controller.approveCall(call) }) {
+                                Label(
+                                    controller.requireTouchID ? "Touch ID" : "Approve Call",
+                                    systemImage: controller.requireTouchID ? "touchid" : "checkmark"
+                                )
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(brandAccent)
+                            .controlSize(.small)
+                        }
+                    }
+                    .padding(10)
+                    .background(brandAccent.opacity(0.09))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9)
+                            .stroke(brandAccent.opacity(0.35), lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 9))
+                }
+            }
+        }
+    }
+
+    // MARK: - Error Banner & Footer
+
+    private func errorBanner(_ message: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundColor(.orange)
+                .font(.system(size: 11.5))
+            Text(message)
+                .font(.system(size: 11))
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            Button(action: { controller.sessionError = nil }) {
+                Image(systemName: "xmark").font(.system(size: 9.5))
+            }
+            .buttonStyle(.borderless)
+        }
+        .padding(8)
+        .background(Color.orange.opacity(0.12))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var footerBar: some View {
+        HStack {
+            Button(action: {
+                if let url = URL(string: "https://guest.tenuo.ai") {
+                    NSWorkspace.shared.open(url)
+                }
+            }) {
+                Text("guest.tenuo.ai")
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.secondary)
+            }
+            .buttonStyle(.borderless)
+
+            Spacer()
+
+            Text("⌃⌥⌘G")
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundColor(.secondary.opacity(0.75))
+
+            Button("Quit") {
+                controller.cleanupBeforeQuit()
+                NSApp.terminate(nil)
+            }
+            .font(.system(size: 11))
+            .buttonStyle(.borderless)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+    }
+}
+
+private struct FlowPills: View {
+    let pills: [String]
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(pills.prefix(4), id: \.self) { pill in
+                Text(pill)
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.primary.opacity(0.07))
+                    .clipShape(Capsule())
+            }
+        }
+    }
+}
+
