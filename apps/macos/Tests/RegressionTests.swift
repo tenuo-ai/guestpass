@@ -37,6 +37,42 @@ struct RegressionTests {
         rejects { _ = try selectedToolNames([disabled], manual: []) }
         check(try selectedToolNames([], manual: []).isEmpty, "manual all tools")
 
+        // Session descriptors are read only from a private ~/.guestpass/sessions, never through a link.
+        do {
+            let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: home) }
+            let store = home.appendingPathComponent(".guestpass")
+            let sessionsDirectory = store.appendingPathComponent("sessions")
+            try FileManager.default.createDirectory(at: sessionsDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: store.path)
+            func put(_ name: String, mode: Int) throws {
+                let url = sessionsDirectory.appendingPathComponent(name)
+                try Data("{}".utf8).write(to: url)
+                try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
+            }
+            try put("1.json", mode: 0o600)
+            try put("2.json", mode: 0o644)
+            try put(".3.json", mode: 0o600)
+            let elsewhere = home.appendingPathComponent("elsewhere.json")
+            try Data("{}".utf8).write(to: elsewhere)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: elsewhere.path)
+            try FileManager.default.createSymbolicLink(at: sessionsDirectory.appendingPathComponent("4.json"), withDestinationURL: elsewhere)
+            let read = try PrivateSessionsDirectory(guestpassDirectory: store).descriptors().map(\.name)
+            check(read == ["1.json"], "only private regular descriptors are read, got \(read)")
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: sessionsDirectory.path)
+            rejects { _ = try PrivateSessionsDirectory(guestpassDirectory: store) }
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: sessionsDirectory.path)
+            let checkout = home.appendingPathComponent("checkout")
+            try FileManager.default.createDirectory(at: checkout, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let linkedStore = checkout.appendingPathComponent("linked-store")
+            try FileManager.default.createSymbolicLink(at: linkedStore, withDestinationURL: store)
+            rejects { _ = try PrivateSessionsDirectory(guestpassDirectory: linkedStore) }
+            let otherStore = checkout.appendingPathComponent(".guestpass")
+            try FileManager.default.createDirectory(at: otherStore, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try FileManager.default.createSymbolicLink(at: otherStore.appendingPathComponent("sessions"), withDestinationURL: sessionsDirectory)
+            rejects { _ = try PrivateSessionsDirectory(guestpassDirectory: otherStore) }
+        }
+
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -233,3 +233,79 @@ func pairingConfirmationWords(in text: String) -> String? {
     }
     return nil
 }
+
+/// A session descriptor the CLI wrote under `~/.guestpass/sessions`.
+struct SessionDescriptorFile {
+    let name: String
+    let data: Data
+    let modified: Int
+}
+
+/// `~/.guestpass/sessions`, opened without following a symlink at either
+/// level, owned by you and closed to other users. Descriptors are read and
+/// removed relative to it, so a link cannot point the app elsewhere.
+final class PrivateSessionsDirectory {
+    let fd: Int32
+
+    init(guestpassDirectory: URL) throws {
+        let store = try PrivateStoreDirectory(guestpassDirectory)
+        let opened = openat(store.fd, "sessions", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard opened >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        var info = stat()
+        guard fstat(opened, &info) == 0, info.st_uid == geteuid(), info.st_mode & 0o077 == 0 else {
+            close(opened)
+            throw AppFailure(message: "The sessions directory must be owned by you and private (chmod 700)")
+        }
+        fd = opened
+    }
+
+    deinit { close(fd) }
+
+    /// Private regular `*.json` files of at most 64 KiB; anything else is skipped.
+    func descriptors() -> [SessionDescriptorFile] {
+        let listing = dup(fd)
+        guard listing >= 0 else { return [] }
+        guard let dir = fdopendir(listing) else {
+            close(listing)
+            return []
+        }
+        defer { closedir(dir) }
+        rewinddir(dir)
+        var found: [SessionDescriptorFile] = []
+        while let entry = readdir(dir) {
+            var raw = entry.pointee.d_name
+            let capacity = MemoryLayout.size(ofValue: raw)
+            let name = withUnsafePointer(to: &raw) {
+                $0.withMemoryRebound(to: CChar.self, capacity: capacity) { String(cString: $0) }
+            }
+            guard !name.hasPrefix("."), name.hasSuffix(".json"), let file = read(name) else { continue }
+            found.append(file)
+        }
+        return found
+    }
+
+    func remove(_ name: String) {
+        unlinkat(fd, name, 0)
+    }
+
+    private func read(_ name: String) -> SessionDescriptorFile? {
+        let file = openat(fd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard file >= 0 else { return nil }
+        defer { close(file) }
+        var info = stat()
+        guard fstat(file, &info) == 0,
+              info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+              info.st_mode & 0o077 == 0, info.st_uid == geteuid(),
+              info.st_size <= 64 * 1024 else { return nil }
+        var result = Data(), bytes = [UInt8](repeating: 0, count: 8192)
+        while true {
+            let n = Darwin.read(file, &bytes, bytes.count)
+            if n < 0 && errno == EINTR { continue }
+            guard n >= 0 else { return nil }
+            if n == 0 { break }
+            result.append(contentsOf: bytes.prefix(n))
+            guard result.count <= 64 * 1024 else { return nil }
+        }
+        return SessionDescriptorFile(name: name, data: result, modified: Int(info.st_mtimespec.tv_sec))
+    }
+}

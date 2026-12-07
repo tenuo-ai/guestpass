@@ -231,10 +231,6 @@ final class GuestpassController: ObservableObject {
         guestpassDir.appendingPathComponent("upstreams", isDirectory: true)
     }
 
-    private var sessionsDir: URL {
-        guestpassDir.appendingPathComponent("sessions", isDirectory: true)
-    }
-
     // MARK: - Presets
 
     func loadPresets() {
@@ -1038,42 +1034,20 @@ final class GuestpassController: ObservableObject {
             return
         }
         let scanGeneration = sessionGeneration
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: sessionsDir.path) else { return }
-        if (try? sessionsDir.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
-            return
-        }
-        guard let entries = try? fm.contentsOfDirectory(
-            at: sessionsDir,
-            includingPropertiesForKeys: [.isSymbolicLinkKey, .contentModificationDateKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return
-        }
+        guard let sessions = try? PrivateSessionsDirectory(guestpassDirectory: guestpassDir) else { return }
 
         let now = Date()
         recentlyStoppedExternalPids = recentlyStoppedExternalPids.filter { now.timeIntervalSince($0.value) < 5.0 }
 
-        let candidates = entries
-            .filter { $0.pathExtension == "json" }
-            .sorted { lhs, rhs in
-                let ld = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-                let rd = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-                return ld > rd
-            }
+        let candidates = sessions.descriptors().sorted { $0.modified > $1.modified }
 
         for file in candidates {
-            if (try? file.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
-                continue
-            }
-            guard let data = try? Data(contentsOf: file),
-                  let reg = try? JSONDecoder().decode(RegisteredSession.self, from: data)
-            else {
+            guard let reg = try? JSONDecoder().decode(RegisteredSession.self, from: file.data) else {
                 continue
             }
             if let pid = reg.pid {
                 if isProcessGone(pid) {
-                    try? fm.removeItem(at: file)
+                    sessions.remove(file.name)
                     continue
                 }
                 if recentlyStoppedExternalPids[pid] != nil {
