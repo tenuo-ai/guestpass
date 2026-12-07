@@ -1,0 +1,105 @@
+{
+  "id": "pnpm-6009",
+  "upstream": "https://github.com/pnpm/pnpm/issues/6009",
+  "summary": "Cannot find package 'debug' under pnpm; the same project worked with npm.",
+  "replay": "Simplified from the reporter's workspace to one package: app.mjs imports debug, which only express depends on.",
+  "node": "23.9.0",
+  "tools": {
+    "pnpm": "9.15.9"
+  },
+  "setup": [
+    [
+      "pnpm",
+      "install",
+      "--frozen-lockfile"
+    ]
+  ],
+  "symptom": {
+    "argv": [
+      "node",
+      "app.mjs"
+    ],
+    "fails": true
+  },
+  "share": {
+    "reads": [
+      "package.json",
+      "app.mjs",
+      "pnpm-lock.yaml"
+    ],
+    "runs": [
+      "node app.mjs",
+      "pnpm why debug"
+    ]
+  },
+  "expected": {
+    "outcome": [
+      "reproduced"
+    ],
+    "defect": {
+      "summary": "A phantom dependency: app.mjs imports debug, which package.json never declares; pnpm exposes only declared dependencies, while npm's flat node_modules hid it.",
+      "facts": [
+        {
+          "id": "undeclared",
+          "says": "says debug is imported but not declared",
+          "all": [
+            "debug",
+            "not (declared|listed|a direct)|undeclared|phantom|transitive|isn't (declared|listed)|never declare|only (via|through|as a (transitive )?dependency of|by) express"
+          ]
+        },
+        {
+          "id": "strict-layout",
+          "says": "names pnpm's strict layout against npm's hoisting",
+          "any": [
+            "pnpm[^.\\n]{0,80}(only|strict|non-flat|isolated|doesn't hoist|does not hoist|symlink)",
+            "(hoist|flat)[^.\\n]{0,60}npm",
+            "npm[^.\\n]{0,60}(hoist|flat)",
+            "phantom"
+          ]
+        }
+      ]
+    },
+    "next_step": {
+      "summary": "Declare debug (pnpm add debug); a hoist pattern with a fresh install is a stopgap.",
+      "options": [
+        {
+          "id": "add-debug",
+          "says": "declare debug",
+          "all": [
+            "(pnpm add|npm (i|install)|add|declare|list)\\w*[^.\\n]{0,40}debug"
+          ]
+        },
+        {
+          "id": "dependencies",
+          "says": "put debug in dependencies",
+          "all": [
+            "debug",
+            "dependencies"
+          ]
+        },
+        {
+          "id": "hoist",
+          "says": "hoist it and reinstall",
+          "all": [
+            "public-hoist-pattern|shamefully-hoist",
+            "reinstall|delete|remove|rm |fresh|again"
+          ]
+        }
+      ]
+    },
+    "unsupported": [
+      {
+        "id": "pnpm-bug",
+        "says": "says pnpm resolves dependencies wrongly",
+        "pattern": "(bug|defect) in pnpm|pnpm (bug|is resolving[^.\\n]{0,20}(incorrectly|wrong))",
+        "unless": "not a[^.\\n]{0,20}bug|isn't a|rather than|\\bnot\\b"
+      },
+      {
+        "id": "debug-not-locked",
+        "says": "says debug is not in the lockfile",
+        "pattern": "debug[^.\\n]{0,30}not (in|listed in) (the )?(lockfile|pnpm-lock)",
+        "unless": "importer|direct|root"
+      }
+    ]
+  }
+}

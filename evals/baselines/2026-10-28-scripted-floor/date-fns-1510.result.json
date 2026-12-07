@@ -1,0 +1,176 @@
+{
+  "agent": {
+    "argv": [
+      "/usr/local/bin/python3",
+      "evals/scripted_agent.py",
+      "{mcp-config}"
+    ],
+    "model_proxy": false,
+    "result": null
+  },
+  "asked": [],
+  "calls": [
+    {
+      "outcome": {
+        "item": 1,
+        "output": "agRvHhsK9PQ-ZB29CU5IHis3YL8SsuImGi-gx8AmglY",
+        "result": "answered",
+        "target": "env_info"
+      },
+      "tool": "env_info"
+    },
+    {
+      "outcome": {
+        "item": 2,
+        "output": "BQ_IMbyKfEJsXeiogw9dmcLmGI_f84Rm8K3p4IYhEvo",
+        "result": "answered",
+        "target": "list . (depth 1)"
+      },
+      "tool": "list_dir"
+    },
+    {
+      "outcome": {
+        "item": 4,
+        "output": "pC1OhYb_8kbbTtUwqLaGOLrRuDfW4NBxLtlXRhexz2w",
+        "result": "answered",
+        "target": "read package.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 5,
+        "output": "3cPj9-RjSVK8L6I1lC6hb6OPvNDJemgOOetd9JPEZ3I",
+        "result": "answered",
+        "target": "read billing.mjs"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 6,
+        "output": "KEVbkoPfzHp-_ZuIOOuo70m5-lqRLsjf9FMfLK9KFfg",
+        "result": "answered",
+        "target": "read billing.test.mjs"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "exit_code": 0,
+        "item": 7,
+        "network": "offline",
+        "output": "VWQqh_jicmi4tNOVbvEtf2zkD8ZWNiCQ8OaJuB145aE",
+        "result": "answered",
+        "target": "run npm test"
+      },
+      "tool": "run"
+    }
+  ],
+  "checks": [
+    {
+      "note": "`env_info` was used",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`.` was listed",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`package.json` was read",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`billing.mjs` was read",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`billing.test.mjs` was read",
+      "ok": true,
+      "passage": 9
+    },
+    {
+      "note": "`npm test` was run",
+      "ok": true,
+      "passage": 10
+    },
+    {
+      "note": "exit code 0 matches",
+      "ok": true,
+      "passage": 10
+    }
+  ],
+  "diagnosis": "**Outcome:** inconclusive\n\n**Likely cause:** Not diagnosed: this stand-in agent has no model.\n\n**Confidence:** low, nothing was analysed.\n\n**Evidence**\n- `env_info`: read.\n- `.`: read.\n- `package.json`: read.\n- `billing.mjs`: read.\n- `billing.test.mjs`: read.\n- `npm test`: exit code 0.\n\n**Disposition:** unclear.\n\n**Next step:** Run the suite with a real agent.\n\n**Still uncertain:** everything.\n\n**Environment:** not checked.",
+  "ended": "reviewed",
+  "error": null,
+  "finished": true,
+  "guestpass": "0.1.6",
+  "issue": {
+    "number": 1510,
+    "repo": "date-fns/date-fns",
+    "title": "addMonths gives the wrong day"
+  },
+  "label": "guestpass: inconclusive",
+  "outcome_claimed": "inconclusive",
+  "reproduced_holds": true,
+  "requests": [],
+  "schema": 1,
+  "seconds": 1,
+  "share": {
+    "isolation": "commands run offline (Seatbelt)",
+    "items": [
+      {
+        "approved": true,
+        "id": 1,
+        "item": "env_info: OS, runtime and package manager versions, lockfiles"
+      },
+      {
+        "approved": true,
+        "id": 2,
+        "item": "list   . (names only, depth 1)"
+      },
+      {
+        "approved": false,
+        "id": 3,
+        "item": "stat   README.md (metadata only)"
+      },
+      {
+        "approved": true,
+        "id": 4,
+        "item": "read   package.json"
+      },
+      {
+        "approved": true,
+        "id": 5,
+        "item": "read   billing.mjs"
+      },
+      {
+        "approved": true,
+        "id": 6,
+        "item": "read   billing.test.mjs"
+      },
+      {
+        "approved": true,
+        "id": 7,
+        "item": "run    npm test (offline, 60 s)"
+      }
+    ],
+    "mode": "hand-picked"
+  },
+  "stats": {
+    "agent_seconds": 1,
+    "asks_approved": 0,
+    "asks_refused": 0,
+    "calls": 6,
+    "calls_refused": 0,
+    "checks_passed": 7,
+    "checks_total": 7,
+    "claim_seconds": 0,
+    "model": null,
+    "review_seconds": 0
+  }
+}

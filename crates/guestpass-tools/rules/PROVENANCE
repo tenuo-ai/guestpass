@@ -1,0 +1,29 @@
+Betterleaks default rules, vendored unchanged (MIT, see LICENSE-betterleaks).
+
+repository: https://github.com/betterleaks/betterleaks
+path: config/betterleaks.toml
+tag: v2.0.0-rc.4
+commit: f9ea2abfa7f530a9f37cb60f0453a08a7584dfe2
+sha256: b9e8ff926e1a8ae701702d42b1cd8c6811af37aa754ce2bd0e3129cff0fe886f
+fetched: 2026-10-27
+
+guestpass reads it as src/leak_rules.rs describes: the rules' regexes (Go
+syntax rewritten for Rust's regex crate), keywords, value groups and the
+filter clauses that fully parse. The global filter's first pattern,
+`(?i)^true|false|null$`, is read as `(?i)^(?:true|false|null)$`.
+
+Only the global filter's placeholder patterns are applied (not its entropy
+or other clauses), and the vendored rules run after guestpass's own, so a
+rules file can add redactions but not take any away from guestpass's own
+rules.
+
+To update, fetch the new tag's file and replace the commit, tag and sha256
+above. Review the diff of the global `filter` and of every rule's `filter`
+before committing: a filter dismisses matches. The tests in
+src/leak_rules.rs then check the new file, including a_re_pin_keeps_provider_coverage,
+whose sample tokens must still be caught; do not edit its samples to make a
+re-pin pass.
+
+  gh api -H 'Accept: application/vnd.github.raw' \
+    'repos/betterleaks/betterleaks/contents/config/betterleaks.toml?ref=<commit>' \
+    > crates/guestpass-tools/rules/betterleaks.toml

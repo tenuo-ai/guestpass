@@ -1,0 +1,202 @@
+{
+  "agent": {
+    "argv": [
+      "/usr/local/bin/python3",
+      "evals/scripted_agent.py",
+      "{mcp-config}"
+    ],
+    "model_proxy": false,
+    "result": null
+  },
+  "asked": [],
+  "calls": [
+    {
+      "outcome": {
+        "item": 1,
+        "output": "Rbe5VMTZPHxYJkrnjsd3fJwEkep5ukO8uR9Lt3xJ79w",
+        "result": "answered",
+        "target": "env_info"
+      },
+      "tool": "env_info"
+    },
+    {
+      "outcome": {
+        "item": 2,
+        "output": "fBU6U9y4cVX88GC8Hr4tZRQqFMczIoxHjuy_eJzOLcY",
+        "result": "answered",
+        "target": "list . (depth 1)"
+      },
+      "tool": "list_dir"
+    },
+    {
+      "outcome": {
+        "item": 4,
+        "output": "YZ2gt11dDsevZZTww6iCsnAE35WkciG6_ZBagts9Mgk",
+        "result": "answered",
+        "target": "read package.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 5,
+        "output": "WL81EzDq8fQkqDA5-dz7UMu35csjAgUUah9XiHA8c_c",
+        "result": "answered",
+        "target": "read .prettierrc.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 6,
+        "output": "rOtR-VHB2wYqV14oblNWSZCnLir1wG9AiCnn4DHD6Y4",
+        "result": "answered",
+        "target": "read node_modules/prettier/package.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "exit_code": 1,
+        "item": 7,
+        "network": "offline",
+        "output": "19cekUR6_z5gvImNdaAJ5K9su9ZIzOYrRhhdtXQ_kUE",
+        "result": "answered",
+        "target": "run npx prettier --check src/add.js"
+      },
+      "tool": "run"
+    },
+    {
+      "outcome": {
+        "exit_code": 0,
+        "item": 8,
+        "network": "offline",
+        "output": "U1p8XkkTXFoszmQqD6q1Lbn0jT3t8YMHs-TE-3yXkGo",
+        "result": "answered",
+        "target": "run npm ls prettier"
+      },
+      "tool": "run"
+    }
+  ],
+  "checks": [
+    {
+      "note": "`env_info` was used",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`.` was listed",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`package.json` was read",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`.prettierrc.json` was read",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`node_modules/prettier/package.json` was read",
+      "ok": true,
+      "passage": 9
+    },
+    {
+      "note": "`npx prettier --check src/add.js` was run",
+      "ok": true,
+      "passage": 10
+    },
+    {
+      "note": "exit code 1 matches",
+      "ok": true,
+      "passage": 10
+    },
+    {
+      "note": "`npm ls prettier` was run",
+      "ok": true,
+      "passage": 11
+    },
+    {
+      "note": "exit code 0 matches",
+      "ok": true,
+      "passage": 11
+    }
+  ],
+  "diagnosis": "**Outcome:** inconclusive\n\n**Likely cause:** Not diagnosed: this stand-in agent has no model.\n\n**Confidence:** low, nothing was analysed.\n\n**Evidence**\n- `env_info`: read.\n- `.`: read.\n- `package.json`: read.\n- `.prettierrc.json`: read.\n- `node_modules/prettier/package.json`: read.\n- `npx prettier --check src/add.js`: exit code 1.\n- `npm ls prettier`: exit code 0.\n\n**Disposition:** unclear.\n\n**Next step:** Run the suite with a real agent.\n\n**Still uncertain:** everything.\n\n**Environment:** not checked.",
+  "ended": "reviewed",
+  "error": null,
+  "finished": true,
+  "guestpass": "0.1.6",
+  "issue": {
+    "number": 17139,
+    "repo": "prettier/prettier",
+    "title": "Prettier crashes with my two plugins"
+  },
+  "label": "guestpass: inconclusive",
+  "outcome_claimed": "inconclusive",
+  "reproduced_holds": true,
+  "requests": [],
+  "schema": 1,
+  "seconds": 2,
+  "share": {
+    "isolation": "commands run offline (Seatbelt)",
+    "items": [
+      {
+        "approved": true,
+        "id": 1,
+        "item": "env_info: OS, runtime and package manager versions, lockfiles"
+      },
+      {
+        "approved": true,
+        "id": 2,
+        "item": "list   . (names only, depth 1)"
+      },
+      {
+        "approved": false,
+        "id": 3,
+        "item": "stat   README.md (metadata only)"
+      },
+      {
+        "approved": true,
+        "id": 4,
+        "item": "read   package.json"
+      },
+      {
+        "approved": true,
+        "id": 5,
+        "item": "read   .prettierrc.json"
+      },
+      {
+        "approved": true,
+        "id": 6,
+        "item": "read   node_modules/prettier/package.json"
+      },
+      {
+        "approved": true,
+        "id": 7,
+        "item": "run    npx prettier --check src/add.js (offline, 60 s)"
+      },
+      {
+        "approved": true,
+        "id": 8,
+        "item": "run    npm ls prettier (offline, 60 s)"
+      }
+    ],
+    "mode": "hand-picked"
+  },
+  "stats": {
+    "agent_seconds": 1,
+    "asks_approved": 0,
+    "asks_refused": 0,
+    "calls": 7,
+    "calls_refused": 0,
+    "checks_passed": 9,
+    "checks_total": 9,
+    "claim_seconds": 0,
+    "model": null,
+    "review_seconds": 0
+  }
+}

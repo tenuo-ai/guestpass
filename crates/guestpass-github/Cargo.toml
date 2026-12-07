@@ -1,0 +1,28 @@
+[package]
+name = "guestpass-github"
+description = "GitHub network code for guestpass: the Actions JWKS cache, the Actions OIDC token source, and repository lookups"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+data-encoding.workspace = true
+guestpass-claims.workspace = true
+guestpass-session.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+jsonwebtoken.workspace = true
+
+[lints]
+workspace = true

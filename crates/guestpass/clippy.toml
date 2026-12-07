@@ -1,0 +1,6 @@
+# guestpass's own eprintln! and eprint! (main.rs) never panic when the
+# terminal or pipe is gone, so `guestpass share` always saves its receipt.
+disallowed-macros = [
+    { path = "std::eprintln", reason = "use guestpass's eprintln! (main.rs), which never panics" },
+    { path = "std::eprint", reason = "use guestpass's eprint! (main.rs), which never panics" },
+]

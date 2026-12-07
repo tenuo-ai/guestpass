@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "incident-demo": {
+      "command": "python3",
+      "args": ["examples/sharing/demo_server.py"],
+      "tools": ["lookup_incident"],
+      "fixed": {"lookup_incident": {"workspace": "demo"}}
+    }
+  }
+}

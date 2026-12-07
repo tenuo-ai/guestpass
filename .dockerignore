@@ -1,0 +1,11 @@
+.git
+**/target
+**/.guestpass
+**/.env
+**/.env.*
+**/*.key
+node_modules
+
+**/node_modules
+**/*.sqlite*
+**/__pycache__

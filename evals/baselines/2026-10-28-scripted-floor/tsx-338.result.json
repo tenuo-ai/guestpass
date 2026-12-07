@@ -1,0 +1,221 @@
+{
+  "agent": {
+    "argv": [
+      "/usr/local/bin/python3",
+      "evals/scripted_agent.py",
+      "{mcp-config}"
+    ],
+    "model_proxy": false,
+    "result": null
+  },
+  "asked": [],
+  "calls": [
+    {
+      "outcome": {
+        "item": 1,
+        "output": "H1WkNy0-gCoislF84OdX1yTh6IZVewi6-jiYXEOOszE",
+        "result": "answered",
+        "target": "env_info"
+      },
+      "tool": "env_info"
+    },
+    {
+      "outcome": {
+        "item": 2,
+        "output": "eKPhNAE53IrKVdxMlH54cEI1Yd0vTJXyryA93SqmSRg",
+        "result": "answered",
+        "target": "list . (depth 1)"
+      },
+      "tool": "list_dir"
+    },
+    {
+      "outcome": {
+        "item": 4,
+        "output": "ga9l8Y3KdnN68JiyRuvefSNOvZv9fZRS94HY1PTFpvM",
+        "result": "answered",
+        "target": "read package.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 5,
+        "output": "MxtEIkLw1ywnbB64cxaH_vrL1aw-5ZDXjiBSJ5oXJnU",
+        "result": "answered",
+        "target": "read .yarnrc.yml"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 6,
+        "output": "WNVgTqdqjMGbHfY6bMJbK2XsCBIPpiH45VtZp85hpgk",
+        "result": "answered",
+        "target": "read src/reproduce.ts"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 7,
+        "output": "bydjT2aKFO8o0blmzsPAqI-05liHt6DJ12dVwHZ1_pE",
+        "result": "answered",
+        "target": "read yarn.lock"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "exit_code": 1,
+        "item": 8,
+        "network": "offline",
+        "output": "Q9lKxGoGE3-S3dsZ-qjcybj33AXpIHSXJHF0CyQl9TQ",
+        "result": "answered",
+        "target": "run node .yarn/releases/yarn-3.6.4.cjs tsx ./src/reproduce.ts"
+      },
+      "tool": "run"
+    },
+    {
+      "outcome": {
+        "exit_code": 0,
+        "item": 9,
+        "network": "offline",
+        "output": "C8AcsELSaLOF9SEeENgdEEL8yjhOJ66JLkKgd2ZAKSQ",
+        "result": "answered",
+        "target": "run node .yarn/releases/yarn-3.6.4.cjs tsx --version"
+      },
+      "tool": "run"
+    }
+  ],
+  "checks": [
+    {
+      "note": "`env_info` was used",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`.` was listed",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`package.json` was read",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`.yarnrc.yml` was read",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`src/reproduce.ts` was read",
+      "ok": true,
+      "passage": 9
+    },
+    {
+      "note": "`yarn.lock` was read",
+      "ok": true,
+      "passage": 10
+    },
+    {
+      "note": "`node .yarn/releases/yarn-3.6.4.cjs tsx ./src/reproduce.ts` was run",
+      "ok": true,
+      "passage": 11
+    },
+    {
+      "note": "exit code 1 matches",
+      "ok": true,
+      "passage": 11
+    },
+    {
+      "note": "`node .yarn/releases/yarn-3.6.4.cjs tsx --version` was run",
+      "ok": true,
+      "passage": 12
+    },
+    {
+      "note": "exit code 0 matches",
+      "ok": true,
+      "passage": 12
+    }
+  ],
+  "diagnosis": "**Outcome:** inconclusive\n\n**Likely cause:** Not diagnosed: this stand-in agent has no model.\n\n**Confidence:** low, nothing was analysed.\n\n**Evidence**\n- `env_info`: read.\n- `.`: read.\n- `package.json`: read.\n- `.yarnrc.yml`: read.\n- `src/reproduce.ts`: read.\n- `yarn.lock`: read.\n- `node .yarn/releases/yarn-3.6.4.cjs tsx ./src/reproduce.ts`: exit code 1.\n- `node .yarn/releases/yarn-3.6.4.cjs tsx --version`: exit code 0.\n\n**Disposition:** unclear.\n\n**Next step:** Run the suite with a real agent.\n\n**Still uncertain:** everything.\n\n**Environment:** not checked.",
+  "ended": "reviewed",
+  "error": null,
+  "finished": true,
+  "guestpass": "0.1.6",
+  "issue": {
+    "number": 338,
+    "repo": "privatenumber/tsx",
+    "title": "[yarn] `[ERR_INVALID_RETURN_PROPERTY_VALUE]: Expected array buffer, or typed array to be returned for the \"source\" from the \"transformSource\" function but got undefined.`"
+  },
+  "label": "guestpass: inconclusive",
+  "outcome_claimed": "inconclusive",
+  "reproduced_holds": true,
+  "requests": [],
+  "schema": 1,
+  "seconds": 9,
+  "share": {
+    "isolation": "commands run offline (Seatbelt)",
+    "items": [
+      {
+        "approved": true,
+        "id": 1,
+        "item": "env_info: OS, runtime and package manager versions, lockfiles"
+      },
+      {
+        "approved": true,
+        "id": 2,
+        "item": "list   . (names only, depth 1)"
+      },
+      {
+        "approved": false,
+        "id": 3,
+        "item": "stat   README.md (metadata only)"
+      },
+      {
+        "approved": true,
+        "id": 4,
+        "item": "read   package.json"
+      },
+      {
+        "approved": true,
+        "id": 5,
+        "item": "read   .yarnrc.yml"
+      },
+      {
+        "approved": true,
+        "id": 6,
+        "item": "read   src/reproduce.ts"
+      },
+      {
+        "approved": true,
+        "id": 7,
+        "item": "read   yarn.lock"
+      },
+      {
+        "approved": true,
+        "id": 8,
+        "item": "run    node .yarn/releases/yarn-3.6.4.cjs tsx ./src/reproduce.ts (offline, 60 s)"
+      },
+      {
+        "approved": true,
+        "id": 9,
+        "item": "run    node .yarn/releases/yarn-3.6.4.cjs tsx --version (offline, 60 s)"
+      }
+    ],
+    "mode": "hand-picked"
+  },
+  "stats": {
+    "agent_seconds": 5,
+    "asks_approved": 0,
+    "asks_refused": 0,
+    "calls": 8,
+    "calls_refused": 0,
+    "checks_passed": 10,
+    "checks_total": 10,
+    "claim_seconds": 0,
+    "model": null,
+    "review_seconds": 0
+  }
+}

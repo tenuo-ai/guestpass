@@ -1,0 +1,12 @@
+{
+  "name": "mobile-app",
+  "version": "0.0.1",
+  "private": true,
+  "scripts": {
+    "test": "jest"
+  },
+  "devDependencies": {
+    "jest": "27.5.1",
+    "jest-environment-jsdom": "29.7.0"
+  }
+}

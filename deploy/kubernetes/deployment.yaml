@@ -1,0 +1,80 @@
+# Apply in the target namespace after access.yaml; edit image and gateway first.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: guestpass-diagnostics
+data:
+  upstreams.json: |
+    {"mcpServers":{"kubernetes":{"command":"/bin/sh","args":["-c","exec guestpass k8s-tools --namespace \"$POD_NAMESPACE\""],"tools":["k8s_list","k8s_get","k8s_events"]}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: guestpass-diagnostics
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: guestpass-diagnostics
+  template:
+    metadata:
+      labels:
+        app: guestpass-diagnostics
+    spec:
+      serviceAccountName: guestpass-diagnostics
+      terminationGracePeriodSeconds: 90
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: host
+          # Build deploy/gateway/Dockerfile and publish to your own registry.
+          image: REPLACE_WITH_GUESTPASS_IMAGE_DIGEST
+          command: [/bin/sh, -c]
+          args:
+            - umask 077; mkdir -p /work/home /work/session; exec guestpass expose /work/session --upstreams /config/upstreams.json --control-file /work/session/owner.json --seconds 3600
+          env:
+            - name: HOME
+              value: /work/home
+            - name: GUESTPASS_GATEWAY
+              value: https://REPLACE_WITH_GATEWAY_HOST
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: scratch
+              mountPath: /tmp
+            - name: work
+              mountPath: /work
+            - name: config
+              mountPath: /config
+              readOnly: true
+      volumes:
+        - name: scratch
+          emptyDir:
+            medium: Memory
+            sizeLimit: 32Mi
+        - name: work
+          emptyDir: {}
+        - name: config
+          configMap:
+            name: guestpass-diagnostics

@@ -1,0 +1,35 @@
+version: 1
+display_name: Acme
+workflows: [guestpass-triage.yml]
+ttl_seconds: 900
+outside: ask
+model_provider: Anthropic
+labels:
+  eligible: [bug]
+  offer_on: [needs-repro]
+selectors:
+  config:
+    tier: grant
+    files: ["vite.config.*", "src/**/*.{ts,js}", "literal:weird[1].txt"]
+    max_matches: 20
+    reason: To read how the build is configured
+  sources:
+    tier: ask
+    files: ["src/**"]
+    access: stat
+    max_matches: 100
+  tree:
+    tier: grant
+    dirs: [".", "src"]
+    depth: 2
+  tests:
+    tier: grant
+    command: ["npm", "run", {one_of: [test, build]}, "--", "--no-watchman"]
+    timeout_s: 90
+    env: {CI: "1", NODE_ENV: test}
+  jest:
+    tier: ask
+    command: [node_modules/.bin/jest, --no-watchman]
+  env:
+    tier: grant
+    env_info: true

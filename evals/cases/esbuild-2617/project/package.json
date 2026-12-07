@@ -1,0 +1,11 @@
+{
+  "name": "esbuild-arch",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "build": "esbuild src/server.ts --platform=node --format=cjs --outdir=build"
+  },
+  "devDependencies": {
+    "esbuild": "0.15.10"
+  }
+}

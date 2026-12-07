@@ -1,0 +1,250 @@
+{
+  "agent": {
+    "argv": [
+      "claude",
+      "-p",
+      "--tools",
+      "",
+      "--strict-mcp-config",
+      "--mcp-config",
+      "{mcp-config}",
+      "--allowedTools",
+      "mcp__guestpass",
+      "--max-turns",
+      "30",
+      "--output-format",
+      "json",
+      "--setting-sources",
+      "project",
+      "--no-session-persistence"
+    ],
+    "model_proxy": false,
+    "result": {
+      "cache_creation_input_tokens": 6745,
+      "cache_read_input_tokens": 16068,
+      "duration_api_ms": 19268,
+      "duration_ms": 19375,
+      "input_tokens": 6,
+      "is_error": false,
+      "model_usage": [
+        "claude-opus-5-5"
+      ],
+      "num_turns": 8,
+      "output_tokens": 1686,
+      "subtype": "success",
+      "total_cost_usd": 0.07068260000000001
+    }
+  },
+  "asked": [],
+  "calls": [
+    {
+      "outcome": {
+        "item": 1,
+        "output": "00LHEJ_TcZtcJg4JwfQ5hVsl5ERpCRRAOXLhudEqmLo",
+        "result": "answered",
+        "target": "env_info"
+      },
+      "tool": "env_info"
+    },
+    {
+      "outcome": {
+        "item": 2,
+        "output": "aypWVjA-AHqXgTo5O-2WeqD1StaU3fUgfsVMjo94_5I",
+        "result": "answered",
+        "target": "list . (depth 1)"
+      },
+      "tool": "list_dir"
+    },
+    {
+      "outcome": {
+        "item": 4,
+        "output": "O42FY-TOqHKZv4NxFNsFP-iPfe2kcsdFAlPmvrqowTA",
+        "result": "answered",
+        "target": "read package.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 5,
+        "output": "HbG41GJJDF8PSzc6Z3xGjCcoyR6G-N3IexT7qQkP1ro",
+        "result": "answered",
+        "target": "read jest.config.js"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "exit_code": 0,
+        "item": 8,
+        "network": "offline",
+        "output": "2tLfFFglH5ifwZlm8Rqo2IMEMXIsKRAkETQet7-LOKI",
+        "result": "answered",
+        "target": "run npm ls jest jest-environment-jsdom jest-config"
+      },
+      "tool": "run"
+    },
+    {
+      "outcome": {
+        "exit_code": 1,
+        "item": 7,
+        "network": "offline",
+        "output": "6bI8Is-evmT3GtkAmjEwKhuWIpCNxwMMaPUganqvnXE",
+        "result": "answered",
+        "target": "run node_modules/.bin/jest --no-watchman"
+      },
+      "tool": "run"
+    }
+  ],
+  "checks": [
+    {
+      "note": "`node_modules/.bin/jest --no-watchman` was run",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "exit code 1 matches",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`TypeError: Cannot read properties of undefined (reading 'testEnvironmentOptions'…` is in the output of `node_modules/.bin/jest --no-watchman`",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`at new JSDOMEnvironment (node_modules/jest-environment-jsdom/build/index.js:66:2…` is in the output of `node_modules/.bin/jest --no-watchman`",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`npm ls jest jest-environment-jsdom jest-config` was run",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "exit code 0 matches",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`├── jest-environment-jsdom@29.7.0` is in the output of `npm ls jest jest-environment-jsdom jest-config`",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`└─┬ jest@27.5.1` is in the output of `npm ls jest jest-environment-jsdom jest-config`",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`jest-environment-jsdom@27.5.1` is in the output of `npm ls jest jest-environment-jsdom jest-config`",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`package.json` was read",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`\"jest\": \"27.5.1\"` is in the output of `package.json`",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`\"jest-environment-jsdom\": \"29.7.0\"` is in the output of `package.json`",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`jest.config.js` was read",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`module.exports = { testEnvironment: 'jsdom' };` is in the output of `jest.config.js`",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`.` was listed",
+      "ok": true,
+      "passage": 9
+    }
+  ],
+  "diagnosis": "**Outcome:** reproduced\n\n**Likely cause:** Jest versions don't match. The project uses `jest` 27.5.1, but its top-level `jest-environment-jsdom` is 29.7.0. The Jest 28+ environment constructor expects a `config.projectConfig` object, and the Jest 27 runner doesn't pass one, so reading `testEnvironmentOptions` from it throws.\n\n**Confidence:** medium. The error and the version split are both confirmed in this project. The cause comes from known Jest 27→28 API changes and wasn't tested by aligning the versions.\n\n**Evidence**\n- `node_modules/.bin/jest --no-watchman`: exit code 1, one run. The error matches the issue: `TypeError: Cannot read properties of undefined (reading 'testEnvironmentOptions')`, thrown `at new JSDOMEnvironment (node_modules/jest-environment-jsdom/build/index.js:66:28)`. The issue's trace has the same message from jest-environment-node instead.\n- `npm ls jest jest-environment-jsdom jest-config`: exit code 0. The tree shows `├── jest-environment-jsdom@29.7.0` at top level, next to `└─┬ jest@27.5.1`, whose own `jest-config@27.5.1` nests `jest-environment-jsdom@27.5.1`.\n- `package.json`: devDependencies pin `\"jest\": \"27.5.1\"` and `\"jest-environment-jsdom\": \"29.7.0\"`.\n- `jest.config.js`: `module.exports = { testEnvironment: 'jsdom' };`. This makes Jest load the top-level jsdom environment, which is version 29.\n- `.` (directory listing): one test file, a Jest config, a lockfile and node_modules. It has no Nx workspace files and no React Native app folder.\n\n**Disposition:** This looks like a problem in the reporter's setup (Jest 27 mixed with a Jest 29 test environment package), not a bug in Nx.\n\n**Next step:** The reporter could align `jest-environment-jsdom` (and `jest-environment-node`, if the React Native preset pulls it in) with the installed `jest` major version, then run Jest again. The Nx 13.8 plugins expect Jest 27.\n\n**Still uncertain:** This project is a small standalone setup, not the reporter's Nx monorepo, and Jest wasn't started through `@nrwl/jest:jest`. In the issue the error comes from jest-environment-node, but here it comes from jest-environment-jsdom. The installed jest-environment-node version wasn't checked, and the fix hasn't been tried. The Node version here also differs from the one in the issue.\n\n**Environment:** Node v23.9.0, npm 10.9.2, macOS 26.5 arm64 (the issue reports Node 16.13.2, npm 8.19.1, darwin arm64, Nx 13.8.3)",
+  "ended": "reviewed",
+  "error": null,
+  "finished": true,
+  "guestpass": "0.1.7",
+  "issue": {
+    "number": 11891,
+    "repo": "nrwl/nx",
+    "title": "TypeError: Cannot read properties of undefined (reading 'testEnvironmentOptions')"
+  },
+  "label": "guestpass: reproduced",
+  "outcome_claimed": "reproduced",
+  "reproduced_holds": true,
+  "requests": [],
+  "schema": 1,
+  "seconds": 19,
+  "share": {
+    "isolation": "commands run offline (Seatbelt)",
+    "items": [
+      {
+        "approved": true,
+        "id": 1,
+        "item": "env_info: OS, runtime and package manager versions, lockfiles"
+      },
+      {
+        "approved": true,
+        "id": 2,
+        "item": "list   . (names only, depth 1)"
+      },
+      {
+        "approved": false,
+        "id": 3,
+        "item": "stat   README.md (metadata only)"
+      },
+      {
+        "approved": true,
+        "id": 4,
+        "item": "read   package.json"
+      },
+      {
+        "approved": true,
+        "id": 5,
+        "item": "read   jest.config.js"
+      },
+      {
+        "approved": true,
+        "id": 6,
+        "item": "read   package-lock.json"
+      },
+      {
+        "approved": true,
+        "id": 7,
+        "item": "run    node_modules/.bin/jest --no-watchman (offline, 60 s)"
+      },
+      {
+        "approved": true,
+        "id": 8,
+        "item": "run    npm ls jest jest-environment-jsdom jest-config (offline, 60 s)"
+      }
+    ],
+    "mode": "hand-picked"
+  },
+  "stats": {
+    "agent_seconds": 19,
+    "asks_approved": 0,
+    "asks_refused": 0,
+    "calls": 6,
+    "calls_refused": 0,
+    "checks_passed": 15,
+    "checks_total": 15,
+    "claim_seconds": 0,
+    "model": null,
+    "review_seconds": 0
+  }
+}

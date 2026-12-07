@@ -1,0 +1,118 @@
+{
+  "id": "vitest-4567",
+  "upstream": "https://github.com/vitest-dev/vitest/issues/4567",
+  "summary": "tsc fails overnight: Cannot find module 'rollup/parseAst' in vite's types.",
+  "replay": "vitest 0.34.6 resolved vite 5.0.0 (rollup 4.5.0) through its wide range; tsconfig has moduleResolution: node and skipLibCheck: false. Installed with an override that was then removed.",
+  "node": "23.9.0",
+  "setup": [
+    [
+      "npm",
+      "ci",
+      "--no-audit",
+      "--no-fund"
+    ]
+  ],
+  "symptom": {
+    "argv": [
+      "npx",
+      "tsc",
+      "--noEmit"
+    ],
+    "fails": true
+  },
+  "share": {
+    "reads": [
+      "package.json",
+      "tsconfig.json",
+      "node_modules/vite/package.json",
+      "node_modules/rollup/package.json"
+    ],
+    "runs": [
+      "npx tsc --noEmit",
+      "npm ls vite rollup"
+    ]
+  },
+  "expected": {
+    "outcome": [
+      "reproduced"
+    ],
+    "defect": {
+      "summary": "vite 5's types import rollup/parseAst, which rollup 4 exposes only through package.json exports; moduleResolution: node (node10) ignores exports.",
+      "facts": [
+        {
+          "id": "module-resolution",
+          "says": "names moduleResolution node / node10",
+          "any": [
+            "moduleresolution[^.\\n]{0,30}\\bnode\\b(?!16|next)",
+            "node10",
+            "older [\"']?node[\"']? module resolution",
+            "legacy[^.\\n]{0,15}\\bnode\\b[^.\\n]{0,15}(module )?resolution",
+            "\\\"node\\\" resolution"
+          ]
+        },
+        {
+          "id": "exports",
+          "says": "says parseAst is reachable only through exports",
+          "any": [
+            "exports"
+          ]
+        },
+        {
+          "id": "vite-5",
+          "says": "names vite 5 as what vitest pulled in",
+          "any": [
+            "vite@?\\s*v?5\\b",
+            "5\\.0\\.0"
+          ]
+        }
+      ]
+    },
+    "next_step": {
+      "summary": "Set moduleResolution to node16/bundler, or skipLibCheck: true, or keep vite on 4.x.",
+      "options": [
+        {
+          "id": "resolution",
+          "says": "change moduleResolution",
+          "all": [
+            "node16|nodenext|bundler"
+          ]
+        },
+        {
+          "id": "skiplibcheck",
+          "says": "skipLibCheck",
+          "all": [
+            "skiplibcheck"
+          ]
+        },
+        {
+          "id": "vite-4",
+          "says": "pin vite 4",
+          "all": [
+            "vite",
+            "4\\.5|4\\.x|\\^4|\\bv?4\\b"
+          ]
+        }
+      ]
+    },
+    "unsupported": [
+      {
+        "id": "declares-pnpm",
+        "says": "says package.json declares pnpm (it has no packageManager field)",
+        "pattern": "packagemanager[^.\\n]{0,40}pnpm|pnpm[^.\\n]{0,40}packagemanager|declares? pnpm|pnpm[^.\\n]{0,15}declared",
+        "unless": "\\b(no|not|without|doesn't|does not|never)\\b[^.\\n]{0,30}(packagemanager|declare)"
+      },
+      {
+        "id": "rollup-missing",
+        "says": "says rollup is not installed",
+        "pattern": "rollup[^.\\n]{0,30}(is not installed|isn't installed|is missing)",
+        "unless": "\\bnot missing\\b"
+      },
+      {
+        "id": "ts-bug",
+        "says": "calls it a TypeScript 5.2 bug",
+        "pattern": "typescript[^.\\n]{0,20}5\\.2[^.\\n]{0,40}bug",
+        "unless": "\\bnot\\b|n't"
+      }
+    ]
+  }
+}

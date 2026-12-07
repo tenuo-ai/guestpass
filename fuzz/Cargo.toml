@@ -1,0 +1,92 @@
+[package]
+name = "guestpass-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Not a member of the main workspace: built with `cargo +nightly fuzz` only
+# (see ARCHITECTURE.md, "Fuzzing").
+[workspace]
+members = ["."]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+arbitrary = { version = "1", features = ["derive"] }
+guestpass-manifest = { path = "../crates/guestpass-manifest" }
+guestpass-policy = { path = "../crates/guestpass-policy" }
+guestpass-proto = { path = "../crates/guestpass-proto" }
+guestpass-session = { path = "../crates/guestpass-session" }
+guestpass-tools = { path = "../crates/guestpass-tools" }
+data-encoding = "2"
+iroh = "1.4"
+serde = "1"
+serde_json = "1"
+tenuo = { version = "=0.3.10", default-features = false, features = ["data-plane", "control-plane"] }
+# For the sanitizer, which lives in the binary crate and is compiled in here
+# from its source file.
+percent-encoding = "2"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+regex = "1"
+globset = { version = "0.4", default-features = false }
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "wire_frames"
+path = "fuzz_targets/wire_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ticket"
+path = "fuzz_targets/ticket.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "policy"
+path = "fuzz_targets/policy.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "glob"
+path = "fuzz_targets/glob.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sanitize"
+path = "fuzz_targets/sanitize.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "passages"
+path = "fuzz_targets/passages.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bundle"
+path = "fuzz_targets/bundle.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "evidence"
+path = "fuzz_targets/evidence.rs"
+test = false
+doc = false
+bench = false

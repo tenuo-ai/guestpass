@@ -1,0 +1,82 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/guestpass-proto",
+    "crates/guestpass-manifest",
+    "crates/guestpass-claims",
+    "crates/guestpass-authz",
+    "crates/guestpass-session",
+    "crates/guestpass-github",
+    "crates/guestpass-sandbox",
+    "crates/guestpass-tools",
+    "crates/guestpass-mcp",
+    "crates/guestpass-policy",
+    "crates/guestpass",
+]
+
+[workspace.package]
+version = "0.1.12"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/tenuo-ai/guestpass"
+rust-version = "1.88"
+publish = false
+
+[workspace.dependencies]
+guestpass-proto = { path = "crates/guestpass-proto" }
+guestpass-manifest = { path = "crates/guestpass-manifest" }
+guestpass-claims = { path = "crates/guestpass-claims" }
+guestpass-authz = { path = "crates/guestpass-authz" }
+guestpass-session = { path = "crates/guestpass-session" }
+guestpass-github = { path = "crates/guestpass-github" }
+guestpass-sandbox = { path = "crates/guestpass-sandbox" }
+guestpass-tools = { path = "crates/guestpass-tools" }
+guestpass-mcp = { path = "crates/guestpass-mcp" }
+guestpass-policy = { path = "crates/guestpass-policy" }
+
+# Keep the manifest compatible with tagged cross-release interop builds, which
+# still require 0.3.3. The application lockfile resolves this range to 0.3.8.
+tenuo = { version = "0.3.10", default-features = false, features = ["data-plane", "control-plane"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_jcs = "0.1"
+sha2 = "0.10"
+data-encoding = "2"
+thiserror = "2"
+anyhow = "1"
+rand = "0.8"
+iroh = "1.4"
+jsonwebtoken = { version = "11", features = ["rust_crypto"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "net", "io-util", "io-std", "signal", "process"] }
+# Same TLS stack iroh already pulls in: rustls with ring, platform root store.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+clap = { version = "4", features = ["derive"] }
+rmcp = { version = "3.7", default-features = false, features = ["server", "transport-io"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "registry", "std"] }
+# Pinned to the merge of tenuo-ai/proc_jail#8 (a stopped run's partial
+# output includes what was still in its pipes), on top of 0.3.0, until a
+# release on crates.io has it.
+proc_jail = { git = "https://github.com/tenuo-ai/proc_jail", rev = "366e99b" }
+path_jail = "0.5"
+# Checks a guest's arguments against the schema an MCP tool was listed with.
+# No resolver features: a schema that points elsewhere is not followed.
+jsonschema = { version = "0.63", default-features = false }
+pulldown-cmark = { version = "0.13", default-features = false }
+globset = { version = "0.4", default-features = false }
+serde_yaml = "0.9"
+indexmap = { version = "2", features = ["serde"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+
+# Release binaries (.github/workflows/release.yml).
+[profile.dist]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+strip = true

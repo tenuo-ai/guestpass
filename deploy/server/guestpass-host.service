@@ -1,0 +1,29 @@
+[Unit]
+Description=Temporary Guestpass troubleshooting session
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=guestpass
+Group=guestpass
+StateDirectory=guestpass
+StateDirectoryMode=0700
+RuntimeDirectory=guestpass
+RuntimeDirectoryMode=0700
+WorkingDirectory=/var/lib/guestpass
+Environment=HOME=/var/lib/guestpass
+EnvironmentFile=/etc/guestpass/host.env
+# Create project/ and configure the explicitly selected MCP upstreams first.
+ExecStart=/usr/local/bin/guestpass expose /var/lib/guestpass/project --upstreams /etc/guestpass/upstreams.json --control-file /run/guestpass/owner.json --seconds 3600
+Restart=no
+KillSignal=SIGTERM
+TimeoutStopSec=90
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

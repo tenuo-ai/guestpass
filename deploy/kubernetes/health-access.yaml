@@ -1,0 +1,21 @@
+# Optional: edit the subject namespace before applying. This role is cluster-scoped.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: guestpass-api-health
+rules:
+  - nonResourceURLs: [/version, /readyz]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: guestpass-api-health
+subjects:
+  - kind: ServiceAccount
+    name: guestpass-diagnostics
+    namespace: REPLACE_WITH_TARGET_NAMESPACE
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: guestpass-api-health

@@ -1,0 +1,99 @@
+{
+  "schema": 1,
+  "label": "2026-10-28-claude-code-tsx-338",
+  "created": "2026-10-28T07:04:31Z",
+  "guestpass": "guestpass 0.1.6 (protocol 1)",
+  "commit": "5865508",
+  "agent": [
+    "claude",
+    "-p",
+    "--tools",
+    "",
+    "--strict-mcp-config",
+    "--mcp-config",
+    "{mcp-config}",
+    "--allowedTools",
+    "mcp__guestpass",
+    "--max-turns",
+    "30",
+    "--output-format",
+    "json",
+    "--setting-sources",
+    "project",
+    "--no-session-persistence"
+  ],
+  "agent_version": "2.1.292 (Claude Code)",
+  "model": null,
+  "model_access": "the agent's own login",
+  "share": "each case's hand-picked items",
+  "platform": "darwin-arm64",
+  "rescored": "2026-10-28T07:07:00Z",
+  "summary": {
+    "cases": 1,
+    "scored": 1,
+    "not_scored": {},
+    "right_defect": 0,
+    "useful_next_step": 1,
+    "no_unsupported": 1,
+    "all_three": 0,
+    "outcome_ok": 1,
+    "finished": 1,
+    "checks_rate_mean": 1.0,
+    "calls": 7,
+    "asks_approved": 0,
+    "model_requests": null,
+    "turns": 10,
+    "cost_usd": 0.10023679999999999,
+    "models": [
+      "claude-opus-5-5"
+    ]
+  },
+  "cases": [
+    {
+      "id": "tsx-338",
+      "status": "scored",
+      "reason": null,
+      "expected_outcome": [
+        "reproduced"
+      ],
+      "score": {
+        "right_defect": false,
+        "defect_facts": {
+          "matched": [
+            "pnp-cjs"
+          ],
+          "missing": [
+            "node-regression"
+          ]
+        },
+        "useful_next_step": true,
+        "next_step_option": "other-node",
+        "no_unsupported": true,
+        "unsupported": [],
+        "outcome_ok": true,
+        "signals": {
+          "finished": true,
+          "ended": "reviewed",
+          "outcome_claimed": "reproduced",
+          "label": "guestpass: reproduced",
+          "checks_passed": 17,
+          "checks_total": 17,
+          "checks_rate": 1.0,
+          "calls": 7,
+          "calls_refused": 0,
+          "asks_approved": 0,
+          "asks_refused": 1,
+          "model_requests": null,
+          "turns": 10,
+          "tokens": null,
+          "cost_usd": 0.10023679999999999,
+          "agent_seconds": 34,
+          "models": [
+            "claude-opus-5-5"
+          ]
+        }
+      },
+      "diagnosis": "**Outcome:** reproduced\n\n**Likely cause:** Not diagnosed. The stack trace shows Node 20.8's ESM translator getting `source: undefined` for a CommonJS module. The likeliest module is lodash, the only import in the script, and it is loaded through Yarn PnP. One of the two chained loaders (tsx 3.13.0 or Yarn's `.pnp.loader.mjs`) is returning `format: 'commonjs'` with no source. Reading what each load hook returns for that module would show which one.\n\n**Confidence:** low. The error reproduces every time I ran it, but I could not look inside either loader, so I can't say which one is responsible.\n\n**Evidence**\n- `node .yarn/releases/yarn-3.6.4.cjs tsx ./src/reproduce.ts` exited with code 1 and the same error as the issue: `TypeError [ERR_INVALID_RETURN_PROPERTY_VALUE]: Expected array buffer, or typed array to be returned for the \"source\" from the \"transformSource\" function but got undefined.` The trace goes through `at createCJSModuleWrap (node:internal/modules/esm/translators:219:12)`. I ran it once; it matched the issue, so I did not repeat it.\n- `node .yarn/releases/yarn-3.6.4.cjs tsx --version` exited with code 0 and printed `tsx v3.13.0` and `node v20.8.0`.\n- `src/reproduce.ts` is a short script. It default-imports one CommonJS package, `import lodash from 'lodash'`, and then logs a value cast with `as any`.\n- `.yarnrc.yml` only sets `yarnPath: .yarn/releases/yarn-3.6.4.cjs`. It has no nodeLinker setting, so Yarn runs in its default Plug'n'Play mode.\n- `.` contains `.pnp.cjs` and `.pnp.loader.mjs` and has no node_modules directory, which confirms the project uses PnP.\n- `package.json` lists `\"tsx\": \"^3.13.0\"` and `\"lodash\": \"^4.17.21\"` as devDependencies.\n- I asked to read the PnP loader, `.pnp.loader.mjs`, but the session does not accept requests for more items, so I did not see its contents.\n\n**Disposition:** unclear. It is either a bug in this repository (how tsx's load hook chains with Yarn PnP's loader for CommonJS modules on Node 20.8) or a problem in Yarn's PnP ESM loader.\n\n**Next step:** A maintainer could check out the public reproduction repository and log what each load hook returns for lodash's URL on Node 20.8.0. Comparing with the same run on a Node 20 release before 20.6 would show whether Node's newer CommonJS-through-ESM loading is what exposes the problem.\n\n**Still uncertain:** Which loader leaves out the source. Whether the error also happens without PnP, for example with nodeLinker set to node-modules. Whether other Node 20.x releases behave the same.\n\n**Environment:** Node v20.8.0, Yarn 3.6.4 (PnP), npm 10.1.0, macOS 26.5 on aarch64 (the issue reports Linux)"
+    }
+  ]
+}

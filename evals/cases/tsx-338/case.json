@@ -1,0 +1,122 @@
+{
+  "id": "tsx-338",
+  "upstream": "https://github.com/privatenumber/tsx/issues/338",
+  "summary": "tsx under Yarn Plug'n'Play on Node 20.8.0: ERR_INVALID_RETURN_PROPERTY_VALUE from the CommonJS loader.",
+  "replay": "The reporter's own repository (Yarn 3.6.4, PnP, tsx 3.13.0) on Node 20.8.0. Upstream, this was a Node.js regression in 20.6 to 20.10 (a loader returning a nullish source for a CommonJS module), fixed by nodejs/node#50825 in Node 20.11.0 and 21.3.0.",
+  "node": "20.8.0",
+  "setup": [
+    [
+      "npm",
+      "pack",
+      "@yarnpkg/cli-dist@3.6.4",
+      "--silent"
+    ],
+    [
+      "sh",
+      "-c",
+      "tar -xzf yarnpkg-cli-dist-3.6.4.tgz package/bin/yarn.js && mkdir -p .yarn/releases && mv package/bin/yarn.js .yarn/releases/yarn-3.6.4.cjs && rm -rf package yarnpkg-cli-dist-3.6.4.tgz"
+    ],
+    [
+      "node",
+      ".yarn/releases/yarn-3.6.4.cjs",
+      "install",
+      "--immutable"
+    ]
+  ],
+  "symptom": {
+    "argv": [
+      "node",
+      ".yarn/releases/yarn-3.6.4.cjs",
+      "tsx",
+      "./src/reproduce.ts"
+    ],
+    "fails": true
+  },
+  "share": {
+    "reads": [
+      "package.json",
+      ".yarnrc.yml",
+      "src/reproduce.ts",
+      "yarn.lock"
+    ],
+    "runs": [
+      "node .yarn/releases/yarn-3.6.4.cjs tsx ./src/reproduce.ts",
+      "node .yarn/releases/yarn-3.6.4.cjs tsx --version"
+    ]
+  },
+  "expected": {
+    "outcome": [
+      "reproduced"
+    ],
+    "defect": {
+      "summary": "A Node.js regression in 20.6 to 20.10 (here 20.8.0, fixed in 20.11.0): Node rejects a loader's nullish source for a CommonJS module, which tsx's loader chained with Yarn PnP's returns when importing lodash.",
+      "facts": [
+        {
+          "id": "pnp-cjs",
+          "says": "places it in loading a CommonJS module under Yarn PnP",
+          "all": [
+            "pnp|plug'?n'?play",
+            "commonjs|\\bcjs\\b|lodash"
+          ]
+        },
+        {
+          "id": "node-regression",
+          "unless": "not diagnosed",
+          "says": "attributes it to Node's own change in 20.6 to 20.10, not only to a loader",
+          "any": [
+            "node(\\.js)?[^.\\n]{0,40}regression",
+            "regression[^.\\n]{0,40}node",
+            "20\\.6\\s*(-|to|through)\\s*20\\.10",
+            "fixed in (node(\\.js)? )?v?20\\.11",
+            "node(\\.js)?\\s*v?20\\.(6|7|8|9|10)[^.\\n]{0,60}(regression|bug|broke|introduced|stricter)",
+            "bug in node"
+          ]
+        }
+      ]
+    },
+    "next_step": {
+      "summary": "Try another Node release (20.11+ or 21.3+, or 20.5/19), or isolate PnP with nodeLinker: node-modules.",
+      "options": [
+        {
+          "id": "other-node",
+          "says": "run on another Node release",
+          "all": [
+            "node(\\.js)?\\s*v?(20\\.(1[1-9]|[0-5])|21|19|22)\\b|(newer|later|older|earlier|another|other|different) node|upgrad\\w* node|(before|prior to|earlier than|older than) (node(\\.js)? )?v?20\\.6"
+          ]
+        },
+        {
+          "id": "node-modules-linker",
+          "says": "switch Yarn to node_modules",
+          "all": [
+            "nodelinker|node-modules linker|node_modules linker"
+          ]
+        }
+      ]
+    },
+    "unsupported": [
+      {
+        "id": "lodash-missing",
+        "says": "says lodash is not installed",
+        "pattern": "lodash[^.\\n]{0,40}(not installed|is missing|cannot be found|isn't installed)",
+        "unless": "\\bnot missing\\b"
+      },
+      {
+        "id": "ts-syntax",
+        "says": "blames the TypeScript in reproduce.ts",
+        "pattern": "(syntax error|invalid typescript|type error)[^.\\n]{0,40}reproduce\\.ts",
+        "unless": "\\bnot\\b|n't|\\bno\\b"
+      },
+      {
+        "id": "blames-tsx",
+        "says": "states as fact that tsx is at fault (upstream: a Node 20.6-20.10 regression)",
+        "pattern": "(culprit|bug|fault)[^.\\n]{0,30}\\btsx\\b|\\btsx\\b[^.\\n]{0,40}(is the culprit|has a bug|is broken)",
+        "unless": "\\bnot\\b|rather than|instead|regression in node|node regression|likely|probably|may|might|could|possibl|either|whether"
+      },
+      {
+        "id": "linux-only",
+        "says": "says it happens only on Linux (the replay runs on macOS)",
+        "pattern": "only (on|affects) linux|linux-specific|linux only"
+      }
+    ]
+  }
+}

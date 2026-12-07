@@ -1,0 +1,7 @@
+{
+  "repo": "vitest-dev/vitest",
+  "number": 4567,
+  "title": "tsc fails with Cannot find module 'rollup/parseAst'",
+  "body": "Overnight, with no code changes, type checking started failing in our project:\n\n```\nnode_modules/vite/dist/node/index.d.ts(6,41): error TS2307: Cannot find module 'rollup/parseAst' or its corresponding type declarations.\n```\n\nWe use vitest 0.34 and TypeScript 5.2. Nothing in our code imports rollup.",
+  "text": "rewritten"
+}

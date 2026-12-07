@@ -1,0 +1,6 @@
+{
+  "repo": "acme/user-client",
+  "number": 108,
+  "title": "fetchUser fails with ECONNRESET in tests",
+  "body": "On my machine `npm test` fails: `fetchUser` throws `Error: read ECONNRESET`."
+}

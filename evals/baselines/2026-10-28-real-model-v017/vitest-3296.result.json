@@ -1,0 +1,280 @@
+{
+  "agent": {
+    "argv": [
+      "claude",
+      "-p",
+      "--tools",
+      "",
+      "--strict-mcp-config",
+      "--mcp-config",
+      "{mcp-config}",
+      "--allowedTools",
+      "mcp__guestpass",
+      "--max-turns",
+      "30",
+      "--output-format",
+      "json",
+      "--setting-sources",
+      "project",
+      "--no-session-persistence"
+    ],
+    "model_proxy": false,
+    "result": {
+      "cache_creation_input_tokens": 6893,
+      "cache_read_input_tokens": 24120,
+      "duration_api_ms": 22289,
+      "duration_ms": 22398,
+      "input_tokens": 8,
+      "is_error": false,
+      "model_usage": [
+        "claude-opus-5-5"
+      ],
+      "num_turns": 10,
+      "output_tokens": 1809,
+      "subtype": "success",
+      "total_cost_usd": 0.075501
+    }
+  },
+  "asked": [],
+  "calls": [
+    {
+      "outcome": {
+        "item": 1,
+        "output": "kpju3EcqQfJTImTqZBnbtaHMwCvGAuP-xe_pA10leWg",
+        "result": "answered",
+        "target": "env_info"
+      },
+      "tool": "env_info"
+    },
+    {
+      "outcome": {
+        "item": 2,
+        "output": "FMBXflNojcYESv3afqbfRepmuWWIJ73Kd28dFQ7DBYE",
+        "result": "answered",
+        "target": "list . (depth 1)"
+      },
+      "tool": "list_dir"
+    },
+    {
+      "outcome": {
+        "item": 4,
+        "output": "PImq1vqpAdQWQ5rIs1DUgxpEQB-SKV7DDTUnkvxhmMQ",
+        "result": "answered",
+        "target": "read package.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 5,
+        "output": "7q_-_IuKrxpN-V_8t7jgVlsPmooWVpYGDce4xlhyEyA",
+        "result": "answered",
+        "target": "read packages/lib/package.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 6,
+        "output": "d5-xRbNeOBEsnuhLYL_0NdD5u30epatnGUgxT309od0",
+        "result": "answered",
+        "target": "read vitest.workspace.js"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "exit_code": 1,
+        "item": 8,
+        "network": "offline",
+        "output": "rcqrmEBYSr06UF5uSIICH9sPZAVBJeB2yV_YOERjIN4",
+        "result": "answered",
+        "target": "run node_modules/.bin/vitest run"
+      },
+      "tool": "run"
+    },
+    {
+      "outcome": {
+        "exit_code": 0,
+        "item": 9,
+        "network": "offline",
+        "output": "qcJj7EsOgKJpdYylrS_lnZOpiGyE0Ka6emdqtrE0Xdw",
+        "result": "answered",
+        "target": "run npm ls vitest"
+      },
+      "tool": "run"
+    },
+    {
+      "added": null,
+      "refused": "not added",
+      "request": {
+        "path": "",
+        "tool": "read_file"
+      },
+      "tool": "request_item"
+    }
+  ],
+  "checks": [
+    {
+      "note": "`node_modules/.bin/vitest run` was run",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "exit code 1 matches",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`Error: No test suite found in file [redacted].test.ts` is in the output of `node_modules/.bin/vitest run`",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`(0 test)` is in the output of `node_modules/.bin/vitest run`",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`|packages| lib/a.test.ts` is in the output of `node_modules/.bin/vitest run`",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`npm ls vitest` was run",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "exit code 0 matches",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`└── vitest@0.28.5` is in the output of `npm ls vitest`",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`@view/lib@0.0.0 -> ./packages/lib` is in the output of `npm ls vitest`",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`└── vitest@0.31.0` is in the output of `npm ls vitest`",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`packages/lib/package.json` was read",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`\"vitest\": \"0.28.5\"` is in the output of `packages/lib/package.json`",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`package.json` was read",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`\"vitest\": \"0.31.0\"` is in the output of `package.json`",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`vitest.workspace.js` was read",
+      "ok": true,
+      "passage": 9
+    },
+    {
+      "note": "`export default ['packages/*'];` is in the output of `vitest.workspace.js`",
+      "ok": true,
+      "passage": 9
+    }
+  ],
+  "diagnosis": "**Outcome:** reproduced\n\n**Likely cause:** The project has two copies of vitest. The root runs vitest 0.31.0, but `packages/lib` pins vitest 0.28.5, which npm installed as a separate nested copy. If the test file imports `test`/`describe` from 'vitest', that import probably resolves to the 0.28.5 copy. The tests would then register with a runner instance that 0.31.0 never collects, which gives \"No test suite found\".\n\n**Confidence:** medium. The failure and the two versions are confirmed. I couldn't read the test file to check what it imports, because the session took no further requests.\n\n**Evidence**\n- `node_modules/.bin/vitest run`: exit code 1, one run, `Error: No test suite found in file [redacted].test.ts` with `(0 test)` for `|packages| lib/a.test.ts`. This matches the issue, so I didn't rerun it.\n- `npm ls vitest`: exit code 0, shows `└── vitest@0.28.5` under `@view/lib@0.0.0 -> ./packages/lib`, next to the root `└── vitest@0.31.0`.\n- `packages/lib/package.json`: the devDependencies pin older versions, `\"vitest\": \"0.28.5\"`.\n- `package.json`: the root devDependencies have `\"vitest\": \"0.31.0\"` and npm workspaces `\"packages/*\"`.\n- `vitest.workspace.js`: `export default ['packages/*'];`, so the root 0.31.0 runner runs the lib package as a workspace project.\n- env_info: package-lock.json is the only lockfile, so this setup uses npm, not the pnpm named in the issue.\n- I asked to read `packages/lib/a.test.ts` to check its imports. The request was refused because this pass takes no new requests.\n\n**Disposition:** Most likely a problem in the reporter's setup: mismatched vitest versions across workspace packages. Vitest could also report this situation with a clearer error.\n\n**Next step:** The reporter could align `packages/lib` on vitest 0.31.0 (and vite 4.3.4), or remove it there, then reinstall and rerun. Maintainers could think about detecting a test file that imports a different vitest instance than the runner and saying so in the error.\n\n**Still uncertain:** I haven't checked that the test file imports from 'vitest', or that aligning the versions makes the error go away. This reproduction uses npm on macOS, while the original report used pnpm on Windows.\n\n**Environment:** Node v23.9.0, npm 10.9.2, macOS 26.5 (aarch64), vitest 0.31.0 (root) and 0.28.5 (nested in packages/lib)",
+  "ended": "reviewed",
+  "error": null,
+  "finished": true,
+  "guestpass": "0.1.7",
+  "issue": {
+    "number": 3296,
+    "repo": "vitest-dev/vitest",
+    "title": "\"No test suite found in file\" Once again"
+  },
+  "label": "guestpass: reproduced",
+  "outcome_claimed": "reproduced",
+  "reproduced_holds": true,
+  "requests": [
+    "ReadFile { path: \"packages/lib/a.test.ts\" }: not added, this pass does not take requests for more items"
+  ],
+  "schema": 1,
+  "seconds": 22,
+  "share": {
+    "isolation": "commands run offline (Seatbelt)",
+    "items": [
+      {
+        "approved": true,
+        "id": 1,
+        "item": "env_info: OS, runtime and package manager versions, lockfiles"
+      },
+      {
+        "approved": true,
+        "id": 2,
+        "item": "list   . (names only, depth 1)"
+      },
+      {
+        "approved": false,
+        "id": 3,
+        "item": "stat   README.md (metadata only)"
+      },
+      {
+        "approved": true,
+        "id": 4,
+        "item": "read   package.json"
+      },
+      {
+        "approved": true,
+        "id": 5,
+        "item": "read   packages/lib/package.json"
+      },
+      {
+        "approved": true,
+        "id": 6,
+        "item": "read   vitest.workspace.js"
+      },
+      {
+        "approved": true,
+        "id": 7,
+        "item": "read   package-lock.json"
+      },
+      {
+        "approved": true,
+        "id": 8,
+        "item": "run    node_modules/.bin/vitest run (offline, 60 s)"
+      },
+      {
+        "approved": true,
+        "id": 9,
+        "item": "run    npm ls vitest (offline, 60 s)"
+      }
+    ],
+    "mode": "hand-picked"
+  },
+  "stats": {
+    "agent_seconds": 22,
+    "asks_approved": 0,
+    "asks_refused": 1,
+    "calls": 7,
+    "calls_refused": 0,
+    "checks_passed": 16,
+    "checks_total": 16,
+    "claim_seconds": 0,
+    "model": null,
+    "review_seconds": 0
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "name": "tsc-parseast",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "build": "tsc"
+  },
+  "devDependencies": {
+    "typescript": "5.2.2",
+    "vitest": "0.34.6",
+    "@types/node": "20.9.0"
+  }
+}

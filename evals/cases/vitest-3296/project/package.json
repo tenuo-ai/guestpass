@@ -1,0 +1,15 @@
+{
+  "name": "view",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "vite": "4.3.4",
+    "vitest": "0.31.0"
+  }
+}

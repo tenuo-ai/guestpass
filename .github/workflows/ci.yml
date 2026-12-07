@@ -1,0 +1,226 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      hold_on_failure:
+        description: Hold failed runners with guestpass actions/hold (requires vars.GUESTPASS_KEY)
+        type: boolean
+        default: false
+  # The release workflow runs this suite on the commit it releases.
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch, toolchain below
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      - run: npm ci --ignore-scripts
+        working-directory: services/auth
+      - run: npm test
+        working-directory: services/auth
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      # The diagnosis suite's runner command and scorer (evals/README.md).
+      - run: cargo clippy -p guestpass --features evals --all-targets -- -D warnings
+      - run: python3 -m unittest discover -s evals/tests
+      - run: cargo test --workspace
+      - run: cargo test -p guestpass live_oauth_sdk -- --ignored
+      # The bot as a release that publishes to npm builds it: its offer
+      # names `npx @tenuo/guestpass@<version>`.
+      - run: "cargo test -p guestpass bot::"
+        env:
+          GUESTPASS_ON_NPM: "1"
+      # Opt-in CI debugging with Guestpass itself: trigger via workflow_dispatch
+      # with `hold_on_failure: true` (requires vars.GUESTPASS_KEY). Uses the
+      # checkout's ./actions/hold until v0.1.10 ships bundled Linux/macOS
+      # binaries; once v0.1.10 is released, switch to the pinned release so
+      # holds start even when the checkout fails to compile.
+      - name: Hold runner on failure
+        if: >-
+          failure() && github.event_name == 'workflow_dispatch' &&
+          github.event.inputs.hold_on_failure == 'true' &&
+          vars.GUESTPASS_KEY != ''
+        uses: ./actions/hold
+        with:
+          admit: ${{ vars.GUESTPASS_KEY }}
+          list: .
+          env-info: true
+          allow-requests: true
+          read: Cargo.toml
+          run: '["cargo","--version"]'
+          minutes: 15
+
+  # Sessions with past releases of the same wire version, both ways
+  # (ARCHITECTURE.md, "Cross-release sessions").
+  interop:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch, toolchain below
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            .
+            interop
+      - run: cargo build -p guestpass
+      - name: Fetch past releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: interop/fetch.sh > releases.txt
+      - name: Run sessions across releases
+        env:
+          # Past release crates come from this repository; cargo's built-in
+          # git ignores insteadOf, so fetch with the CLI.
+          CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ github.token }}@github.com/tenuo-ai/guestpass.insteadOf
+          GIT_CONFIG_VALUE_0: https://github.com/tenuo-ai/guestpass
+        run: |
+          cargo run --manifest-path interop/Cargo.toml -- \
+            "$PWD/target/debug/guestpass" $(cat releases.txt)
+
+  # Spec §9.4 conformance suite. Each runner must provide the isolation it
+  # is listed with, so a regression to weaker isolation fails.
+  sandbox:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS Seatbelt
+            os: macos-latest
+            expect: Seatbelt
+          - name: Linux user namespaces
+            os: ubuntu-latest
+            allow_userns: true
+            expect: "Namespaces { landlock: true }"
+          - name: Linux seccomp only
+            os: ubuntu-latest
+            allow_userns: false
+            expect: "Seccomp { landlock: true }"
+    name: sandbox (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch, toolchain below
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Set user namespace policy
+        if: runner.os == 'Linux'
+        run: |
+          if [ "${{ matrix.allow_userns }}" = true ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          else
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+          fi
+      - run: cargo test -p guestpass-sandbox -- --nocapture
+        env:
+          GUESTPASS_EXPECT_ISOLATION: ${{ matrix.expect }}
+      # A command shared through a live session, where Linux can share
+      # commands. The test job's Linux runner cannot, and skips it.
+      - if: matrix.allow_userns == true
+        run: cargo test -p guestpass --test shared_command
+        env:
+          GUESTPASS_EXPECT_COMMANDS: "1"
+      - name: Hold runner on failure
+        if: >-
+          failure() && github.event_name == 'workflow_dispatch' &&
+          github.event.inputs.hold_on_failure == 'true' &&
+          vars.GUESTPASS_KEY != ''
+        uses: ./actions/hold
+        with:
+          admit: ${{ vars.GUESTPASS_KEY }}
+          list: .
+          env-info: true
+          allow-requests: true
+          read: Cargo.toml
+          run: '["cargo","--version"]'
+          minutes: 15
+
+  # The bot's agent isolation (spec §10.4) on the runner the Action uses:
+  # its own user, no network but the model proxy, no system services.
+  agent-isolation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch, toolchain below
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build -p guestpass
+      - run: ./target/debug/guestpass dev isolation-check
+        env:
+          GUESTPASS_DEV: "1"
+      - run: cargo test -p guestpass concurrent_sessions_have_distinct_authority_and_cleanup -- --ignored
+      # The probe must notice when it is not isolated.
+      - run: "! ./target/debug/guestpass __isolation-probe 8787"
+      - name: Hold runner on failure
+        if: >-
+          failure() && github.event_name == 'workflow_dispatch' &&
+          github.event.inputs.hold_on_failure == 'true' &&
+          vars.GUESTPASS_KEY != ''
+        uses: ./actions/hold
+        with:
+          admit: ${{ vars.GUESTPASS_KEY }}
+          list: .
+          env-info: true
+          allow-requests: true
+          read: Cargo.toml
+          run: '["cargo","--version"]'
+          minutes: 15
+
+  # `npx @tenuo/guestpass` from packed packages: npm picks the platform package,
+  # and the launcher checks and runs it (scripts/npm-smoke.mjs). The
+  # release runs the same check on the binaries it publishes.
+  npm:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch, toolchain below
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - run: cargo build -p guestpass
+      - run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          platform=$(node -p 'process.platform + "-" + process.arch')
+          node scripts/npm-pack.mjs --version "$version" --out npm-dist --local "$platform=target/debug/guestpass"
+          node scripts/npm-smoke.mjs --version "$version" --packages npm-dist

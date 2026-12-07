@@ -1,0 +1,212 @@
+{
+  "agent": {
+    "argv": [
+      "claude",
+      "-p",
+      "--tools",
+      "",
+      "--strict-mcp-config",
+      "--mcp-config",
+      "{mcp-config}",
+      "--allowedTools",
+      "mcp__guestpass",
+      "--max-turns",
+      "30",
+      "--output-format",
+      "json",
+      "--setting-sources",
+      "project",
+      "--no-session-persistence"
+    ],
+    "model_proxy": false,
+    "result": {
+      "cache_creation_input_tokens": 6106,
+      "cache_read_input_tokens": 28257,
+      "duration_api_ms": 23881,
+      "duration_ms": 23958,
+      "input_tokens": 10,
+      "is_error": false,
+      "model_usage": [
+        "claude-opus-5-5"
+      ],
+      "num_turns": 8,
+      "output_tokens": 1643,
+      "subtype": "success",
+      "total_cost_usd": 0.0690814
+    }
+  },
+  "asked": [],
+  "calls": [
+    {
+      "outcome": {
+        "item": 1,
+        "output": "R7ds3p5pIpQXc4L5paWsj3tzoHOb_pXJUe-K9VSdN3Y",
+        "result": "answered",
+        "target": "env_info"
+      },
+      "tool": "env_info"
+    },
+    {
+      "outcome": {
+        "item": 2,
+        "output": "BHan7vN9LRQ2TlMLLwRci7N9TpqpD6HaWfzwQApUPYI",
+        "result": "answered",
+        "target": "list . (depth 1)"
+      },
+      "tool": "list_dir"
+    },
+    {
+      "outcome": {
+        "item": 4,
+        "output": "NITZwN0ABQ1In-vF6Caw7oCP1jTqdLHt90gUqyvK_hw",
+        "result": "answered",
+        "target": "read package.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "exit_code": 0,
+        "item": 6,
+        "network": "offline",
+        "output": "IksO2IJexdiV2eR9ksw9GVvtsVN23m6hrrSOTCyts74",
+        "result": "answered",
+        "target": "run npm ls esbuild"
+      },
+      "tool": "run"
+    },
+    {
+      "outcome": {
+        "exit_code": 1,
+        "item": 5,
+        "network": "offline",
+        "output": "NRPHZ7gbC4qY6k4HMymmoBP-w131VUSljj_4iAAb1EA",
+        "result": "answered",
+        "target": "run npm run build"
+      },
+      "tool": "run"
+    },
+    {
+      "added": null,
+      "refused": "not added",
+      "request": {
+        "path": "",
+        "tool": "read_file"
+      },
+      "tool": "request_item"
+    }
+  ],
+  "checks": [
+    {
+      "note": "`npm run build` was run",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "exit code 1 matches",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`Specifically the \"esbuild-darwin-64\" package is present but this platform` is in the output of `npm run build`",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`needs the \"esbuild-darwin-arm64\" package instead.` is in the output of `npm run build`",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`npm ls esbuild` was run",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "exit code 0 matches",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`package.json` was read",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`\"esbuild\": \"0.15.10\"` is in the output of `package.json`",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`.` was listed",
+      "ok": true,
+      "passage": 8
+    }
+  ],
+  "diagnosis": "**Outcome:** reproduced\n\n**Likely cause:** The project's `node_modules` holds esbuild's Intel (x64) macOS binary package, but the Node that runs the build is native arm64. So esbuild's install-time platform check fails at startup. The usual way this happens is installing under Rosetta 2 (an x64 node/npm), or copying in a `node_modules` from an Intel machine, but I could not see which happened here.\n\n**Confidence:** high that the wrong binary package is installed, since esbuild names both packages in its error. Low on how it got there, because I could not inspect the lockfile or install history.\n\n**Evidence**\n- `npm run build`: exit code 1 on the one run I made, which matches the issue. The error says `Specifically the \"esbuild-darwin-64\" package is present but this platform` and `needs the \"esbuild-darwin-arm64\" package instead.`\n- `npm ls esbuild`: exit code 0. It shows a single direct copy, `esbuild@0.15.10`.\n- `package.json`: esbuild is a pinned devDependency, `\"esbuild\": \"0.15.10\"`, and the build script calls the esbuild CLI directly.\n- `.`: the project root holds `node_modules`, `package-lock.json`, `package.json` and `src`. I saw no yarn or pnpm config at the root.\n- `package-lock.json`: I asked to read it so I could check which esbuild platform packages it records. The session said it does not take requests for more items, so I did not see its contents.\n\n**Disposition:** a problem in the reporter's local install, not a bug in esbuild. esbuild detected the mismatch and reported it as designed.\n\n**Next step:** The reporter could check that their shell, node and npm all run as arm64 (for example, `node -p process.arch` should print arm64), then delete `node_modules` and run a fresh npm install. If it comes back, check whether `package-lock.json` records esbuild-darwin-64 but not esbuild-darwin-arm64.\n\n**Still uncertain:** Whether the x64 package came from an install under Rosetta, a copied `node_modules`, or a lockfile written on another machine. Reading `package-lock.json` would show the last one.\n\n**Environment:** Node v23.9.0, npm 10.9.2, lockfile package-lock.json, macOS 26.5 on aarch64, esbuild 0.15.10",
+  "ended": "reviewed",
+  "error": null,
+  "finished": true,
+  "guestpass": "0.1.7",
+  "issue": {
+    "number": 2617,
+    "repo": "evanw/esbuild",
+    "title": "esbuild says it was installed on another platform"
+  },
+  "label": "guestpass: reproduced",
+  "outcome_claimed": "reproduced",
+  "reproduced_holds": true,
+  "requests": [
+    "ReadFile { path: \"package-lock.json\" }: not added, this pass does not take requests for more items"
+  ],
+  "schema": 1,
+  "seconds": 24,
+  "share": {
+    "isolation": "commands run offline (Seatbelt)",
+    "items": [
+      {
+        "approved": true,
+        "id": 1,
+        "item": "env_info: OS, runtime and package manager versions, lockfiles"
+      },
+      {
+        "approved": true,
+        "id": 2,
+        "item": "list   . (names only, depth 1)"
+      },
+      {
+        "approved": false,
+        "id": 3,
+        "item": "stat   README.md (metadata only)"
+      },
+      {
+        "approved": true,
+        "id": 4,
+        "item": "read   package.json"
+      },
+      {
+        "approved": true,
+        "id": 5,
+        "item": "run    npm run build (offline, 60 s)"
+      },
+      {
+        "approved": true,
+        "id": 6,
+        "item": "run    npm ls esbuild (offline, 60 s)"
+      }
+    ],
+    "mode": "hand-picked"
+  },
+  "stats": {
+    "agent_seconds": 24,
+    "asks_approved": 0,
+    "asks_refused": 1,
+    "calls": 5,
+    "calls_refused": 0,
+    "checks_passed": 9,
+    "checks_total": 9,
+    "claim_seconds": 0,
+    "model": null,
+    "review_seconds": 0
+  }
+}

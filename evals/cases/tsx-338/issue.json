@@ -1,0 +1,8 @@
+{
+  "repo": "privatenumber/tsx",
+  "number": 338,
+  "title": "[yarn] `[ERR_INVALID_RETURN_PROPERTY_VALUE]: Expected array buffer, or typed array to be returned for the \"source\" from the \"transformSource\" function but got undefined.`",
+  "body": "### Problem\n\n`yarn tsx ./src/reproduce.ts` throw error\n\n```txt\nnode:internal/process/esm_loader:40\n      internalBinding('errors').triggerUncaughtException(\n                                ^\nTypeError [ERR_INVALID_RETURN_PROPERTY_VALUE]: Expected array buffer, or typed array to be returned for the \"source\" from the \"transformSource\" function but got undefined.\n    at __node_internal_captureLargerStackTrace (node:internal/errors:497:5)\n    at new NodeError (node:internal/errors:406:5)\n    at assertBufferSource (node:internal/modules/esm/translators:84:9)\n    at stringify (node:internal/modules/esm/translators:94:3)\n    at createCJSModuleWrap (node:internal/modules/esm/translators:219:12)\n    at ModuleLoader.commonjsStrategy (node:internal/modules/esm/translators:297:10) {\n  code: 'ERR_INVALID_RETURN_PROPERTY_VALUE'\n}\n\nNode.js v20.8.0\n```\n\n### Expected behavior\n\nNo error.\n\n### Minimal reproduction URL\n\nhttps://github.com/loynoir/reproduce-tsx-338\n\n### Version\n\n3.13.0\n\n### Node.js version\n\nv20.8.0\n\n### Package manager\n\nyarn\n\n### Operating system\n\nLinux\n\n### Contributions\n\n- [ ] I plan to open a pull request for this issue\n- [ ] I plan to make a financial contribution to this project",
+  "text": "upstream",
+  "created_at": "2023-10-16T04:32:29Z"
+}

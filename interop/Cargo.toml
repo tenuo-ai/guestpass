@@ -1,0 +1,42 @@
+[package]
+name = "guestpass-interop"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Not a member of the main workspace: it builds the session crates of past
+# releases, from their tags, next to this one's (see ARCHITECTURE.md,
+# "Cross-release sessions"). `.cargo/config.toml` fetches tagged releases
+# with the git CLI so CI and local git credentials apply consistently.
+[workspace]
+members = ["."]
+
+[dependencies]
+anyhow = "1"
+iroh = "1.4"
+jsonwebtoken = { version = "11", features = ["rust_crypto"] }
+serde_json = "1"
+tenuo = { version = "=0.3.10", default-features = false, features = ["data-plane", "control-plane"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "process"] }
+
+# This build.
+guestpass-claims = { path = "../crates/guestpass-claims" }
+guestpass-manifest = { path = "../crates/guestpass-manifest" }
+guestpass-proto = { path = "../crates/guestpass-proto" }
+# `test-support`: `ShimSession::call_raw`, to have the sharer refuse a call.
+guestpass-session = { path = "../crates/guestpass-session", features = ["test-support"] }
+guestpass-tools = { path = "../crates/guestpass-tools" }
+
+# Past public releases with the same wire version. Adding one after a release ships:
+# add a 5-crate block here, a `release!` + two `session!` lines in src/main.rs,
+# and the tag in fetch.sh:
+#
+# v0_1_10_claims = { package = "guestpass-claims", git = "https://github.com/tenuo-ai/guestpass", tag = "v0.1.10" }
+# v0_1_10_manifest = { package = "guestpass-manifest", git = "https://github.com/tenuo-ai/guestpass", tag = "v0.1.10" }
+# v0_1_10_proto = { package = "guestpass-proto", git = "https://github.com/tenuo-ai/guestpass", tag = "v0.1.10" }
+# v0_1_10_session = { package = "guestpass-session", git = "https://github.com/tenuo-ai/guestpass", tag = "v0.1.10", features = ["test-support"] }
+# v0_1_10_tools = { package = "guestpass-tools", git = "https://github.com/tenuo-ai/guestpass", tag = "v0.1.10" }
+
+[profile.dev]
+debug = 0
+incremental = false

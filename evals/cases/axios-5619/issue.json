@@ -1,0 +1,7 @@
+{
+  "repo": "axios/axios",
+  "number": 5619,
+  "title": "Requests to a local server fail with ECONNREFUSED 127.0.0.1:9",
+  "body": "My app calls a local service with axios. `npm start` fails every time:\n\n```\nrequest failed: ECONNREFUSED connect ECONNREFUSED 127.0.0.1:9\n```\n\nThe service is on port 4321, and nothing in my code mentions port 9. I'm on a corporate network and I already added `noproxy` for localhost.",
+  "text": "rewritten"
+}

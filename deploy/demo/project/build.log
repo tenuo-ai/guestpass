@@ -1,0 +1,8 @@
+> orders-dashboard@1.4.0 build
+> buildkit build
+
+buildkit 2.8.1
+loading plugins: buildkit-plugin-charts@2.1.0
+error: buildkit-plugin-charts@2.1.0 needs buildkit >=3.0.0, found 2.8.1
+  at loadPlugin (node_modules/buildkit/lib/plugins.js:88:11)
+build failed in 0.4s

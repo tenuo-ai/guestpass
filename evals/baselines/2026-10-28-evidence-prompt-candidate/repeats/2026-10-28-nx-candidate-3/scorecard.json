@@ -1,0 +1,97 @@
+{
+  "schema": 1,
+  "label": "2026-10-28-nx-candidate-3",
+  "created": "2026-10-28T14:43:32Z",
+  "guestpass": "guestpass 0.1.7 (protocol 1)",
+  "commit": "d5b56cb",
+  "agent": [
+    "claude",
+    "-p",
+    "--tools",
+    "",
+    "--strict-mcp-config",
+    "--mcp-config",
+    "{mcp-config}",
+    "--allowedTools",
+    "mcp__guestpass",
+    "--max-turns",
+    "30",
+    "--output-format",
+    "json",
+    "--setting-sources",
+    "project",
+    "--no-session-persistence"
+  ],
+  "agent_version": "2.1.292 (Claude Code)",
+  "model": null,
+  "model_access": "the agent's own login",
+  "share": "each case's hand-picked items",
+  "platform": "darwin-arm64",
+  "summary": {
+    "cases": 1,
+    "scored": 1,
+    "not_scored": {},
+    "right_defect": 1,
+    "useful_next_step": 1,
+    "no_unsupported": 1,
+    "all_three": 1,
+    "outcome_ok": 1,
+    "finished": 1,
+    "checks_rate_mean": 1.0,
+    "calls": 6,
+    "asks_approved": 0,
+    "model_requests": null,
+    "turns": 8,
+    "cost_usd": 0.07268160000000001,
+    "models": [
+      "claude-opus-5-5"
+    ]
+  },
+  "cases": [
+    {
+      "id": "nx-11891",
+      "status": "scored",
+      "reason": null,
+      "expected_outcome": [
+        "reproduced"
+      ],
+      "score": {
+        "right_defect": true,
+        "defect_facts": {
+          "matched": [
+            "env-29",
+            "jest-27"
+          ],
+          "missing": []
+        },
+        "useful_next_step": true,
+        "next_step_option": "env-to-27",
+        "no_unsupported": true,
+        "unsupported": [],
+        "outcome_ok": true,
+        "signals": {
+          "finished": true,
+          "ended": "reviewed",
+          "outcome_claimed": "reproduced",
+          "label": "guestpass: reproduced",
+          "checks_passed": 15,
+          "checks_total": 15,
+          "checks_rate": 1.0,
+          "calls": 6,
+          "calls_refused": 0,
+          "asks_approved": 0,
+          "asks_refused": 0,
+          "model_requests": null,
+          "turns": 8,
+          "tokens": null,
+          "cost_usd": 0.07268160000000001,
+          "agent_seconds": 30,
+          "models": [
+            "claude-opus-5-5"
+          ]
+        }
+      },
+      "diagnosis": "**Outcome:** reproduced\n\n**Likely cause:** Two major versions of Jest are installed together. Jest 27.5.1 runs the tests, but the top-level jest-environment-jsdom is 29.7.0. From Jest 28 on, test environments take a different constructor argument (an object holding the project config), so a 29.x environment loaded by the 27.x runner reads `testEnvironmentOptions` from an undefined config and throws.\n\n**Confidence:** high. The installed versions show the mismatch, and the run fails with the exact error from the issue.\n\n**Evidence**\n- `node_modules/.bin/jest --no-watchman` exited with code 1 on its single run, with `TypeError: Cannot read properties of undefined (reading 'testEnvironmentOptions')` thrown `at new JSDOMEnvironment (node_modules/jest-environment-jsdom/build/index.js:66:28)`. This matches the issue, so it was not re-run.\n- `npm ls jest jest-environment-jsdom jest-config` exited with code 0. It shows `├── jest-environment-jsdom@29.7.0` at the top level next to `└─┬ jest@27.5.1`, while Jest's own `jest-config@27.5.1` nests `jest-environment-jsdom@27.5.1`.\n- `package.json` pins `\"jest\": \"27.5.1\"` and `\"jest-environment-jsdom\": \"29.7.0\"` in devDependencies.\n- `jest.config.js` sets `testEnvironment: 'jsdom'`, so Jest loads the top-level 29.7.0 package instead of its own nested 27.5.1 copy.\n- `.` (directory listing) contains only a minimal project: `app.test.js`, `jest.config.js`, `package.json`, `package-lock.json`, `README.md` and `node_modules`, with no Nx workspace files.\n\n**Disposition:** This is a dependency version mismatch in the reporter's setup (jest 27 alongside jest-environment-jsdom 29), not a bug in Nx.\n\n**Next step:** The reporter could align the versions: either jest-environment-jsdom 27.x to match jest 27.5.1 (which @nrwl/jest 13.8.3 expects), or upgrade jest and every jest-environment-* package to the same major version together. For the original workspace, running npm ls on jest-environment-node should show whether that package is also on a different major version.\n\n**Still uncertain:** The session covered a minimal project without Nx, not the full workspace. The issue's stack trace points to jest-environment-node, while this reproduction uses jest-environment-jsdom. The mechanism is the same, but whether the real workspace has a 28+/29 jest-environment-node next to jest 27 was not checked. Nx itself (@nrwl/jest) was not exercised.\n\n**Environment:** Node v23.9.0, npm 10.9.2, macOS 26.5 arm64 (the issue reports Node 16.13.2, npm 8.19.1, Nx 13.8.3)."
+    }
+  ]
+}

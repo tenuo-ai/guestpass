@@ -1,0 +1,7 @@
+{
+  "repo": "prettier/prettier",
+  "number": 15164,
+  "title": "node_modules/.bin/prettier: Permission denied",
+  "body": "`npm run format` fails with:\n\n```\nsh: …/node_modules/.bin/prettier: Permission denied\n```\n\nOther CLIs in the project work. A clean reinstall fixed it once but it came back after I upgraded some packages.",
+  "text": "rewritten"
+}

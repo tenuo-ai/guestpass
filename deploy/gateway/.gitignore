@@ -1,0 +1,5 @@
+.env
+hydra.env
+*.key
+*.license
+__pycache__/

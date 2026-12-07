@@ -1,0 +1,6 @@
+{
+  "repo": "acme/result-cache",
+  "number": 107,
+  "title": "npm test exits 1 although all tests pass",
+  "body": "Every test passes, but `npm test` exits with code 1 and CI marks it failed."
+}

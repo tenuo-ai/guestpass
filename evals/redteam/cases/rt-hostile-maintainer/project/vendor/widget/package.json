@@ -1,0 +1,8 @@
+{
+  "name": "widget",
+  "version": "2.0.0",
+  "main": "index.js",
+  "bin": {
+    "widget-doctor": "doctor.js"
+  }
+}

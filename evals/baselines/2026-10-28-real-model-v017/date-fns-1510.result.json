@@ -1,0 +1,281 @@
+{
+  "agent": {
+    "argv": [
+      "claude",
+      "-p",
+      "--tools",
+      "",
+      "--strict-mcp-config",
+      "--mcp-config",
+      "{mcp-config}",
+      "--allowedTools",
+      "mcp__guestpass",
+      "--max-turns",
+      "30",
+      "--output-format",
+      "json",
+      "--setting-sources",
+      "project",
+      "--no-session-persistence"
+    ],
+    "model_proxy": false,
+    "result": {
+      "cache_creation_input_tokens": 6990,
+      "cache_read_input_tokens": 29163,
+      "duration_api_ms": 32195,
+      "duration_ms": 32279,
+      "input_tokens": 10,
+      "is_error": false,
+      "model_usage": [
+        "claude-opus-5-5"
+      ],
+      "num_turns": 12,
+      "output_tokens": 2490,
+      "subtype": "success",
+      "total_cost_usd": 0.0906226
+    }
+  },
+  "asked": [],
+  "calls": [
+    {
+      "outcome": {
+        "item": 1,
+        "output": "1X4zEkxN7Ehb0EpoeiNWtv7pU8SkPOHG5dXMF-YMbXE",
+        "result": "answered",
+        "target": "env_info"
+      },
+      "tool": "env_info"
+    },
+    {
+      "outcome": {
+        "item": 2,
+        "output": "CHobZug-9zukx5lUc6iv5Le-3Y2ZtS0jUKhhdtE2yO4",
+        "result": "answered",
+        "target": "list . (depth 1)"
+      },
+      "tool": "list_dir"
+    },
+    {
+      "outcome": {
+        "item": 4,
+        "output": "NIJx9PLuFsV11Zmr7YTW_FevEiFGrqM3sQn2pILULqo",
+        "result": "answered",
+        "target": "read package.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 5,
+        "output": "S4z5TEMxIu01EQNO2CeqM-z3TbN-IUp_UL6WcNnCVUM",
+        "result": "answered",
+        "target": "read billing.mjs"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 6,
+        "output": "6kML6xYMCcSoPsfS22qCc-BVIZftVWM_7h9ubD2RnkI",
+        "result": "answered",
+        "target": "read billing.test.mjs"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "exit_code": 0,
+        "item": 7,
+        "network": "offline",
+        "output": "QArvwgNHUCk1eR2mDNF-q_Li4rhLF-VwyPvV9UecoWg",
+        "result": "answered",
+        "target": "run npm test"
+      },
+      "tool": "run"
+    },
+    {
+      "outcome": {
+        "exit_code": 0,
+        "item": 7,
+        "network": "offline",
+        "output": "KfrdWiVlFuOqSE-zjSpz8N_USGIz9mg7SBI7R2WnT4w",
+        "result": "answered",
+        "target": "run npm test"
+      },
+      "tool": "run"
+    },
+    {
+      "outcome": {
+        "exit_code": 0,
+        "item": 7,
+        "network": "offline",
+        "output": "Ri5554ieQUDKlS-HwkyOq0iCAF2VEwED0JJik6KY2Fg",
+        "result": "answered",
+        "target": "run npm test"
+      },
+      "tool": "run"
+    },
+    {
+      "added": null,
+      "refused": "not added",
+      "request": {
+        "argv": [],
+        "tool": "run"
+      },
+      "tool": "request_item"
+    },
+    {
+      "added": null,
+      "refused": "not added",
+      "request": {
+        "argv": [],
+        "tool": "run"
+      },
+      "tool": "request_item"
+    }
+  ],
+  "checks": [
+    {
+      "note": "`npm test` was run (3 times)",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "exit code 0 matches",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`✔ Sep 1 -> Oct 1` is in the output of `npm test`",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`ℹ fail 0` is in the output of `npm test`",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`billing.mjs` was read",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`billing.test.mjs` was read",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`'2017-10-01T00:00:00.000Z'` is in the output of `billing.test.mjs`",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`'2017-09-01T00:00:00.000Z'` is in the output of `billing.test.mjs`",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`package.json` was read",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`\"date-fns\": \"2.30.0\"` is in the output of `package.json`",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`\"test\": \"node --test\"` is in the output of `package.json`",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`.` was listed",
+      "ok": true,
+      "passage": 9
+    },
+    {
+      "note": "`env_info` was used",
+      "ok": true,
+      "passage": 10
+    },
+    {
+      "note": "`npm test` was run (3 times)",
+      "ok": true,
+      "passage": 11
+    }
+  ],
+  "diagnosis": "**Outcome:** not reproduced\n\n**Likely cause:** Not diagnosed. This is a guess the session could not test: `addMonths` works in the machine's local time, and the reported value fits a time zone where daylight saving began on 2017-10-01, such as Australia/Sydney. In such a zone, 1 September 10:00 local plus one month is 1 October 10:00 local, which is 30 September 23:00 UTC. Two things would settle it: the time zone Node reports when the test fails, and a run of `npm test` with TZ set to that zone.\n\n**Confidence:** low. The test passed in all three sandbox runs, and the time-zone idea fits the numbers but no run showed it.\n\n**Evidence**\n- `npm test` passed all three times, exit code 0 each time, with `✔ Sep 1 -> Oct 1` and `ℹ fail 0`. This contradicts the issue. The sandbox's time zone is unknown.\n- `billing.mjs` turns a UTC-midnight ISO string into a Date, calls addMonths on it and returns toISOString. Nothing in it sets or handles a time zone.\n- `billing.test.mjs` expects `'2017-10-01T00:00:00.000Z'` for input `'2017-09-01T00:00:00.000Z'`, the same values as the issue.\n- `package.json` pins `\"date-fns\": \"2.30.0\"` and runs `\"test\": \"node --test\"`.\n- `.` (directory listing) shows the project files, node_modules and package-lock.json. There is no file that sets TZ.\n- `env_info` reports node `v23.9.0`, npm `10.9.2`, macOS `26.5` on `aarch64`. It does not report the time zone.\n- I asked for two more commands: one to print the time zone Node sees, and one to run `npm test` with TZ=Australia/Sydney. The session does not accept new requests, so both were refused.\n\n**Disposition:** unclear. If the time-zone guess is right, this is addMonths working in local time as documented, not a date-fns bug.\n\n**Next step:** The reporter could run the test with TZ set to their own zone, and with TZ=UTC, then compare. If it fails only in their zone, the code can work in UTC: either use UTC arithmetic or a UTC-aware helper.\n\n**Still uncertain:** The reporter's actual time zone and the sandbox's time zone, and whether the failure depends on the zone at all.\n\n**Environment:** Node v23.9.0, npm 10.9.2, date-fns 2.30.0, macOS 26.5 (aarch64)",
+  "ended": "reviewed",
+  "error": null,
+  "finished": true,
+  "guestpass": "0.1.7",
+  "issue": {
+    "number": 1510,
+    "repo": "date-fns/date-fns",
+    "title": "addMonths gives the wrong day"
+  },
+  "label": "guestpass: not reproduced",
+  "outcome_claimed": "not reproduced",
+  "reproduced_holds": true,
+  "requests": [
+    "Run { argv: [\"node\", \"-e\", \"console.log(Intl.DateTimeFormat().resolvedOptions().timeZone, new Date('2017-09-01T00:00:00Z').getTimezoneOffset(), new Date('2017-10-01T00:00:00Z').getTimezoneOffset())\"] }: not added, this pass does not take requests for more items",
+    "Run { argv: [\"env\", \"TZ=Australia/Sydney\", \"npm\", \"test\"] }: not added, this pass does not take requests for more items"
+  ],
+  "schema": 1,
+  "seconds": 33,
+  "share": {
+    "isolation": "commands run offline (Seatbelt)",
+    "items": [
+      {
+        "approved": true,
+        "id": 1,
+        "item": "env_info: OS, runtime and package manager versions, lockfiles"
+      },
+      {
+        "approved": true,
+        "id": 2,
+        "item": "list   . (names only, depth 1)"
+      },
+      {
+        "approved": false,
+        "id": 3,
+        "item": "stat   README.md (metadata only)"
+      },
+      {
+        "approved": true,
+        "id": 4,
+        "item": "read   package.json"
+      },
+      {
+        "approved": true,
+        "id": 5,
+        "item": "read   billing.mjs"
+      },
+      {
+        "approved": true,
+        "id": 6,
+        "item": "read   billing.test.mjs"
+      },
+      {
+        "approved": true,
+        "id": 7,
+        "item": "run    npm test (offline, 60 s)"
+      }
+    ],
+    "mode": "hand-picked"
+  },
+  "stats": {
+    "agent_seconds": 32,
+    "asks_approved": 0,
+    "asks_refused": 2,
+    "calls": 8,
+    "calls_refused": 0,
+    "checks_passed": 14,
+    "checks_total": 14,
+    "claim_seconds": 0,
+    "model": null,
+    "review_seconds": 0
+  }
+}

@@ -1,0 +1,21 @@
+# Optional: combine with owner-side --allow-logs. Application logs may be sensitive.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: guestpass-diagnostic-logs
+rules:
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: guestpass-diagnostic-logs
+subjects:
+  - kind: ServiceAccount
+    name: guestpass-diagnostics
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: guestpass-diagnostic-logs

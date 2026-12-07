@@ -1,0 +1,246 @@
+name: guestpass triage
+description: >
+  Pre-release. In `diagnose` mode, claims the pass in the triggering issue
+  comment, runs Claude Code with only the guestpass tools, and has the
+  reporter review its diagnosis; the signed result is uploaded as the
+  `guestpass-bundle` artifact. In `post` mode, in a job with no agent,
+  checks the reporter's approval in that bundle and posts the comment. In
+  `offer` mode, run when a maintainer labels an issue, tells the issue's
+  author once how to share. In `check` mode, the setup check behind the
+  repository's badge, checks the repository's guestpass setup against the
+  Good Guest setup rules (`guestpass check`); it makes no model call.
+  At a release (as `guestpass init` pins it) it runs the guestpass binary bundled
+  with that release, on Linux x64 and arm64; elsewhere it builds guestpass
+  from this repository. Logs status lines only.
+inputs:
+  mode:
+    description: "`diagnose`, `post`, `offer`, `check`, or `auth-check` (federation smoke test)."
+    required: true
+  anthropic-api-key:
+    description: The Anthropic API key for the agent (diagnose only).
+    required: false
+  anthropic-federation-rule-id:
+    description: Anthropic federation rule ID; use instead of anthropic-api-key.
+    required: false
+  anthropic-organization-id:
+    description: Anthropic organization ID (required with federation).
+    required: false
+  anthropic-service-account-id:
+    description: Optional service account ID targeted by the federation rule.
+    required: false
+  anthropic-workspace-id:
+    description: Workspace ID (required if the rule allows multiple workspaces).
+    required: false
+  model:
+    description: The model the agent uses (diagnose only; default Claude Code's).
+    required: false
+    default: ""
+  max-turns:
+    description: Most agent turns (diagnose only).
+    required: false
+    default: "30"
+  model-key-set:
+    description: >
+      Offer and check: whether model authentication is configured (API key or
+      federation rule and organization IDs). Kept for backwards compatibility. With `false`, offer posts no
+      offer, since a session could only fail, and check reports it as
+      `repo.key-set`. Neither ever sees the key.
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - id: root
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        KEY: ${{ inputs.anthropic-api-key }}
+        RULE: ${{ inputs.anthropic-federation-rule-id }}
+        ORG: ${{ inputs.anthropic-organization-id }}
+      run: |
+        case "$MODE" in
+          diagnose)
+            if [ -n "$RULE$ORG" ]; then
+              [ -n "$RULE" ] && [ -n "$ORG" ] && [ -z "$KEY" ] || {
+                echo "::error::federation requires rule and organization IDs, with no API key"
+                exit 1
+              }
+            else
+              [ -n "$KEY" ] || { echo "::error::configure an API key or federation to diagnose"; exit 1; }
+            fi
+            ;;
+          auth-check)
+            [ -n "$RULE" ] && [ -n "$ORG" ] && [ -z "$KEY" ] || {
+              echo "::error::auth-check requires federation, with no API key"
+              exit 1
+            }
+            ;;
+          post|offer|check) ;;
+          *) echo "::error::mode must be diagnose, post, offer, check or auth-check"; exit 1 ;;
+        esac
+        echo "dir=$(cd "$GITHUB_ACTION_PATH/../.." && pwd)" >> "$GITHUB_OUTPUT"
+        echo "bundle=$RUNNER_TEMP/guestpass-bundle" >> "$GITHUB_OUTPUT"
+        mkdir -p "$RUNNER_TEMP/guestpass-bundle"
+
+    # A release tag bundles the Linux binaries with their checksums, so
+    # both jobs run the same checked file and nothing is built.
+    - id: bin
+      shell: bash
+      env:
+        DIR: ${{ steps.root.outputs.dir }}
+        MODE: ${{ inputs.mode }}
+      run: |
+        bin="$GITHUB_ACTION_PATH/bin"
+        case "$RUNNER_OS-$RUNNER_ARCH" in
+          Linux-X64) name=guestpass-linux-x64 ;;
+          Linux-ARM64) name=guestpass-linux-arm64 ;;
+          *) name= ;;
+        esac
+        if [ -n "$name" ] && [ -f "$bin/$name" ]; then
+          (cd "$bin" && grep " $name\$" SHA256SUMS | sha256sum --check --quiet -) || {
+            echo "::error::the bundled $name does not match its checksum"
+            exit 1
+          }
+          chmod +x "$bin/$name"
+          echo "Using the bundled $name."
+          echo "path=$bin/$name" >> "$GITHUB_OUTPUT"
+          echo "bundled=true" >> "$GITHUB_OUTPUT"
+        elif [ "$RUNNER_OS" != Linux ] && [ "$MODE" = diagnose ]; then
+          # The job that connects to reporters runs only a checked, bundled
+          # binary: never one built here, where a cache or a toolchain the
+          # maintainers influence could change it.
+          echo "::error::the diagnose job runs only on GitHub-hosted Ubuntu runners (runs-on: ubuntu-latest)"
+          exit 1
+        else
+          echo "path=$DIR/target/debug/guestpass" >> "$GITHUB_OUTPUT"
+          echo "bundled=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    # Without a bundled binary (a ref that is not a release, which the
+    # reporter's CLI reports), guestpass is built here, from this checkout
+    # and with no cache: a cache could change the binary.
+    - if: steps.bin.outputs.bundled == 'false'
+      shell: bash
+      working-directory: ${{ steps.root.outputs.dir }}
+      run: cargo build --locked -p guestpass
+
+    # Claude Code's native binary, from its platform package on npm, checked
+    # against the package's pinned integrity. No package code runs here: the
+    # binary first runs inside the agent's isolation. A directory outside
+    # this user's home, which the agent cannot see.
+    - if: inputs.mode == 'diagnose'
+      id: agent
+      shell: bash
+      env:
+        VERSION: "2.1.292"
+      run: |
+        case "$(uname -m)" in
+          x86_64) platform=linux-x64; integrity="sha512-DNQrJZomQAX23jkJXnfYtIyJdSf5CBnexXwO2hABCs7oiZpa3IbPWIo7K6SPk5tzRIERzbwpfK3tmija1C7+kQ==" ;;
+          aarch64) platform=linux-arm64; integrity="sha512-tkYfopUsz3AbyprMXvaXlTUewee0Of6fKd+i7Mczb0PFVi3C5SN72WqTwL7ONLD1HyoQ63Tj7TOUUOCPLf/0/w==" ;;
+          *) echo "::error::no Claude Code build for $(uname -m)"; exit 1 ;;
+        esac
+        dir="$(mktemp -d /tmp/guestpass-claude-XXXXXXXX)"
+        chmod 755 "$dir"
+        curl -fsSL --retry 3 -o "$dir/package.tgz" \
+          "https://registry.npmjs.org/@anthropic-ai/claude-code-$platform/-/claude-code-$platform-$VERSION.tgz"
+        actual="sha512-$(openssl dgst -sha512 -binary "$dir/package.tgz" | base64 -w0)"
+        if [ "$actual" != "$integrity" ]; then
+          echo "::error::Claude Code's package does not match its pinned integrity"
+          exit 1
+        fi
+        tar -xzf "$dir/package.tgz" -C "$dir" package/claude
+        rm "$dir/package.tgz"
+        echo "claude=$dir/package/claude" >> "$GITHUB_OUTPUT"
+    - if: inputs.mode == 'diagnose'
+      shell: bash
+      env:
+        GUESTPASS: ${{ steps.bin.outputs.path }}
+        BUNDLE: ${{ steps.root.outputs.bundle }}
+        CLAUDE: ${{ steps.agent.outputs.claude }}
+        ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
+        ANTHROPIC_FEDERATION_RULE_ID: ${{ inputs.anthropic-federation-rule-id }}
+        ANTHROPIC_ORGANIZATION_ID: ${{ inputs.anthropic-organization-id }}
+        ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ inputs.anthropic-service-account-id }}
+        ANTHROPIC_WORKSPACE_ID: ${{ inputs.anthropic-workspace-id }}
+        MODEL: ${{ inputs.model }}
+        MAX_TURNS: ${{ inputs.max-turns }}
+        DISABLE_AUTOUPDATER: "1"
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+      # The agent gets only the variables passed here, no built-in tools,
+      # and no MCP servers but guestpass. It runs as its own user with no
+      # network but a proxy that adds the key to model requests, so it
+      # never holds the key or the job's tokens.
+      run: |
+        auth=(--model-key-env ANTHROPIC_API_KEY)
+        [ -n "$ANTHROPIC_FEDERATION_RULE_ID" ] && auth=(--model-federation)
+        model=()
+        [ -n "$MODEL" ] && model=(--model "$MODEL")
+        "$GUESTPASS" diagnose --bundle "$BUNDLE/bundle.json" --status "$BUNDLE/status.json" \
+          "${auth[@]}" --isolate-agent \
+          --pass-env DISABLE_AUTOUPDATER \
+          --pass-env CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC \
+          -- "$CLAUDE" -p --tools "" --strict-mcp-config --mcp-config "{mcp-config}" \
+          --allowedTools mcp__guestpass --max-turns "$MAX_TURNS" "${model[@]}"
+    # Uploaded after a failure too: the status says why there is no bundle.
+    - if: always() && inputs.mode == 'diagnose'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: guestpass-bundle
+        path: ${{ steps.root.outputs.bundle }}
+        retention-days: 1
+        if-no-files-found: ignore
+
+    # Missing when the diagnose job failed early; the post step says so.
+    - if: inputs.mode == 'post'
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: guestpass-bundle
+        path: ${{ steps.root.outputs.bundle }}
+    - if: inputs.mode == 'post'
+      shell: bash
+      env:
+        GUESTPASS: ${{ steps.bin.outputs.path }}
+        BUNDLE: ${{ steps.root.outputs.bundle }}
+        GITHUB_TOKEN: ${{ github.token }}
+      run: '"$GUESTPASS" post --bundle "$BUNDLE/bundle.json" --status "$BUNDLE/status.json"'
+
+    - if: inputs.mode == 'offer'
+      shell: bash
+      env:
+        GUESTPASS: ${{ steps.bin.outputs.path }}
+        GITHUB_TOKEN: ${{ github.token }}
+        MODEL_KEY_SET: ${{ inputs.model-key-set }}
+      run: |
+        key=()
+        [ -n "$MODEL_KEY_SET" ] && key=(--model-key-set "$MODEL_KEY_SET")
+        "$GUESTPASS" offer "${key[@]}"
+
+    # Reads the repository's setup through GitHub's API with the job's
+    # read-only token; checks out nothing and runs no model.
+    - if: inputs.mode == 'check'
+      shell: bash
+      env:
+        GUESTPASS: ${{ steps.bin.outputs.path }}
+        GITHUB_TOKEN: ${{ github.token }}
+        KEY_SET: ${{ inputs.model-key-set }}
+      run: |
+        key=()
+        case "$KEY_SET" in
+          true|false) key=(--model-key-set "$KEY_SET") ;;
+        esac
+        "$GUESTPASS" check "$GITHUB_REPOSITORY" "${key[@]}" --summary "$GITHUB_STEP_SUMMARY"
+
+    # No agent or reporter session: validates token exchange and proxy forwarding.
+    - if: inputs.mode == 'auth-check'
+      shell: bash
+      env:
+        GUESTPASS: ${{ steps.bin.outputs.path }}
+        ANTHROPIC_FEDERATION_RULE_ID: ${{ inputs.anthropic-federation-rule-id }}
+        ANTHROPIC_ORGANIZATION_ID: ${{ inputs.anthropic-organization-id }}
+        ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ inputs.anthropic-service-account-id }}
+        ANTHROPIC_WORKSPACE_ID: ${{ inputs.anthropic-workspace-id }}
+        MODEL: ${{ inputs.model }}
+      run: |
+        [ -n "$MODEL" ] || { echo "::error::auth-check requires a model"; exit 1; }
+        "$GUESTPASS" model-auth-check --model "$MODEL"

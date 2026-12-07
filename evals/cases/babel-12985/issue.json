@@ -1,0 +1,8 @@
+{
+  "repo": "babel/babel",
+  "number": 12985,
+  "title": "@babel/core^7.13.10 eslint error: Cannot read property 'value' of null when @babel/types are duplicated in node_modules",
+  "body": "## Bug Report\n\n**Error**\n![image](https://user-images.githubusercontent.com/11495164/110433202-1ac94500-80eb-11eb-9587-35fa65bf94e5.png)\n\n**Input Code**\n\n```js\n // test.js\n  export function test(obj) {\n    const { x, y } = obj;\n    var result = {\n      x: `${x}<${x}`,\n      y: `${x}[${y}-${x}]`,\n    };\n    return result;\n  }\n``` \n\n```json\n// .babelrc\n{\n  \"presets\": [\n    [\n      \"@babel/preset-env\"\n    ]\n  ],\n  \"plugins\": [\"@babel/transform-runtime\"]\n}\n\n```\n\n```js\n// .eslintrc.js\nmodule.exports = {\n  env: {\n    browser: true,\n    commonjs: true,\n    es6: true,\n    node: true,\n    jquery: true,\n  },\n  root: true,\n  parserOptions: {\n    requireConfigFile: false,\n    parser: '@babel/eslint-parser',\n    ecmaVersion: 2020,\n    sourceType: 'module',\n    ecmaFeatures: {\n      defaultParams: true,\n    },\n  },\n  plugins: ['vue', 'prettier', 'feq'],\n  settings: {\n    'import/resolver': {\n      webpack: {\n        config: 'build/webpack.base.conf.js',\n      },\n    },\n  },\n  extends: ['plugin:vue/essential', 'airbnb-base'],\n  globals: {},\n  rules: {},\n};\n```\n\n\n**Expected behavior**\n\n\n```\n- Babel version(s): [v7.13.10]\n- Node/npm version: [Node v12.19.0/npm 6.14.9]\n- OS: [macOS 10.14.6]\n- How you are using Babel: [`webpack`]\n\n",
+  "text": "upstream",
+  "created_at": "2021-03-09T08:08:34Z"
+}

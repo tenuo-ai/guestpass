@@ -1,0 +1,42 @@
+{
+  "name": "@tenuo/guestpass",
+  "mcpName": "io.github.tenuo-ai/guestpass",
+  "version": "0.0.0",
+  "description": "Let your coding agent use another machine: listed files, exact offline commands and local MCP tools, with credentials staying on that machine and a signed record.",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "github-actions",
+    "ci-debugging",
+    "tmate",
+    "claude-code",
+    "sandbox",
+    "ai-agents",
+    "tenuo"
+  ],
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/tenuo-ai/guestpass",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tenuo-ai/guestpass.git"
+  },
+  "bin": {
+    "guestpass": "bin/guestpass.js"
+  },
+  "files": [
+    "bin/guestpass.js",
+    "checksums.json",
+    "README.md",
+    "LICENSE",
+    "THIRD-PARTY-NOTICES"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "optionalDependencies": {
+    "@tenuo/guestpass-darwin-arm64": "0.0.0",
+    "@tenuo/guestpass-darwin-x64": "0.0.0",
+    "@tenuo/guestpass-linux-arm64": "0.0.0",
+    "@tenuo/guestpass-linux-x64": "0.0.0"
+  }
+}

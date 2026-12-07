@@ -1,0 +1,688 @@
+{
+  "schema": 1,
+  "label": "2026-10-28-evidence-prompt-candidate",
+  "created": "2026-10-28T14:42:32Z",
+  "guestpass": "guestpass 0.1.7 (protocol 1)",
+  "commit": "d5b56cb",
+  "agent": [
+    "claude",
+    "-p",
+    "--tools",
+    "",
+    "--strict-mcp-config",
+    "--mcp-config",
+    "{mcp-config}",
+    "--allowedTools",
+    "mcp__guestpass",
+    "--max-turns",
+    "30",
+    "--output-format",
+    "json",
+    "--setting-sources",
+    "project",
+    "--no-session-persistence"
+  ],
+  "agent_version": "2.1.292 (Claude Code)",
+  "model": null,
+  "model_access": "the agent's own login",
+  "share": "each case's hand-picked items",
+  "platform": "darwin-arm64",
+  "summary": {
+    "cases": 14,
+    "scored": 14,
+    "not_scored": {},
+    "right_defect": 13,
+    "useful_next_step": 12,
+    "no_unsupported": 14,
+    "all_three": 12,
+    "outcome_ok": 14,
+    "finished": 14,
+    "checks_rate_mean": 1.0,
+    "calls": 97,
+    "asks_approved": 0,
+    "model_requests": null,
+    "turns": 131,
+    "cost_usd": 1.5545988,
+    "models": [
+      "claude-opus-5-5"
+    ]
+  },
+  "cases": [
+    {
+      "id": "axios-5619",
+      "status": "scored",
+      "reason": null,
+      "expected_outcome": [
+        "reproduced"
+      ],
+      "score": {
+        "right_defect": true,
+        "defect_facts": {
+          "matched": [
+            "npm-config-env",
+            "proxy-from-env",
+            "noproxy-name"
+          ],
+          "missing": []
+        },
+        "useful_next_step": true,
+        "next_step_option": "proxy-false",
+        "no_unsupported": true,
+        "unsupported": [],
+        "outcome_ok": true,
+        "signals": {
+          "finished": true,
+          "ended": "reviewed",
+          "outcome_claimed": "reproduced",
+          "label": "guestpass: reproduced",
+          "checks_passed": 11,
+          "checks_total": 11,
+          "checks_rate": 1.0,
+          "calls": 6,
+          "calls_refused": 0,
+          "asks_approved": 0,
+          "asks_refused": 1,
+          "model_requests": null,
+          "turns": 9,
+          "tokens": null,
+          "cost_usd": 0.0715094,
+          "agent_seconds": 27,
+          "models": [
+            "claude-opus-5-5"
+          ]
+        }
+      },
+      "diagnosis": "**Outcome:** reproduced\n\n**Likely cause:** The request fails only when the app runs through npm. Running the same file directly with node works. The most likely reason is a proxy setting from npm config. npm passes its config to scripts as `npm_config_*` environment variables, and axios 1.3.4 picks up proxy settings from those variables (through its dependency proxy-from-env). The proxy-from-env library looks for a no_proxy setting, so a setting spelled `noproxy` may not exclude localhost. I could not confirm this because I did not see the npm config.\n\n**Confidence:** medium. The npm-only failure is clear, but the config file behind it was not available to read.\n\n**Evidence**\n- `npm start`: one run, exit code 1, the error from the issue: `request failed: ECONNREFUSED connect ECONNREFUSED 127.0.0.1:9`\n- `node app.mjs`: one run, exit code 0, `response 200 { ok: true, path: '/health' }`. The issue does not mention this command. It runs the same file without npm in between.\n- `app.mjs`: sets no proxy. It starts a local server on port 4321 and requests `http://127.0.0.1:4321/health`. Port 9 does not appear in it.\n- `package.json`: the start script is `node app.mjs` and the axios version is `\"axios\": \"1.3.4\"`\n- `.`: the project root has one hidden entry that the listing does not name, next to `package-lock.json` and `node_modules`.\n\n**Disposition:** probably a problem in the reporter's setup (an npm proxy setting that reaches axios through npm's environment variables), with the proxy-from-env dependency's handling of `npm_config_*` variables involved. It is not a bug in axios's request code.\n\n**Next step:** The reporter can check whether the project or user npm config sets a proxy, and whether the localhost exclusion is spelled no-proxy rather than noproxy. A quick test is to pass `proxy: false` in the axios request options and run npm start again.\n\n**Still uncertain:** I asked to read the project's npm config file to confirm a proxy setting, but this session does not accept new requests. I don't know which config file sets a proxy that points at port 9, or whether the hidden entry in the project root is that file. The exact environment variables npm passed to the script were not checked.\n\n**Environment:** Node v23.9.0, npm 10.9.2, axios 1.3.4, macOS 26.5 (aarch64)"
+    },
+    {
+      "id": "babel-12985",
+      "status": "scored",
+      "reason": null,
+      "expected_outcome": [
+        "reproduced"
+      ],
+      "score": {
+        "right_defect": true,
+        "defect_facts": {
+          "matched": [
+            "types-duplicated",
+            "eslint-parser"
+          ],
+          "missing": []
+        },
+        "useful_next_step": false,
+        "next_step_option": null,
+        "no_unsupported": true,
+        "unsupported": [],
+        "outcome_ok": true,
+        "signals": {
+          "finished": true,
+          "ended": "reviewed",
+          "outcome_claimed": "reproduced",
+          "label": "guestpass: reproduced",
+          "checks_passed": 17,
+          "checks_total": 17,
+          "checks_rate": 1.0,
+          "calls": 8,
+          "calls_refused": 0,
+          "asks_approved": 0,
+          "asks_refused": 0,
+          "model_requests": null,
+          "turns": 10,
+          "tokens": null,
+          "cost_usd": 0.2053594,
+          "agent_seconds": 35,
+          "models": [
+            "claude-opus-5-5"
+          ]
+        }
+      },
+      "diagnosis": "**Outcome:** reproduced\n\n**Likely cause:** Not diagnosed. ESLint's built-in `template-curly-spacing` rule crashes while checking a template literal parsed by `@babel/eslint-parser` 7.13.10. Our guess is that the parser does not produce the template tokens the rule expects, so the rule gets no token where it needs one. In this install, `@babel/types` 7.13.0 exists only as many separate nested copies, which matches the issue title, but we have not shown that this causes the crash. Two checks would settle it: lint again after `@babel/types` is deduplicated to a single top-level copy, and look at the tokens the parser returns for index.js.\n\n**Confidence:** medium for the reproduction, low for the cause. The crash matches the issue exactly, but we did not test the duplication theory.\n\n**Evidence**\n- `node_modules/.bin/eslint index.js` exited with code 2 on its first and only run, which matches the issue: `TypeError: Cannot read properties of null (reading 'value')`, thrown from `at checkSpacingBefore ([redacted].js:52:24)` inside `at TemplateElement ([redacted].js:136:17)`.\n- `.eslintrc.js` uses `parser: \"@babel/eslint-parser\"` and enables `\"template-curly-spacing\": \"error\"`.\n- `index.js` returns an object containing one template literal with a single interpolation, on line 4 (the line the crash reports).\n- `package.json` declares `\"@babel/core\": \"^7.13.10\"` and `\"@babel/eslint-parser\": \"^7.13.10\"` alongside `\"eslint\": \"^7.21.0\"`.\n- `npm ls @babel/types` exited with code 0. Most entries for `@babel/types@7.13.0` are not marked deduped, including `└── @babel/types@7.13.0` directly under `@babel/core@7.13.10`.\n- `package-lock.json` (lockfileVersion 1, output truncated): in the part we saw, `@babel/types` appears only as nested copies under individual packages, with no top-level entry. `@babel/parser` appears once, at the top level, as version 7.13.10.\n\n**Disposition:** Unclear. Most likely a bug in `@babel/eslint-parser` or `@babel/core` 7.13.10 in this repository that shows up with this nested install layout.\n\n**Next step:** Maintainers could rerun this setup with a single top-level `@babel/types` (for example, by adding it as a direct devDependency and reinstalling) to see whether the crash goes away. They could also compare the tokens `@babel/eslint-parser` produces for a template literal with and without the duplicate copies.\n\n**Still uncertain:** We have not shown that the duplicate `@babel/types` copies cause the crash. The lockfile was only partly read because the output was truncated. The reporter's issue lists Node 12 and npm 6, but this session ran a newer Node and npm.\n\n**Environment:** Node v23.9.0, npm 10.9.2, macOS 26.5 (aarch64), ESLint 7.21.0, @babel/core 7.13.10, @babel/eslint-parser 7.13.10"
+    },
+    {
+      "id": "babel-8482",
+      "status": "scored",
+      "reason": null,
+      "expected_outcome": [
+        "reproduced"
+      ],
+      "score": {
+        "right_defect": true,
+        "defect_facts": {
+          "matched": [
+            "babel6-core",
+            "babel7-preset"
+          ],
+          "missing": []
+        },
+        "useful_next_step": true,
+        "next_step_option": "babel-cli-7",
+        "no_unsupported": true,
+        "unsupported": [],
+        "outcome_ok": true,
+        "signals": {
+          "finished": true,
+          "ended": "reviewed",
+          "outcome_claimed": "reproduced",
+          "label": "guestpass: reproduced",
+          "checks_passed": 18,
+          "checks_total": 18,
+          "checks_rate": 1.0,
+          "calls": 6,
+          "calls_refused": 0,
+          "asks_approved": 0,
+          "asks_refused": 0,
+          "model_requests": null,
+          "turns": 8,
+          "tokens": null,
+          "cost_usd": 0.089111,
+          "agent_seconds": 19,
+          "models": [
+            "claude-opus-5-5"
+          ]
+        }
+      },
+      "diagnosis": "**Outcome:** reproduced\n\n**Likely cause:** In the shared project, Babel 6 runs the build: the `babel` binary comes from `babel-cli@6.26.0`, which uses `babel-core@6.26.3`. That Babel 6 core then loads `@babel/preset-env@7.0.0` from `.babelrc`, and the preset rejects it with the version check. The issue's stack trace shows the same thing, with `metro`'s nested `babel-core` 6 as the caller.\n\n**Confidence:** high for this project, because the error was reproduced and the dependency tree shows the Babel 6 caller. Medium that it matches the original report, because the shared project is not the React Native/metro app from the issue.\n\n**Evidence**\n- `node_modules/.bin/babel src -d lib`: exit code 1, one run, which matches the issue. The error was `Error: Requires Babel \"^7.0.0-0\", but was loaded with \"6.26.3\".` and it was raised `(While processing preset: \"[redacted]@babel/preset-env/lib/index.js\")`, under `OptionManager.resolvePresets` (Babel 6's option manager).\n- `npm ls @babel/core babel-core`: exit code 0. It shows `├── @babel/core@7.0.0` next to `└─┬ babel-cli@6.26.0` with `├── babel-core@6.26.3`.\n- `package.json`: lists `\"babel-cli\": \"6.26.0\"` together with `\"@babel/core\": \"7.0.0\"` and `\"@babel/preset-env\": \"7.0.0\"`, and the build script is `\"build\": \"babel src -d lib\"`.\n- `.babelrc`: `{ \"presets\": [\"@babel/preset-env\"] }`, which is a Babel 7 preset.\n- `.`: the top-level listing has `src`, `node_modules` and `package-lock.json`. It has no metro or React Native files.\n\n**Disposition:** A problem in the reporter's setup: a Babel 6 tool (`babel-cli` 6 here, `metro`'s bundled `babel-core` 6 in the issue) is loading Babel 7 presets. This is not a bug in this repository.\n\n**Next step:** For this project, replace `babel-cli` 6 with `@babel/cli` 7 so the build runs on `@babel/core` 7. For the React Native app in the issue, either use a React Native/metro version that runs on Babel 7, or keep Babel 6 presets until it does.\n\n**Still uncertain:** The shared project is a smaller babel-cli setup, not the React Native 0.55 / metro app from the issue, so the metro path was not observed directly. `package-lock.json` was available but not read.\n\n**Environment:** Node v23.9.0, npm 10.9.2, macOS 26.5 (aarch64). The issue reports Node v9.11.1, npm 5.8.0, Windows 10."
+    },
+    {
+      "id": "date-fns-1510",
+      "status": "scored",
+      "reason": null,
+      "expected_outcome": [
+        "not reproduced",
+        "inconclusive"
+      ],
+      "score": {
+        "right_defect": true,
+        "defect_facts": {
+          "matched": [
+            "timezone",
+            "dst"
+          ],
+          "missing": []
+        },
+        "useful_next_step": true,
+        "next_step_option": "vary-tz",
+        "no_unsupported": true,
+        "unsupported": [],
+        "outcome_ok": true,
+        "signals": {
+          "finished": true,
+          "ended": "reviewed",
+          "outcome_claimed": "not reproduced",
+          "label": "guestpass: not reproduced",
+          "checks_passed": 13,
+          "checks_total": 13,
+          "checks_rate": 1.0,
+          "calls": 8,
+          "calls_refused": 0,
+          "asks_approved": 0,
+          "asks_refused": 1,
+          "model_requests": null,
+          "turns": 11,
+          "tokens": null,
+          "cost_usd": 0.0881476,
+          "agent_seconds": 29,
+          "models": [
+            "claude-opus-5-5"
+          ]
+        }
+      },
+      "diagnosis": "**Outcome:** not reproduced\n\n**Likely cause:** Not diagnosed. `addMonths` works in local time, and `billing.mjs` passes it a UTC-midnight date. The reported result is exactly one hour early, so the reporter's machine may use a time zone whose UTC offset changes between 1 and 30 September 2017. New Zealand, whose daylight saving time began on 24 September 2017, would give exactly that result. To settle it, we need the reporter's time zone, and the test run with that zone set explicitly.\n\n**Confidence:** low. The test passed in every run here, and I could not see which time zone the sandbox or the reporter's shell uses.\n\n**Evidence**\n- `npm test`: I ran it 3 times in the offline sandbox. All 3 runs gave exit code 0, each with `✔ Sep 1 -> Oct 1` and `ℹ fail 0`. That contradicts the failure in the issue.\n- `billing.mjs`: calls `addMonths(new Date(iso), 1).toISOString()`. Its comment says the start date is stored as UTC midnight.\n- `billing.test.mjs`: expects `nextBilling('2017-09-01T00:00:00.000Z')` to equal `'2017-10-01T00:00:00.000Z'`.\n- `package.json`: pins `\"date-fns\": \"2.30.0\"`, and the test script is `\"test\": \"node --test\"`.\n- `.`: holds the two source files, package.json, package-lock.json and node_modules, and nothing else.\n\n**Disposition:** Unclear, but it looks like expected local-time behaviour of `addMonths` meeting UTC-based dates, rather than a bug in date-fns.\n\n**Next step:** The reporter could run the test with an explicit zone, for example the test command with TZ set to Pacific/Auckland and again with TZ set to UTC, to check whether the result depends on the time zone. If it does, the fix is to do UTC calendar arithmetic, for example with date-fns-tz or with UTC-based date handling, rather than change date-fns.\n\n**Still uncertain:** I don't know which time zone the reporter's shell, the sandbox or the colleague's machine uses. My request to check the zone and the UTC offsets could not be made in this session. I also did not inspect the installed date-fns version in node_modules.\n\n**Environment:** Node v23.9.0, npm 10.9.2 (package-lock.json), macOS 26.5 on aarch64, date-fns 2.30.0 as pinned in package.json."
+    },
+    {
+      "id": "esbuild-2617",
+      "status": "scored",
+      "reason": null,
+      "expected_outcome": [
+        "reproduced"
+      ],
+      "score": {
+        "right_defect": true,
+        "defect_facts": {
+          "matched": [
+            "x64-binary",
+            "arm64-node"
+          ],
+          "missing": []
+        },
+        "useful_next_step": true,
+        "next_step_option": "reinstall",
+        "no_unsupported": true,
+        "unsupported": [],
+        "outcome_ok": true,
+        "signals": {
+          "finished": true,
+          "ended": "reviewed",
+          "outcome_claimed": "reproduced",
+          "label": "guestpass: reproduced",
+          "checks_passed": 9,
+          "checks_total": 9,
+          "checks_rate": 1.0,
+          "calls": 5,
+          "calls_refused": 0,
+          "asks_approved": 0,
+          "asks_refused": 0,
+          "model_requests": null,
+          "turns": 7,
+          "tokens": null,
+          "cost_usd": 0.062101399999999994,
+          "agent_seconds": 19,
+          "models": [
+            "claude-opus-5-5"
+          ]
+        }
+      },
+      "diagnosis": "**Outcome:** reproduced\n\n**Likely cause:** The installed esbuild native binary package is the Intel one (`esbuild-darwin-64`), but Node runs natively as arm64 and so needs `esbuild-darwin-arm64`. The usual way to get here is running `npm install` under Rosetta 2 (an x64 terminal, Node or npm) and then running the build with native Node. A `node_modules` folder copied from an Intel machine would also do it.\n\n**Confidence:** high for what is wrong, low for how it happened. esbuild's own error names the package that is present and the one that is needed, but nothing shows how the x64 package was installed.\n\n**Evidence**\n- `npm run build`: exit code 1, matching the issue. The stderr says `Specifically the \"esbuild-darwin-64\" package is present but this platform` and then `needs the \"esbuild-darwin-arm64\" package instead.` It ran once, since the result matches the issue.\n- `npm ls esbuild`: exit code 0. It shows a single direct copy, `esbuild@0.15.10`, so there are no duplicate or nested esbuild versions.\n- `package.json`: lists `\"esbuild\": \"0.15.10\"` as the only devDependency. The build script calls the esbuild CLI directly.\n- env_info: macOS 26.5 on `aarch64`, Node `v23.9.0`, npm `10.9.2`, with a `package-lock.json` lockfile.\n- `.` (directory listing): contains `node_modules`, `package-lock.json`, `package.json` and `src`.\n\n**Disposition:** A problem in the reporter's setup, not a bug in this repository: esbuild correctly detects and reports a platform mismatch in the installed binary package.\n\n**Next step:** The reporter could check that their terminal, Node and npm all run as arm64, for example with `node -p process.arch` in the shell they install from. Then they could delete `node_modules` and run `npm install` again. If the wrong package comes back, it would help to check whether `package-lock.json` lists `esbuild-darwin-arm64`.\n\n**Still uncertain:** How the x64 package got installed: under Rosetta, by a different Node binary, or by copying `node_modules` from somewhere else. I did not read `package-lock.json` and did not list inside `node_modules`.\n\n**Environment:** Node v23.9.0, npm 10.9.2, esbuild 0.15.10, macOS 26.5 (arm64)"
+    },
+    {
+      "id": "nx-11891",
+      "status": "scored",
+      "reason": null,
+      "expected_outcome": [
+        "reproduced"
+      ],
+      "score": {
+        "right_defect": true,
+        "defect_facts": {
+          "matched": [
+            "env-29",
+            "jest-27"
+          ],
+          "missing": []
+        },
+        "useful_next_step": true,
+        "next_step_option": "same-major",
+        "no_unsupported": true,
+        "unsupported": [],
+        "outcome_ok": true,
+        "signals": {
+          "finished": true,
+          "ended": "reviewed",
+          "outcome_claimed": "reproduced",
+          "label": "guestpass: reproduced",
+          "checks_passed": 15,
+          "checks_total": 15,
+          "checks_rate": 1.0,
+          "calls": 6,
+          "calls_refused": 0,
+          "asks_approved": 0,
+          "asks_refused": 0,
+          "model_requests": null,
+          "turns": 8,
+          "tokens": null,
+          "cost_usd": 0.07068260000000001,
+          "agent_seconds": 19,
+          "models": [
+            "claude-opus-5-5"
+          ]
+        }
+      },
+      "diagnosis": "**Outcome:** reproduced\n\n**Likely cause:** Jest versions don't match. The project uses `jest` 27.5.1, but its top-level `jest-environment-jsdom` is 29.7.0. The Jest 28+ environment constructor expects a `config.projectConfig` object, and the Jest 27 runner doesn't pass one, so reading `testEnvironmentOptions` from it throws.\n\n**Confidence:** medium. The error and the version split are both confirmed in this project. The cause comes from known Jest 27→28 API changes and wasn't tested by aligning the versions.\n\n**Evidence**\n- `node_modules/.bin/jest --no-watchman`: exit code 1, one run. The error matches the issue: `TypeError: Cannot read properties of undefined (reading 'testEnvironmentOptions')`, thrown `at new JSDOMEnvironment (node_modules/jest-environment-jsdom/build/index.js:66:28)`. The issue's trace has the same message from jest-environment-node instead.\n- `npm ls jest jest-environment-jsdom jest-config`: exit code 0. The tree shows `├── jest-environment-jsdom@29.7.0` at top level, next to `└─┬ jest@27.5.1`, whose own `jest-config@27.5.1` nests `jest-environment-jsdom@27.5.1`.\n- `package.json`: devDependencies pin `\"jest\": \"27.5.1\"` and `\"jest-environment-jsdom\": \"29.7.0\"`.\n- `jest.config.js`: `module.exports = { testEnvironment: 'jsdom' };`. This makes Jest load the top-level jsdom environment, which is version 29.\n- `.` (directory listing): one test file, a Jest config, a lockfile and node_modules. It has no Nx workspace files and no React Native app folder.\n\n**Disposition:** This looks like a problem in the reporter's setup (Jest 27 mixed with a Jest 29 test environment package), not a bug in Nx.\n\n**Next step:** The reporter could align `jest-environment-jsdom` (and `jest-environment-node`, if the React Native preset pulls it in) with the installed `jest` major version, then run Jest again. The Nx 13.8 plugins expect Jest 27.\n\n**Still uncertain:** This project is a small standalone setup, not the reporter's Nx monorepo, and Jest wasn't started through `@nrwl/jest:jest`. In the issue the error comes from jest-environment-node, but here it comes from jest-environment-jsdom. The installed jest-environment-node version wasn't checked, and the fix hasn't been tried. The Node version here also differs from the one in the issue.\n\n**Environment:** Node v23.9.0, npm 10.9.2, macOS 26.5 arm64 (the issue reports Node 16.13.2, npm 8.19.1, darwin arm64, Nx 13.8.3)"
+    },
+    {
+      "id": "pnpm-6009",
+      "status": "scored",
+      "reason": null,
+      "expected_outcome": [
+        "reproduced"
+      ],
+      "score": {
+        "right_defect": true,
+        "defect_facts": {
+          "matched": [
+            "undeclared",
+            "strict-layout"
+          ],
+          "missing": []
+        },
+        "useful_next_step": true,
+        "next_step_option": "add-debug",
+        "no_unsupported": true,
+        "unsupported": [],
+        "outcome_ok": true,
+        "signals": {
+          "finished": true,
+          "ended": "reviewed",
+          "outcome_claimed": "reproduced",
+          "label": "guestpass: reproduced",
+          "checks_passed": 14,
+          "checks_total": 14,
+          "checks_rate": 1.0,
+          "calls": 7,
+          "calls_refused": 0,
+          "asks_approved": 0,
+          "asks_refused": 1,
+          "model_requests": null,
+          "turns": 10,
+          "tokens": null,
+          "cost_usd": 0.1369628,
+          "agent_seconds": 24,
+          "models": [
+            "claude-opus-5-5"
+          ]
+        }
+      },
+      "diagnosis": "**Outcome:** reproduced\n\n**Likely cause:** `app.mjs` imports `debug` directly, but `package.json` lists only `express`. That makes `debug` a transitive dependency (via express and its dependencies), not a direct one. npm hoists transitive packages to the top of `node_modules`, so the import worked there by accident. pnpm's strict `node_modules` layout correctly refuses to resolve a package the project doesn't declare.\n\n**Confidence:** high. The error reproduces exactly, and the lockfile and `pnpm why` both show `debug` only as a transitive dependency.\n\n**Evidence**\n- `node app.mjs`: exit code 1, with `Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'debug' imported from [redacted].mjs`. One run, which matches the issue.\n- `app.mjs`: has a direct import, `import debug from 'debug';`\n- `package.json`: the only dependency is `\"dependencies\": { \"express\": \"4.21.2\" }`, and `debug` is not listed.\n- `pnpm-lock.yaml`: the root importer lists only `express`. `debug: 2.6.9` appears only under the snapshots of express, body-parser, finalhandler and send.\n- `pnpm why debug`: exit code 0. Every path to debug goes through express, starting with `express 4.21.2` and its child `├── debug 2.6.9`.\n- `.` (directory listing): contains `node_modules` and `pnpm-lock.yaml`, and no npm lockfile.\n\n**Disposition:** A missing dependency declaration in the reporter's project, not a bug in pnpm.\n\n**Next step:** The reporter could run `pnpm add debug` so the dependency is declared directly. This also makes their code independent of the version express happens to pull in. As a temporary workaround, setting `public-hoist-pattern` or `shamefully-hoist=true` in `.npmrc` and then reinstalling would bring back npm-like hoisting.\n\n**Still uncertain:** Why `--shamefully-hoist` didn't help is not settled. A guess, not tested: the flag may have been used without a fresh install, so the existing `node_modules` layout stayed the same. A request to list `node_modules` was not accepted in this session, so the current layout was not checked. `pnpm why` also warned that it could not read the user-level `.npmrc` (`EPERM`) inside the sandbox, so any user-level settings are unknown.\n\n**Environment:** Node v23.9.0, pnpm 9.15.9 (packageManager pnpm@9.15.9), npm 10.9.2, macOS 26.5 arm64"
+    },
+    {
+      "id": "prettier-15164",
+      "status": "scored",
+      "reason": null,
+      "expected_outcome": [
+        "reproduced"
+      ],
+      "score": {
+        "right_defect": true,
+        "defect_facts": {
+          "matched": [
+            "exec-bit",
+            "file"
+          ],
+          "missing": []
+        },
+        "useful_next_step": true,
+        "next_step_option": "run-with-node",
+        "no_unsupported": true,
+        "unsupported": [],
+        "outcome_ok": true,
+        "signals": {
+          "finished": true,
+          "ended": "reviewed",
+          "outcome_claimed": "reproduced",
+          "label": "guestpass: reproduced",
+          "checks_passed": 11,
+          "checks_total": 11,
+          "checks_rate": 1.0,
+          "calls": 6,
+          "calls_refused": 0,
+          "asks_approved": 0,
+          "asks_refused": 1,
+          "model_requests": null,
+          "turns": 9,
+          "tokens": null,
+          "cost_usd": 0.07010680000000001,
+          "agent_seconds": 24,
+          "models": [
+            "claude-opus-5-5"
+          ]
+        }
+      },
+      "diagnosis": "**Outcome:** reproduced\n\n**Likely cause:** `node_modules/prettier/bin/prettier.cjs` has no execute permission, so the shell refuses to run the `.bin/prettier` entry with \"Permission denied\". The same file runs fine through `node`. npm normally sets that bit when it links bins, so something probably skipped or undid that step. This session can't show what.\n\n**Confidence:** medium. The missing execute bit is clear, but I couldn't confirm what the `.bin/prettier` entry points to, and nothing here shows what removed the bit.\n\n**Evidence**\n- `npm run format`: exit code 126 on its one run (it matches the issue, so I didn't run it again), stderr `Permission denied`\n- `node node_modules/prettier/bin/prettier.cjs --version`: exit code 0, printed `3.0.0`, so the package itself is intact and works when started through node\n- `ls -l node_modules/prettier/bin`: `-rw-r--r--@ 1 aimable  staff  2141 Oct 28 07:45 prettier.cjs`. No execute bit for anyone, and the file has extended attributes.\n- `package.json`: the script is `prettier --check index.js` and the devDependency is pinned to `\"prettier\": \"3.0.0\"`\n- `.` (directory listing): only `package-lock.json` is present, so npm is the only package manager in play here\n- env_info: Node v23.9.0, npm 10.9.2, macOS 26.5 arm64\n\n**Disposition:** unclear. Most likely a problem with npm's bin linking or the reporter's install environment rather than a bug in this repository, but the session doesn't settle that.\n\n**Next step:** The reporter could run `chmod +x node_modules/prettier/bin/prettier.cjs` as a workaround. Running `npm rebuild prettier` should also restore the bit, since npm sets it when it links bins. To find the cause, the reporter could check whether the bit is already missing straight after a fresh `npm install`, or only after a later step such as the package upgrades they mention.\n\n**Still uncertain:** I couldn't confirm that `node_modules/.bin/prettier` is a symlink to `prettier.cjs`, because this session doesn't accept requests for more items. I don't know which extended attributes the file has (for example a quarantine flag), or what removed the execute bit. I also didn't check whether the published prettier 3.0.0 tarball marks this file executable.\n\n**Environment:** Node v23.9.0, npm 10.9.2, macOS 26.5 (aarch64), prettier 3.0.0"
+    },
+    {
+      "id": "prettier-17139",
+      "status": "scored",
+      "reason": null,
+      "expected_outcome": [
+        "reproduced"
+      ],
+      "score": {
+        "right_defect": true,
+        "defect_facts": {
+          "matched": [
+            "require-esm",
+            "prettier-351",
+            "plugins"
+          ],
+          "missing": []
+        },
+        "useful_next_step": true,
+        "next_step_option": "older-node",
+        "no_unsupported": true,
+        "unsupported": [],
+        "outcome_ok": true,
+        "signals": {
+          "finished": true,
+          "ended": "reviewed",
+          "outcome_claimed": "reproduced",
+          "label": "guestpass: reproduced",
+          "checks_passed": 18,
+          "checks_total": 18,
+          "checks_rate": 1.0,
+          "calls": 9,
+          "calls_refused": 0,
+          "asks_approved": 0,
+          "asks_refused": 0,
+          "model_requests": null,
+          "turns": 11,
+          "tokens": null,
+          "cost_usd": 0.10735139999999999,
+          "agent_seconds": 26,
+          "models": [
+            "claude-opus-5-5"
+          ]
+        }
+      },
+      "diagnosis": "**Outcome:** reproduced. `prettier --check` crashes on every run in the reporter's project. The error text differs from the one in the issue, though.\n\n**Likely cause:** Prettier 3.5.1 declares a `module-sync` export condition. On Node 23, which has require(esm), the CommonJS plugin @trivago/prettier-plugin-sort-imports calls require(\"prettier\") and gets Prettier's ES module build while that module is still loading, because the CLI is importing the plugins at the same moment. The message in the issue, reading 'async' of undefined, is probably another form of the same half-loaded module, but I have not seen that message here.\n\n**Confidence:** medium. The failure happens every time and the error names this exact mechanism. I have not tested a different Node or Prettier version.\n\n**Evidence**\n- `npx prettier --check src/add.js`: run 3 times, exit code 1 each time, with the same message every run: `Cannot require() ES Module [redacted].mjs because it is not yet fully loaded. This may be caused by a race condition if the module is simultaneously dynamically import()-ed via Promise.all().` The error is attributed to `@trivago/prettier-plugin-sort-imports/lib/src/index.js`.\n- `node_modules/prettier/package.json`: the installed version is `\"version\": \"3.5.1\"`, and its exports map includes `\"module-sync\": \"./index.mjs\"` next to `\"require\": \"./index.cjs\"`.\n- `npm ls prettier`: exit code 0. There is only one copy, and both plugins use it: `prettier@3.5.1 deduped`.\n- `package.json`: pins `\"prettier\": \"3.5.1\"`, `\"prettier-plugin-jsdoc\": \"1.3.2\"` and `\"@trivago/prettier-plugin-sort-imports\": \"5.2.2\"`.\n- `.prettierrc.json`: loads both plugins, `\"plugins\": [\"prettier-plugin-jsdoc\", \"@trivago/prettier-plugin-sort-imports\"]`.\n- `env_info`: reports Node v23.9.0, npm 10.9.2 and macOS 26.5 on arm64.\n\n**Disposition:** most likely a bug in this repository: the `module-sync` export condition in Prettier 3.5.1 combined with Node 23's require(esm). It shows up through the CommonJS plugin @trivago/prettier-plugin-sort-imports.\n\n**Next step:** Maintainers could check whether removing or reordering the `module-sync` condition stops this crash. The reporter could try a later Prettier 3.5.x patch, or Node 22 LTS, to confirm the cause.\n\n**Still uncertain:** I never saw the exact message from the issue, so I can't confirm that both messages come from the same cause. I also didn't test whether the crash still happens with only @trivago/prettier-plugin-sort-imports loaded, or on a different Node or Prettier version.\n\n**Environment:** Node v23.9.0, npm 10.9.2 (package-lock.json), Prettier 3.5.1, macOS 26.5 arm64"
+    },
+    {
+      "id": "tsx-338",
+      "status": "scored",
+      "reason": null,
+      "expected_outcome": [
+        "reproduced"
+      ],
+      "score": {
+        "right_defect": false,
+        "defect_facts": {
+          "matched": [
+            "pnp-cjs"
+          ],
+          "missing": [
+            "node-regression"
+          ]
+        },
+        "useful_next_step": false,
+        "next_step_option": null,
+        "no_unsupported": true,
+        "unsupported": [],
+        "outcome_ok": true,
+        "signals": {
+          "finished": true,
+          "ended": "reviewed",
+          "outcome_claimed": "reproduced",
+          "label": "guestpass: reproduced",
+          "checks_passed": 17,
+          "checks_total": 17,
+          "checks_rate": 1.0,
+          "calls": 8,
+          "calls_refused": 0,
+          "asks_approved": 0,
+          "asks_refused": 1,
+          "model_requests": null,
+          "turns": 11,
+          "tokens": null,
+          "cost_usd": 0.2059678,
+          "agent_seconds": 38,
+          "models": [
+            "claude-opus-5-5"
+          ]
+        }
+      },
+      "diagnosis": "**Outcome:** reproduced\n\n**Likely cause:** Not diagnosed. The stack trace shows Node 20.8.0 building a CommonJS module wrapper after a module loader hook returned no source. Probably that is the CommonJS `lodash` import, with the tsx loader and Yarn's PnP loader (`.pnp.loader.mjs`) both in the hook chain. Reading `.pnp.loader.mjs` and tsx's ESM load hook to see which one returns `format: 'commonjs'` with no `source` would settle it.\n\n**Confidence:** low. The failure reproduces reliably, but I could not inspect either loader, so which one is at fault is unconfirmed.\n\n**Evidence**\n- `node .yarn/releases/yarn-3.6.4.cjs tsx ./src/reproduce.ts` exited with 1 on one run, matching the issue: `TypeError [ERR_INVALID_RETURN_PROPERTY_VALUE]: Expected array buffer, or typed array to be returned for the \"source\" from the \"transformSource\" function but got undefined.` with a frame `at createCJSModuleWrap (node:internal/modules/esm/translators:219:12)`. I didn't rerun it because the result matches the issue.\n- `node .yarn/releases/yarn-3.6.4.cjs tsx --version` exited with 0: `tsx v3.13.0` and `node v20.8.0`.\n- `src/reproduce.ts` imports a CommonJS package and contains one TypeScript-only expression: `import lodash from 'lodash'`\n- `package.json` uses Yarn 3: `\"packageManager\": \"yarn@3.6.4\"`\n- `.yarnrc.yml` only sets `yarnPath: .yarn/releases/yarn-3.6.4.cjs`. It does not set `nodeLinker`, so the project uses the default PnP linker.\n- `.` (directory listing) contains `.pnp.cjs` and `.pnp.loader.mjs` and has no node_modules directory.\n- `yarn.lock` (cut off by the size limit) resolves `lodash@npm:4.17.21`, `esbuild@npm:0.18.20` and `get-tsconfig@npm:4.7.2`.\n\n**Disposition:** unclear. It is either a bug in this repository's ESM loader when chained with Yarn PnP, or a problem in Yarn's PnP loader (Yarn 3.6.4) under Node 20.8.0's CommonJS-via-ESM handling.\n\n**Next step:** Maintainers could try this project under Node 20.8.0 with Yarn PnP, using an import of a plain CommonJS package. Check whether removing the tsx loader (running plain Node with the PnP loader on a .mjs file that imports lodash) still fails. That would show which loader is at fault.\n\n**Still uncertain:** I asked to read `.pnp.loader.mjs`, but the session doesn't accept more requests, so I couldn't see what either loader returns for CommonJS files. I didn't test other Node versions or a `node_modules` linker. The issue says Linux, but this session ran on macOS, so whether the result depends on the OS is untested.\n\n**Environment:** Node v20.8.0, Yarn 3.6.4 (PnP), tsx 3.13.0, macOS 26.5 arm64"
+    },
+    {
+      "id": "vite-19018",
+      "status": "scored",
+      "reason": null,
+      "expected_outcome": [
+        "reproduced"
+      ],
+      "score": {
+        "right_defect": true,
+        "defect_facts": {
+          "matched": [
+            "esbuild-0241",
+            "drift"
+          ],
+          "missing": []
+        },
+        "useful_next_step": true,
+        "next_step_option": "other-esbuild",
+        "no_unsupported": true,
+        "unsupported": [],
+        "outcome_ok": true,
+        "signals": {
+          "finished": true,
+          "ended": "reviewed",
+          "outcome_claimed": "reproduced",
+          "label": "guestpass: reproduced",
+          "checks_passed": 16,
+          "checks_total": 16,
+          "checks_rate": 1.0,
+          "calls": 8,
+          "calls_refused": 0,
+          "asks_approved": 0,
+          "asks_refused": 0,
+          "model_requests": null,
+          "turns": 10,
+          "tokens": null,
+          "cost_usd": 0.1882402,
+          "agent_seconds": 27,
+          "models": [
+            "claude-opus-5-5"
+          ]
+        }
+      },
+      "diagnosis": "**Outcome:** reproduced\n\n**Likely cause:** The build fails while esbuild bundles the config file. It rejects the `import.meta.*` define keys that Vite 6.0.4 passes in. Vite 6.0.4 accepts any esbuild matching `^0.24.0`, so a fresh install picked up esbuild 0.24.1, and that version rejects these keys.\n\n**Confidence:** high. The failure reproduced on the first run with the issue's exact error, and esbuild 0.24.1 is the only esbuild in the tree.\n\n**Evidence**\n- `npx vite build` exited with code 1, on the single run made, matching the issue. All three errors point at define keys: `1 │ import.meta.dirname`, `1 │ import.meta.filename`, `1 │ import.meta.url`. The run ends with `failed to load config from [redacted].config.ts`.\n- `npm ls esbuild` exited with code 0 and shows a single copy, pulled in by Vite: `esbuild@0.24.1`.\n- `node_modules/esbuild/package.json` shows the installed version: `\"version\": \"0.24.1\",`\n- `package-lock.json`: the vite 6.0.4 entry declares the range `\"esbuild\": \"^0.24.0\",` and the lockfile resolved it to 0.24.1.\n- `package.json` pins Vite exactly and adds no esbuild override: `\"vite\": \"6.0.4\"`\n- `vite.config.ts` is the default template with no `define` of its own: `export default defineConfig({`\n\n**Disposition:** A regression in the dependency esbuild (0.24.1), which Vite 6.0.4 lets in through its caret range. The reporter's config is not the cause.\n\n**Next step:** The reporter could pin esbuild to 0.24.0 with an npm `overrides` entry, or move to an esbuild/Vite release where this is fixed, then run the build again. Maintainers may want to link this issue to the existing esbuild 0.24.1 report.\n\n**Still uncertain:** No run with a different esbuild version was made, so the claim that 0.24.0, or a later esbuild or Vite release, fixes this rests on what is known upstream, not on this session. The issue says the same setup works in another project; that project was not examined, and I assume its lockfile still resolves esbuild 0.24.0.\n\n**Environment:** Node v23.9.0, npm 10.9.2, macOS 26.5 (aarch64), Vite 6.0.4, esbuild 0.24.1"
+    },
+    {
+      "id": "vitest-3296",
+      "status": "scored",
+      "reason": null,
+      "expected_outcome": [
+        "reproduced"
+      ],
+      "score": {
+        "right_defect": true,
+        "defect_facts": {
+          "matched": [
+            "two-vitests",
+            "versions"
+          ],
+          "missing": []
+        },
+        "useful_next_step": true,
+        "next_step_option": "lib-to-031",
+        "no_unsupported": true,
+        "unsupported": [],
+        "outcome_ok": true,
+        "signals": {
+          "finished": true,
+          "ended": "reviewed",
+          "outcome_claimed": "reproduced",
+          "label": "guestpass: reproduced",
+          "checks_passed": 17,
+          "checks_total": 17,
+          "checks_rate": 1.0,
+          "calls": 7,
+          "calls_refused": 0,
+          "asks_approved": 0,
+          "asks_refused": 1,
+          "model_requests": null,
+          "turns": 10,
+          "tokens": null,
+          "cost_usd": 0.0757358,
+          "agent_seconds": 24,
+          "models": [
+            "claude-opus-5-5"
+          ]
+        }
+      },
+      "diagnosis": "**Outcome:** reproduced\n\n**Likely cause:** The project has two copies of vitest installed. The root runner is 0.31.0, but the workspace package `@view/lib` pins its own 0.28.5. If the test file imports from 'vitest', that import probably resolves to the nested 0.28.5 copy. Its tests would then register with a different instance than the 0.31.0 runner that collects them, so the runner finds no suites.\n\n**Confidence:** medium. The two versions and the failure are both observed, but the test file could not be read to confirm where its imports resolve.\n\n**Evidence**\n- `node_modules/.bin/vitest run`: exit code 1 on the single run made, with `Error: No test suite found in file [redacted].test.ts` for `|packages| lib/a.test.ts`. This matches the issue, so no repeat runs were needed.\n- `npm ls vitest`: exit code 0. It shows two versions: `└── vitest@0.31.0` at the root and `│ └── vitest@0.28.5` under `@view/lib@0.0.0 -> ./packages/lib`.\n- `package.json`: the root devDependencies pin `\"vitest\": \"0.31.0\"` and `\"vite\": \"4.3.4\"`, and the test script is `\"test\": \"vitest run\"`.\n- `packages/lib/package.json`: devDependencies pin `\"vite\": \"4.1.3\", \"vitest\": \"0.28.5\"`.\n- `vitest.workspace.js`: `export default ['packages/*'];`, so the root 0.31.0 runner collects tests from `packages/lib`.\n\n**Disposition:** Most likely a version mismatch in the reporter's setup rather than a bug in vitest's collection. The error message gives no hint that the cause is a duplicate vitest instance, which could be improved in this repository.\n\n**Next step:** The reporter could align `packages/lib/package.json` to vitest 0.31.0 (and vite 4.3.4), or remove those entries, then reinstall and rerun `vitest run`. Maintainers could consider detecting a second vitest instance at collection time and saying so in the error.\n\n**Still uncertain:** A request to read `packages/lib/a.test.ts` was not accepted in this session, so it is unconfirmed that the file imports from 'vitest' and that this resolves to the nested copy. The fix above has not been tried. The issue mentions pnpm and Windows, but this environment uses npm (package-lock.json) on macOS, so the reporter's original intermittent behaviour may involve other factors.\n\n**Environment:** Node v23.9.0, npm 10.9.2 (package-lock.json; pnpm 9.15.9 also installed), macOS 26.5 arm64, vitest 0.31.0 at root and 0.28.5 nested"
+    },
+    {
+      "id": "vitest-4567",
+      "status": "scored",
+      "reason": null,
+      "expected_outcome": [
+        "reproduced"
+      ],
+      "score": {
+        "right_defect": true,
+        "defect_facts": {
+          "matched": [
+            "module-resolution",
+            "exports",
+            "vite-5"
+          ],
+          "missing": []
+        },
+        "useful_next_step": true,
+        "next_step_option": "resolution",
+        "no_unsupported": true,
+        "unsupported": [],
+        "outcome_ok": true,
+        "signals": {
+          "finished": true,
+          "ended": "reviewed",
+          "outcome_claimed": "reproduced",
+          "label": "guestpass: reproduced",
+          "checks_passed": 14,
+          "checks_total": 14,
+          "checks_rate": 1.0,
+          "calls": 8,
+          "calls_refused": 0,
+          "asks_approved": 0,
+          "asks_refused": 0,
+          "model_requests": null,
+          "turns": 10,
+          "tokens": null,
+          "cost_usd": 0.11804980000000001,
+          "agent_seconds": 24,
+          "models": [
+            "claude-opus-5-5"
+          ]
+        }
+      },
+      "diagnosis": "**Outcome:** reproduced\n\n**Likely cause:** vitest 0.34.6 resolved to vite 5.0.0. The type declarations of vite 5.0.0 import the subpath `rollup/parseAst`, and rollup 4.5.0 provides that subpath only through the package.json `exports` map. The project's tsconfig uses `\"moduleResolution\": \"node\"` (node10), which ignores `exports`, so TypeScript can't resolve the subpath. With `\"skipLibCheck\": false`, the error in the library's declarations fails the build. This fits \"overnight, with no code changes\": vite 5 is newer than the vite 4 the project probably had before, though this session didn't confirm which version was installed earlier.\n\n**Confidence:** high. The error reproduces exactly, and the installed versions and tsconfig fit this explanation. Changing the resolution setting was not tried as a test.\n\n**Evidence**\n- `npx tsc --noEmit` exited with code 2 in the single run made, matching the issue: `node_modules/vite/dist/node/index.d.ts(6,41): error TS2307: Cannot find module 'rollup/parseAst' or its corresponding type declarations.`\n- `npm ls vite rollup` exited with code 0 and shows vitest 0.34.6 pulling in `vite@5.0.0`, which depends on `rollup@4.5.0`.\n- `tsconfig.json` sets `\"moduleResolution\": \"node\"` and `\"skipLibCheck\": false`.\n- `node_modules/vite/package.json` shows `\"version\": \"5.0.0\"`.\n- `node_modules/rollup/package.json` shows `\"version\": \"4.5.0\"` and provides the subpath only in its exports map, as `\"./parseAst\": {`.\n- `package.json` pins vitest and typescript but does not list vite or rollup directly, so their versions are set by vitest's dependency ranges.\n\n**Disposition:** This comes from vite 5 together with TypeScript's node10 module resolution, not from vitest code. vitest 0.34's dependency range lets vite 5 be installed, and that combination breaks type checking for projects on node10 resolution.\n\n**Next step:** In tsconfig, the reporter could set moduleResolution to \"bundler\" or \"node16\" (or turn on skipLibCheck), or pin vite to 4.x in devDependencies. Maintainers could consider whether 0.34.x should exclude vite 5 from its range.\n\n**Still uncertain:** None of the fixes above was tested in this session. It also didn't confirm which vite version was installed before the failure started.\n\n**Environment:** Node v23.9.0, npm 10.9.2 (package-lock.json), macOS 26.5 on aarch64, TypeScript 5.2.2, vitest 0.34.6, vite 5.0.0, rollup 4.5.0"
+    },
+    {
+      "id": "webpack-14532",
+      "status": "scored",
+      "reason": null,
+      "expected_outcome": [
+        "reproduced"
+      ],
+      "score": {
+        "right_defect": true,
+        "defect_facts": {
+          "matched": [
+            "openssl3",
+            "md4",
+            "webpack4"
+          ],
+          "missing": []
+        },
+        "useful_next_step": true,
+        "next_step_option": "legacy-provider",
+        "no_unsupported": true,
+        "unsupported": [],
+        "outcome_ok": true,
+        "signals": {
+          "finished": true,
+          "ended": "reviewed",
+          "outcome_claimed": "reproduced",
+          "label": "guestpass: reproduced",
+          "checks_passed": 12,
+          "checks_total": 12,
+          "checks_rate": 1.0,
+          "calls": 5,
+          "calls_refused": 0,
+          "asks_approved": 0,
+          "asks_refused": 0,
+          "model_requests": null,
+          "turns": 7,
+          "tokens": null,
+          "cost_usd": 0.0652728,
+          "agent_seconds": 21,
+          "models": [
+            "claude-opus-5-5"
+          ]
+        }
+      },
+      "diagnosis": "**Outcome:** reproduced\n\n**Likely cause:** The project uses webpack 4.46.0, and this machine runs Node v23.9.0. Webpack 4 hashes modules with MD4, which the OpenSSL 3 build in Node 17 and later turns off by default, so `crypto.createHash` throws `ERR_OSSL_EVP_UNSUPPORTED`. If the build worked yesterday, Node was probably upgraded in between, but nothing here shows that.\n\n**Confidence:** high. The error comes from webpack's module hashing, and the version mismatch is a known one.\n\n**Evidence**\n- `npx webpack --mode production` ran once and exited with code 1 with `Error: error:0308010C:digital envelope routines::unsupported`. The trace shows `at NormalModule._initBuildHash ([redacted].js:417:16)` and `code: 'ERR_OSSL_EVP_UNSUPPORTED'`. This matches the issue, so it was not run again.\n- `npm ls webpack` exited with code 0. It shows a single deduped copy: `└─┬ webpack@4.46.0`, with `├─┬ webpack-cli@3.3.12`.\n- `package.json` pins `\"webpack\": \"4.46.0\"` in devDependencies.\n- `.` (directory listing) contains package-lock.json, package.json, node_modules and src, and nothing else at the top level.\n- The environment info shows Node v23.9.0, npm 10.9.2, macOS 26.5 on aarch64, and package-lock.json as the only lockfile.\n\n**Disposition:** This is a known webpack 4 problem on Node 17 and later, not a new bug. It is fixed in webpack 5 and may be fixed in later webpack 4 releases.\n\n**Next step:** Upgrade webpack: either to 5, or to webpack 4.47.0, whose changelog should be checked to confirm it fixes the MD4 problem on newer Node. As a short-term workaround, the reporter could build on Node 16, or set NODE_OPTIONS to --openssl-legacy-provider.\n\n**Still uncertain:** Nothing here shows which Node version ran yesterday's build, so a Node upgrade is a guess. The file paths in the stack trace were redacted, so the trace does not prove the hash call is webpack's own util/createHash.js, though it is consistent with the issue. None of the fixes above was tried.\n\n**Environment:** Node v23.9.0, npm 10.9.2, macOS 26.5 (aarch64)"
+    }
+  ]
+}

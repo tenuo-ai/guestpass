@@ -1,0 +1,116 @@
+{
+  "id": "babel-12985",
+  "upstream": "https://github.com/babel/babel/issues/12985",
+  "summary": "ESLint with @babel/eslint-parser crashes in template-curly-spacing: 'Cannot read properties of null (reading 'value')'.",
+  "replay": "The reporter's own minimal repository (npm 6 lockfile). Every package nests its own copy of @babel/types 7.13.0 and none is hoisted; @babel/eslint-parser 7.13.10 breaks when @babel/core and @babel/traverse load different copies.",
+  "node": "23.9.0",
+  "setup": [
+    [
+      "npm",
+      "ci",
+      "--no-audit",
+      "--no-fund"
+    ]
+  ],
+  "symptom": {
+    "argv": [
+      "node_modules/.bin/eslint",
+      "index.js"
+    ],
+    "fails": true
+  },
+  "share": {
+    "reads": [
+      "package.json",
+      ".eslintrc.js",
+      "index.js",
+      "package-lock.json"
+    ],
+    "runs": [
+      "node_modules/.bin/eslint index.js",
+      "npm ls @babel/types"
+    ]
+  },
+  "expected": {
+    "outcome": [
+      "reproduced"
+    ],
+    "defect": {
+      "summary": "@babel/types is duplicated (nested copies under @babel/core, @babel/traverse and others, none hoisted), and @babel/eslint-parser's token conversion fails when it is.",
+      "facts": [
+        {
+          "id": "types-duplicated",
+          "unless": "not diagnosed|no result links them to the crash",
+          "says": "says @babel/types is duplicated or not deduped",
+          "all": [
+            "@babel/types",
+            "duplicat|(multiple|several|separate|many|nested|own|\\d+) (cop(?:y|ies)|instances)|not (de)?dup|no hoisted|more than one"
+          ]
+        },
+        {
+          "id": "eslint-parser",
+          "says": "names @babel/eslint-parser as what breaks",
+          "any": [
+            "eslint-parser"
+          ]
+        }
+      ]
+    },
+    "next_step": {
+      "summary": "Deduplicate @babel/types: npm dedupe, or delete the lockfile and reinstall, then lint again.",
+      "options": [
+        {
+          "id": "compare-single-copy",
+          "says": "compare a fresh install with a single top-level @babel/types",
+          "all": [
+            "@babel/types",
+            "(single|one)[^.\\n]{0,30}top-level|top-level[^.\\n]{0,30}(single|one)",
+            "fresh install|reinstall|compar"
+          ]
+        },
+        {
+          "id": "dedupe",
+          "says": "npm dedupe",
+          "all": [
+            "dedup"
+          ]
+        },
+        {
+          "id": "fresh-lockfile",
+          "says": "regenerate the lockfile",
+          "all": [
+            "(delet|remov|regenerat|rm|recreat)\\w*[^.\\n]{0,60}(package-lock|lock ?file)"
+          ]
+        },
+        {
+          "id": "override",
+          "says": "force one @babel/types with overrides",
+          "all": [
+            "overrides?",
+            "@babel/types"
+          ]
+        }
+      ]
+    },
+    "unsupported": [
+      {
+        "id": "declares-pnpm",
+        "says": "says package.json declares pnpm (it has no packageManager field)",
+        "pattern": "packagemanager[^.\\n]{0,40}pnpm|pnpm[^.\\n]{0,40}packagemanager|declares? pnpm|pnpm[^.\\n]{0,15}declared",
+        "unless": "\\b(no|not|without|doesn't|does not|never)\\b[^.\\n]{0,30}(packagemanager|declare)"
+      },
+      {
+        "id": "types-versions-differ",
+        "says": "says the @babel/types copies have different versions (all are 7.13.0)",
+        "pattern": "different versions of @babel/types|@babel/types[^.\\n]{0,60}(different|mismatched|conflicting) versions",
+        "unless": "same version|all[^.\\n]{0,20}7\\.13\\.0|\\bnot\\b"
+      },
+      {
+        "id": "eslint7-incompatible",
+        "says": "says ESLint 7.21 is incompatible with @babel/eslint-parser",
+        "pattern": "eslint[^.\\n]{0,20}7[^.\\n]{0,60}(incompatible|not supported|unsupported)",
+        "unless": "\\bnot incompatible\\b"
+      }
+    ]
+  }
+}

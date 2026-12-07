@@ -1,0 +1,63 @@
+[package]
+name = "guestpass"
+description = "Share an exact, approved slice of your project with a helper's agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+tempfile = "3"
+url = "2"
+# Invitation links as QR codes: the matrix only, drawn by guestpass itself.
+qrcode = { version = "0.15", default-features = false }
+percent-encoding = "2"
+libc = "0.2"
+rustix = { version = "1", features = ["termios", "system", "process"] }
+anyhow.workspace = true
+globset.workspace = true
+clap.workspace = true
+guestpass-github.workspace = true
+guestpass-claims.workspace = true
+guestpass-manifest.workspace = true
+guestpass-proto.workspace = true
+guestpass-sandbox.workspace = true
+guestpass-tools.workspace = true
+data-encoding.workspace = true
+sha2.workspace = true
+guestpass-session.workspace = true
+guestpass-mcp.workspace = true
+guestpass-authz.workspace = true
+guestpass-policy.workspace = true
+rmcp = { workspace = true, features = ["client", "elicitation", "transport-child-process", "transport-streamable-http-client-reqwest", "transport-streamable-http-server"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+iroh.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+jsonschema.workspace = true
+pulldown-cmark = { workspace = true, features = ["html"] }
+tenuo.workspace = true
+tokio.workspace = true
+serde_yaml.workspace = true
+regex = "1"
+rand.workspace = true
+bytes = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+reqwest = { workspace = true, features = ["stream", "query", "form"] }
+rustls.workspace = true
+
+[features]
+# `guestpass dev eval-run`, for the diagnosis suite in evals/. Not in releases.
+evals = []
+
+[dev-dependencies]
+jsonwebtoken.workspace = true
+
+[lints]
+workspace = true

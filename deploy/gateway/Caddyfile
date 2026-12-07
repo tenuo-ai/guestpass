@@ -1,0 +1,17 @@
+{$GATEWAY_DOMAIN} {
+    request_body {
+        max_size 64KB
+    }
+    reverse_proxy gateway:8080 {
+        flush_interval -1
+    }
+}
+{$AUTH_DOMAIN} {
+    # Private interaction APIs have no public route or published port.
+    @admin path /admin /admin/* /interactions /interactions/*
+    respond @admin 404
+    request_body {
+        max_size 64KB
+    }
+    reverse_proxy auth:4444
+}

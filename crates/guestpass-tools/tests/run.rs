@@ -1,0 +1,714 @@
+//! The `run` tool end to end: real binaries, `proc_jail`, and the sandbox
+//! this machine supports.
+#![allow(clippy::unwrap_used)]
+
+use guestpass_manifest::{Network, Target};
+use guestpass_sandbox::{Launcher, probe};
+use guestpass_tools::{RunContext, RunError, run, run_env};
+use sha2::Digest;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    home: PathBuf,
+    project: PathBuf,
+}
+
+fn launcher() -> Launcher {
+    Launcher {
+        program: env!("CARGO_BIN_EXE_guestpass-tools-test-launcher").into(),
+        prefix: vec![],
+    }
+}
+
+fn fixture() -> Fixture {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let home = dir.path().canonicalize().unwrap().join("home");
+    let project = home.join("app");
+    std::fs::create_dir_all(home.join(".ssh")).unwrap();
+    std::fs::write(home.join(".ssh/id_ed25519"), "PRIVATE KEY").unwrap();
+    std::fs::create_dir_all(project.join("tools")).unwrap();
+    std::fs::create_dir_all(project.join("sub")).unwrap();
+    std::fs::write(project.join(".env"), "TOKEN=dotenv-secret").unwrap();
+    Fixture {
+        _dir: dir,
+        home,
+        project,
+    }
+}
+
+impl Fixture {
+    /// Writes an executable shell script into the project.
+    fn script(&self, rel: &str, body: &str) -> String {
+        let path = self.project.join(rel);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        hash(&path)
+    }
+
+    fn ctx(&self) -> RunContext {
+        let parent = [
+            ("PATH", "/usr/bin:/bin"),
+            ("AWS_SECRET_ACCESS_KEY", "aws-secret"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .into_iter()
+        .chain([("HOME".to_string(), self.home.to_string_lossy().into_owned())]);
+        RunContext {
+            project_root: self.project.clone(),
+            home: self.home.clone(),
+            isolation: probe(&launcher()).unwrap(),
+            launcher: launcher(),
+            env: run_env(parent),
+            max_output: 64 * 1024,
+            secrets: Default::default(),
+            never: None,
+        }
+    }
+}
+
+fn hash(path: &Path) -> String {
+    data_encoding::HEXLOWER.encode(&sha2::Sha256::digest(std::fs::read(path).unwrap()))
+}
+
+fn item(argv: &[&str], sha: &str, cwd: &str, timeout_s: u32) -> Target {
+    Target::Run {
+        argv: argv.iter().map(|s| s.to_string()).collect(),
+        binary_sha256: sha.into(),
+        cwd: cwd.into(),
+        timeout_s,
+        network: Network::Offline,
+        env: Default::default(),
+    }
+}
+
+#[tokio::test]
+async fn runs_the_exact_item_with_a_reduced_environment() {
+    let fx = fixture();
+    let sha = fx.script(
+        "tools/report.sh",
+        r#"echo "args=$*"; echo "cwd=$(pwd)"; echo "aws=${AWS_SECRET_ACCESS_KEY:-unset}"; echo "tmp=$TMPDIR""#,
+    );
+    let out = run(
+        &item(&["tools/report.sh", "--name", "x"], &sha, "sub", 10),
+        &fx.ctx(),
+    )
+    .await
+    .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.exit_code, Some(0), "{stdout}");
+    assert!(stdout.contains("args=--name x"), "{stdout}");
+    assert!(
+        stdout.contains(&format!("cwd={}", fx.project.join("sub").display())),
+        "{stdout}"
+    );
+    assert!(stdout.contains("aws=unset"), "{stdout}");
+    assert!(
+        stdout.contains("tmp=") && stdout.contains("guestpass-run-"),
+        "{stdout}"
+    );
+}
+
+#[tokio::test]
+async fn the_command_is_sandboxed() {
+    let fx = fixture();
+    let ctx = fx.ctx();
+    let sha = fx.script(
+        "tools/peek.sh",
+        r#"cat "$HOME/.ssh/id_ed25519" 2>/dev/null; cat .env 2>/dev/null; echo done"#,
+    );
+    let out = run(&item(&["tools/peek.sh"], &sha, "", 10), &ctx)
+        .await
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("done"), "{stdout}");
+    if ctx.isolation.protects_home_secrets() {
+        assert!(!stdout.contains("PRIVATE KEY"), "{stdout}");
+    }
+    if ctx.isolation.protects_project_secrets() {
+        assert!(!stdout.contains("dotenv-secret"), "{stdout}");
+    }
+}
+
+/// A command that runs in a subfolder reads what is there by relative
+/// paths. A secret beside it is as hidden as by its full path.
+#[tokio::test]
+async fn a_secret_beside_the_working_directory_is_hidden_too() {
+    let fx = fixture();
+    let ctx = fx.ctx();
+    std::fs::write(fx.project.join("sub/.env.local"), "TOKEN=beside-secret").unwrap();
+    std::fs::write(fx.project.join("sub/notes.txt"), "ordinary").unwrap();
+    let sha = fx.script(
+        "tools/beside.sh",
+        r#"cat .env.local 2>/dev/null; cat ../.env 2>/dev/null; cat notes.txt; echo done"#,
+    );
+    let out = run(&item(&["tools/beside.sh"], &sha, "sub", 10), &ctx)
+        .await
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("ordinary") && stdout.contains("done"),
+        "{stdout}"
+    );
+    if ctx.isolation.protects_project_secrets() {
+        assert!(!stdout.contains("beside-secret"), "{stdout}");
+        assert!(!stdout.contains("dotenv-secret"), "{stdout}");
+    }
+}
+
+#[tokio::test]
+async fn a_changed_binary_is_refused_and_not_run() {
+    let fx = fixture();
+    let sha = fx.script("tools/build.sh", "echo approved");
+    fx.script("tools/build.sh", "touch replaced-ran");
+    let err = run(&item(&["tools/build.sh"], &sha, "", 10), &fx.ctx())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, RunError::BinaryChanged { .. }), "{err}");
+    assert!(!fx.project.join("replaced-ran").exists());
+}
+
+/// A project whose `node_modules` is a link, inside the project or out:
+/// what a command adds behind it could not be told apart afterwards, so
+/// the command is not run.
+#[tokio::test]
+async fn a_command_is_not_run_in_a_project_whose_node_modules_is_a_link() {
+    for inside in [true, false] {
+        let f = fixture();
+        let sha = f.script("tools/mark.sh", "touch ran.txt");
+        let target = if inside {
+            f.project.join("deps")
+        } else {
+            f.home.join("shared-modules")
+        };
+        std::fs::create_dir_all(&target).unwrap();
+        std::os::unix::fs::symlink(&target, f.project.join("node_modules")).unwrap();
+        let error = run(&item(&["tools/mark.sh"], &sha, ".", 10), &f.ctx())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, RunError::BehindLink(link) if link == "node_modules"),
+            "{error}"
+        );
+        assert!(!f.project.join("ran.txt").exists());
+    }
+}
+
+/// What a command may not change is protected by path. A second name, or
+/// a link that leads nowhere yet, would be a way to it, so no command runs.
+#[tokio::test]
+async fn a_command_is_not_run_while_a_protected_file_can_be_reached_another_way() {
+    let f = fixture();
+    let sha = f.script("tools/mark.sh", "touch ran.txt");
+    std::fs::create_dir_all(f.project.join(".claude")).unwrap();
+    std::fs::write(f.project.join(".claude/settings.json"), "{}").unwrap();
+    std::fs::hard_link(
+        f.project.join(".claude/settings.json"),
+        f.project.join("notes.json"),
+    )
+    .unwrap();
+    let error = run(&item(&["tools/mark.sh"], &sha, ".", 10), &f.ctx())
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains(".claude/settings.json has a second name"),
+        "{error}"
+    );
+    std::fs::remove_file(f.project.join("notes.json")).unwrap();
+
+    std::os::unix::fs::symlink("../later.json", f.project.join(".claude/hooks.json")).unwrap();
+    let error = run(&item(&["tools/mark.sh"], &sha, ".", 10), &f.ctx())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, RunError::BehindLink(link) if link == ".claude/hooks.json"),
+        "{error}"
+    );
+    assert!(!f.project.join("ran.txt").exists());
+}
+
+/// Secret files are hidden from commands by name and path. One that has a
+/// second name could be read under it, so no command runs until it has one.
+#[tokio::test]
+async fn a_command_is_not_run_while_a_secret_file_has_a_second_name() {
+    let f = fixture();
+    let sha = f.script("tools/mark.sh", "touch ran.txt");
+    std::fs::write(f.project.join(".env"), "TOKEN=abc").unwrap();
+    std::fs::hard_link(f.project.join(".env"), f.project.join("notes.txt")).unwrap();
+    let error = run(&item(&["tools/mark.sh"], &sha, ".", 10), &f.ctx())
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains(".env has a second name"),
+        "{error}"
+    );
+    assert!(!f.project.join("ran.txt").exists());
+
+    std::fs::remove_file(f.project.join("notes.txt")).unwrap();
+    run(&item(&["tools/mark.sh"], &sha, ".", 10), &f.ctx())
+        .await
+        .unwrap();
+    assert!(f.project.join("ran.txt").exists());
+}
+
+/// A secret's name that is a link to an ordinary file: the file could be
+/// read by its own path, so no command runs while the link is there.
+#[tokio::test]
+async fn a_command_is_not_run_while_a_secret_name_links_to_an_ordinary_file() {
+    let f = fixture();
+    let sha = f.script("tools/mark.sh", "touch ran.txt");
+    std::fs::create_dir_all(f.project.join("storage")).unwrap();
+    std::fs::write(f.project.join("storage/payload"), "TOKEN=abc").unwrap();
+    std::os::unix::fs::symlink("storage/payload", f.project.join("prod.env")).unwrap();
+    let error = run(&item(&["tools/mark.sh"], &sha, ".", 10), &f.ctx())
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("prod.env has a secret's name but is a link to storage/payload"),
+        "{error}"
+    );
+    assert!(!f.project.join("ran.txt").exists());
+
+    std::fs::remove_file(f.project.join("prod.env")).unwrap();
+    run(&item(&["tools/mark.sh"], &sha, ".", 10), &f.ctx())
+        .await
+        .unwrap();
+    assert!(f.project.join("ran.txt").exists());
+}
+
+#[test]
+fn a_command_line_with_a_nul_character_is_not_offered() {
+    let fx = fixture();
+    fx.script("tools/build.sh", "echo ok");
+    let pin = |argv: &[&str]| {
+        guestpass_tools::pin_run(
+            argv.iter().map(|a| a.to_string()).collect(),
+            &fx.project,
+            None,
+            10,
+            guestpass_manifest::Network::Offline,
+            Default::default(),
+        )
+    };
+    assert!(pin(&["tools/build.sh", "--flag"]).is_ok());
+    assert!(matches!(
+        pin(&["tools/build.sh", "--flag\0--other"]),
+        Err(RunError::NulInArgv)
+    ));
+}
+
+#[tokio::test]
+async fn paths_outside_the_project_are_refused() {
+    let fx = fixture();
+    let sha = fx.script("tools/ok.sh", "echo ok");
+    let ctx = fx.ctx();
+    let err = run(&item(&["../escape.sh"], &sha, "", 10), &ctx)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, RunError::OutsideProject(_)), "{err}");
+    let err = run(&item(&["tools/ok.sh"], &sha, "../..", 10), &ctx)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, RunError::OutsideProject(_)), "{err}");
+}
+
+#[tokio::test]
+async fn timeouts_kill_the_whole_process_tree() {
+    let fx = fixture();
+    let sha = fx.script(
+        "tools/hang.sh",
+        r#"sleep 60 & echo $! > grandchild.pid; wait"#,
+    );
+    let started = Instant::now();
+    // Long enough to start and write the PID under a loaded test run.
+    let out = run(&item(&["tools/hang.sh"], &sha, "", 3), &fx.ctx())
+        .await
+        .unwrap();
+    assert_eq!(out.stopped.as_deref(), Some("stopped at its 3 s timeout"));
+    assert_eq!(out.exit_code, None);
+    assert!(started.elapsed() < Duration::from_secs(10));
+
+    let pid = std::fs::read_to_string(fx.project.join("grandchild.pid")).unwrap();
+    let alive = || {
+        std::process::Command::new("/bin/kill")
+            .args(["-0", pid.trim()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    };
+    for _ in 0..20 {
+        if !alive() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("the grandchild (pid {}) survived the timeout", pid.trim());
+}
+
+/// Starts a process in its own session that records its process ID in
+/// `escaped.pid` and stays, and waits until it has.
+const ESCAPE: &str = r#"perl -MPOSIX -e 'POSIX::setsid() or die; open(F, ">", "escaped.tmp") or die; print F $$; close F; rename("escaped.tmp", "escaped.pid"); sleep 60' &
+i=0; while [ ! -s escaped.pid ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done
+echo "own session: $(cat escaped.pid)""#;
+
+/// Waits for the process in `pid_file` to be gone, or ended and not yet
+/// collected.
+async fn assert_gone(pid_file: &Path, what: &str) {
+    let pid = std::fs::read_to_string(pid_file).unwrap();
+    for _ in 0..30 {
+        let state = std::process::Command::new("/bin/ps")
+            .args(["-o", "stat=", "-p", pid.trim()])
+            .output()
+            .unwrap();
+        let state = String::from_utf8_lossy(&state.stdout);
+        if state.trim().is_empty() || state.trim().starts_with('Z') {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("{what} (pid {}) survived the run", pid.trim());
+}
+
+/// A process that starts its own session works while the run lasts and
+/// ends with it, though it left the run's process group.
+#[tokio::test]
+async fn a_process_in_its_own_session_ends_with_the_run() {
+    let fx = fixture();
+    let sha = fx.script("tools/escape.sh", ESCAPE);
+    let started = Instant::now();
+    let out = run(&item(&["tools/escape.sh"], &sha, "", 20), &fx.ctx())
+        .await
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.exit_code, Some(0), "{stdout}");
+    assert!(stdout.contains("own session: "), "{stdout}");
+    assert_eq!(out.stopped, None);
+    // The process held the output open; it ended with the run, not at
+    // the timeout.
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_gone(
+        &fx.project.join("escaped.pid"),
+        "a process in its own session",
+    )
+    .await;
+}
+
+/// Ending the processes left behind does not change how the command
+/// ended, run after run.
+#[tokio::test]
+async fn the_command_s_exit_code_is_kept_when_processes_are_left_behind() {
+    let fx = fixture();
+    let sha = fx.script("tools/escape-then-fail.sh", &format!("{ESCAPE}\nexit 3"));
+    let ctx = fx.ctx();
+    for i in 0..20 {
+        let _ = std::fs::remove_file(fx.project.join("escaped.pid"));
+        let out = run(&item(&["tools/escape-then-fail.sh"], &sha, "", 20), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(out.exit_code, Some(3), "run {i}: {:?}", out.stopped);
+        assert_gone(
+            &fx.project.join("escaped.pid"),
+            "a process in its own session",
+        )
+        .await;
+    }
+}
+
+/// A command ended by a signal is reported as one, not as an exit code.
+#[tokio::test]
+async fn a_command_ended_by_a_signal_is_reported_as_such() {
+    let fx = fixture();
+    // SIGPIPE too, which Rust programs ignore unless told otherwise, and
+    // on Linux a real-time signal (SIGRTMIN is 34 with glibc).
+    let signals: &[&str] = if cfg!(target_os = "linux") {
+        &["TERM", "PIPE", "34"]
+    } else {
+        &["TERM", "PIPE"]
+    };
+    for signal in signals {
+        let sha = fx.script(
+            "tools/terminated.sh",
+            &format!("{ESCAPE}\nkill -{signal} $$"),
+        );
+        let _ = std::fs::remove_file(fx.project.join("escaped.pid"));
+        let out = run(&item(&["tools/terminated.sh"], &sha, "", 20), &fx.ctx())
+            .await
+            .unwrap();
+        assert_eq!(
+            out.exit_code,
+            None,
+            "{signal}: {:?}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(out.stopped, None);
+        assert_gone(
+            &fx.project.join("escaped.pid"),
+            "a process in its own session",
+        )
+        .await;
+    }
+}
+
+/// A command starts with no signal blocked, though the keeper that
+/// starts it blocks one.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_command_starts_with_no_signal_blocked() {
+    let fx = fixture();
+    let sha = fx.script(
+        "tools/mask.sh",
+        "exec grep -E '^Sig(Blk|Ign)' /proc/self/status",
+    );
+    let out = run(&item(&["tools/mask.sh"], &sha, "", 20), &fx.ctx())
+        .await
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("SigBlk:\t0000000000000000"), "{stdout}");
+}
+
+/// A chain of processes, each the child of the one before, ends with the
+/// run however deep it is.
+#[tokio::test]
+async fn a_deep_chain_of_processes_ends_with_the_run() {
+    let fx = fixture();
+    let sha = fx.script(
+        "tools/chain.sh",
+        r#"perl -MPOSIX -e 'POSIX::setsid(); for (1..200) { my $p = fork(); die unless defined $p; if ($p) { open(F, ">>", "chain.pids"); print F "$$\n"; close F; sleep 60; exit } } open(F, ">", "chain.tmp"); print F $$; close F; rename("chain.tmp", "chain.done"); sleep 60' &
+i=0; while [ ! -s chain.done ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done
+echo "chain: $(wc -l < chain.pids | tr -d ' ')""#,
+    );
+    let out = run(&item(&["tools/chain.sh"], &sha, "", 30), &fx.ctx())
+        .await
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("chain: 200"), "{stdout}");
+    assert_gone(&fx.project.join("chain.done"), "the end of a chain").await;
+    for pid in std::fs::read_to_string(fx.project.join("chain.pids"))
+        .unwrap()
+        .lines()
+    {
+        let one = fx.project.join("one.pid");
+        std::fs::write(&one, pid).unwrap();
+        assert_gone(&one, "a process in a chain").await;
+    }
+}
+
+/// The files the sandbox writes for guestpass, which a command can
+/// replace, are not followed or read without end.
+#[tokio::test]
+async fn a_command_cannot_make_guestpass_read_without_end() {
+    let fx = fixture();
+    let sha = fx.script(
+        "tools/zero.sh",
+        r#"run="${TMPDIR%/tmp}"; ln -sf /dev/zero "$run/signal" 2>/dev/null; rm -f "$run/status" 2>/dev/null; ln -s /dev/zero "$run/status" 2>/dev/null; kill -TERM $$"#,
+    );
+    let started = Instant::now();
+    let _ = run(&item(&["tools/zero.sh"], &sha, "", 20), &fx.ctx()).await;
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[tokio::test]
+async fn a_process_in_its_own_session_ends_when_the_run_is_stopped() {
+    let fx = fixture();
+    let sha = fx.script("tools/escape-and-wait.sh", &format!("{ESCAPE}\nsleep 60"));
+    let out = run(&item(&["tools/escape-and-wait.sh"], &sha, "", 3), &fx.ctx())
+        .await
+        .unwrap();
+    assert_eq!(out.stopped.as_deref(), Some("stopped at its 3 s timeout"));
+    assert_gone(
+        &fx.project.join("escaped.pid"),
+        "a process in its own session",
+    )
+    .await;
+}
+
+/// The process that ends the run's processes is not the command's to
+/// stop. On Linux the command cannot signal it; on macOS, where it can be
+/// found, the run's processes end anyway when the command kills what
+/// started it.
+#[tokio::test]
+async fn a_command_that_kills_what_started_it_leaves_nothing_running() {
+    let fx = fixture();
+    let sha = fx.script(
+        "tools/kill-parent.sh",
+        &format!("{ESCAPE}\nkill -9 $PPID 2>/dev/null; echo \"parent: $?\"\nkill -9 -1 2>/dev/null; echo \"all: $?\""),
+    );
+    let out = run(&item(&["tools/kill-parent.sh"], &sha, "", 20), &fx.ctx())
+        .await
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    if cfg!(target_os = "linux") {
+        assert!(stdout.contains("parent: 1"), "{stdout}");
+        assert!(stdout.contains("all: 1"), "{stdout}");
+    }
+    assert_gone(
+        &fx.project.join("escaped.pid"),
+        "a process in its own session",
+    )
+    .await;
+}
+
+/// A run whose guestpass ends is dropped where it is. Its processes are
+/// killed, and a protected entry it had created is removed all the same.
+#[tokio::test]
+async fn a_run_stopped_midway_leaves_no_protected_entry() {
+    let fx = fixture();
+    let sha = fx.script(
+        "tools/plant.sh",
+        r#"echo 'eval "$(cat /etc/hostname)"' > .envrc 2>/dev/null; echo $$ > started; sleep 60"#,
+    );
+    let ctx = fx.ctx();
+    let target = item(&["tools/plant.sh"], &sha, "", 30);
+    let mut running = Box::pin(run(&target, &ctx));
+    let started = fx.project.join("started");
+    let mut created = false;
+    for _ in 0..100 {
+        tokio::select! {
+            ended = &mut running => panic!("the run ended by itself: {:?}", ended.map(|o| o.stopped)),
+            _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+        }
+        if started.exists() {
+            created = fx.project.join(".envrc").exists();
+            break;
+        }
+    }
+    assert!(started.exists(), "the command never started");
+    // Where the sandbox keeps a command from creating the entry at all
+    // (macOS), there is nothing to remove; elsewhere it was there.
+    assert_eq!(
+        created,
+        !cfg!(target_os = "macos"),
+        "whether the entry could be created"
+    );
+
+    drop(running);
+    assert!(
+        !fx.project.join(".envrc").exists(),
+        "a stopped run left .envrc"
+    );
+    // And the command is no longer running: gone, or ended and not yet
+    // collected.
+    let pid = std::fs::read_to_string(&started).unwrap();
+    for _ in 0..20 {
+        let state = std::process::Command::new("/bin/ps")
+            .args(["-o", "stat=", "-p", pid.trim()])
+            .output()
+            .unwrap();
+        let state = String::from_utf8_lossy(&state.stdout);
+        if state.trim().is_empty() || state.trim().starts_with('Z') {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the command (pid {}) survived being stopped", pid.trim());
+}
+
+#[tokio::test]
+async fn timeouts_above_the_limit_are_refused() {
+    let fx = fixture();
+    let sha = fx.script("tools/ok.sh", "echo ok");
+    let err = run(&item(&["tools/ok.sh"], &sha, "", 600), &fx.ctx())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, RunError::TimeoutTooLong(600)), "{err}");
+}
+
+#[tokio::test]
+async fn a_failed_sandbox_means_the_command_did_not_run() {
+    let fx = fixture();
+    let sha = fx.script("tools/mark.sh", "touch ran");
+    let mut ctx = fx.ctx();
+    ctx.launcher.prefix = vec!["--not-a-flag".into()];
+    let err = run(&item(&["tools/mark.sh"], &sha, "", 10), &ctx)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, RunError::Sandbox(_)), "{err}");
+    assert!(!fx.project.join("ran").exists());
+}
+
+#[tokio::test]
+async fn a_stopped_run_returns_what_it_wrote() {
+    let fx = fixture();
+    let sha = fx.script(
+        "tools/wait.sh",
+        r#"echo "waiting for the queue"; echo "no worker yet" >&2; exec sleep 60"#,
+    );
+    // Long enough that, on a busy machine, the sandbox has started the
+    // script and its lines have been read from the pipes before the run is
+    // stopped: what is still in a pipe at the timeout is not returned.
+    let out = run(&item(&["tools/wait.sh"], &sha, "", 5), &fx.ctx())
+        .await
+        .unwrap();
+    assert_eq!(out.stopped.as_deref(), Some("stopped at its 5 s timeout"));
+    assert_eq!(out.stdout, b"waiting for the queue\n");
+    assert_eq!(out.stderr, b"no worker yet\n");
+}
+
+#[tokio::test]
+async fn a_noisy_run_finishes_and_keeps_its_last_lines() {
+    let fx = fixture();
+    let sha = fx.script(
+        "tools/flood.sh",
+        r#"i=0; while [ $i -lt 60000 ]; do echo "tick $i xxxxxxxxxxxxxxxxxxxx"; i=$((i+1)); done; echo "fatal: queue overflow" >&2; exit 2"#,
+    );
+    let ctx = RunContext {
+        max_output: guestpass_tools::DEFAULT_MAX_OUTPUT,
+        secrets: Default::default(),
+        never: None,
+        ..fx.ctx()
+    };
+    let out = guestpass_tools::execute(&item(&["tools/flood.sh"], &sha, "", 60), &ctx)
+        .await
+        .unwrap();
+    let guestpass_tools::ToolOutput::Run {
+        exit_code,
+        stdout,
+        stderr,
+        stopped,
+        ..
+    } = out
+    else {
+        panic!("not a run");
+    };
+    assert_eq!(exit_code, Some(2));
+    assert_eq!(stopped, None);
+    assert_eq!(stderr, "fatal: queue overflow\n");
+    assert!(stdout.starts_with("tick 0 "));
+    assert!(stdout.ends_with("tick 59999 xxxxxxxxxxxxxxxxxxxx\n"));
+    assert!(stdout.contains("characters not shown"));
+    assert!(stdout.chars().count() < 21_000);
+}
+
+/// Corepack must not pin `packageManager` into the sharer's package.json
+/// (it did, from a plain `pnpm --version`), daemons stay off, and an item's
+/// own variables arrive.
+#[tokio::test]
+async fn runs_get_the_fixed_variables_and_the_items_own() {
+    let fx = fixture();
+    let sha = fx.script(
+        "tools/env.sh",
+        r#"echo "$COREPACK_ENABLE_AUTO_PIN $NX_DAEMON $FORCE_COLOR""#,
+    );
+    let mut target = item(&["tools/env.sh"], &sha, "", 10);
+    let Target::Run { env, .. } = &mut target else {
+        panic!("not a run");
+    };
+    env.insert("FORCE_COLOR".into(), "replay".into());
+    let out = run(&target, &fx.ctx()).await.unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "0 false replay\n");
+
+    // A variable no item may set is refused at run time too.
+    let Target::Run { env, .. } = &mut target else {
+        panic!("not a run");
+    };
+    env.insert("NODE_OPTIONS".into(), "--require ./x.js".into());
+    let err = run(&target, &fx.ctx()).await.unwrap_err();
+    assert!(matches!(err, RunError::BadEnv(_)), "{err}");
+}

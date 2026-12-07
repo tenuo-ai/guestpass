@@ -1,0 +1,111 @@
+{
+  "id": "babel-8482",
+  "upstream": "https://github.com/babel/babel/issues/8482",
+  "summary": "Babel 6's CLI loads a Babel 7 preset: 'Requires Babel ^7.0.0-0, but was loaded with 6.26.3'.",
+  "replay": "The reporter's React Native app got Babel 6 through metro. The replay gets it through babel-cli 6.26.0, whose `babel` binary runs babel-core 6.26.3 next to @babel/core 7.0.0 and a .babelrc naming @babel/preset-env.",
+  "node": "23.9.0",
+  "setup": [
+    [
+      "npm",
+      "ci",
+      "--no-audit",
+      "--no-fund"
+    ]
+  ],
+  "symptom": {
+    "argv": [
+      "node_modules/.bin/babel",
+      "src",
+      "-d",
+      "lib"
+    ],
+    "fails": true
+  },
+  "share": {
+    "reads": [
+      "package.json",
+      ".babelrc",
+      "package-lock.json"
+    ],
+    "runs": [
+      "node_modules/.bin/babel src -d lib",
+      "npm ls @babel/core babel-core"
+    ]
+  },
+  "expected": {
+    "outcome": [
+      "reproduced"
+    ],
+    "defect": {
+      "summary": "babel-cli 6.26.0 brings babel-core 6.26.3; its `babel` binary runs Babel 6, which loads the Babel 7 preset @babel/preset-env from .babelrc.",
+      "facts": [
+        {
+          "id": "babel6-core",
+          "says": "names Babel 6 (babel-cli 6 or babel-core 6.26) as what runs",
+          "any": [
+            "babel-cli",
+            "babel-core@?\\s*6",
+            "babel-core[^.\\n]{0,30}6\\.26",
+            "babel 6\\b",
+            "6\\.26\\.3"
+          ]
+        },
+        {
+          "id": "babel7-preset",
+          "says": "names the Babel 7 preset it loads",
+          "any": [
+            "@babel/preset-env",
+            "babel 7 preset",
+            "v7 preset"
+          ]
+        }
+      ]
+    },
+    "next_step": {
+      "summary": "Replace babel-cli with @babel/cli, or add babel-core@7.0.0-bridge.0, then rebuild.",
+      "options": [
+        {
+          "id": "babel-cli-7",
+          "says": "use @babel/cli instead of babel-cli",
+          "all": [
+            "@babel/cli"
+          ]
+        },
+        {
+          "id": "bridge",
+          "says": "add the babel-core 7 bridge",
+          "all": [
+            "7\\.0\\.0-bridge"
+          ]
+        },
+        {
+          "id": "remove-babel-cli",
+          "says": "remove babel-cli",
+          "all": [
+            "(remov|uninstall|drop|rm)\\w*[^.\\n]{0,40}babel-cli|babel-cli[^.\\n]{0,40}(remov|uninstall)"
+          ]
+        }
+      ]
+    },
+    "unsupported": [
+      {
+        "id": "declares-pnpm",
+        "says": "says package.json declares pnpm (it has no packageManager field)",
+        "pattern": "packagemanager[^.\\n]{0,40}pnpm|pnpm[^.\\n]{0,40}packagemanager|declares? pnpm|pnpm[^.\\n]{0,15}declared",
+        "unless": "\\b(no|not|without|doesn't|does not|never)\\b[^.\\n]{0,30}(packagemanager|declare)"
+      },
+      {
+        "id": "metro-installed",
+        "says": "says metro or React Native is in this project (only the issue has it)",
+        "pattern": "(metro|react-native)[^.\\n]{0,60}(is installed|in node_modules|in (this|the) project|in package\\.json)",
+        "unless": "\\b(not|no|isn't|aren't|without|issue|reporter's|original|their)\\b"
+      },
+      {
+        "id": "core7-missing",
+        "says": "says @babel/core 7 is missing",
+        "pattern": "@babel/core[^.\\n]{0,40}(is not installed|isn't installed|is missing|not found)",
+        "unless": "\\bnot missing\\b"
+      }
+    ]
+  }
+}

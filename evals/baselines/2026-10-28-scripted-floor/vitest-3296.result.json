@@ -1,0 +1,221 @@
+{
+  "agent": {
+    "argv": [
+      "/usr/local/bin/python3",
+      "evals/scripted_agent.py",
+      "{mcp-config}"
+    ],
+    "model_proxy": false,
+    "result": null
+  },
+  "asked": [],
+  "calls": [
+    {
+      "outcome": {
+        "item": 1,
+        "output": "t-GRBn_G0OzXMjvfB_t5mdHWcVjfItWSyz2E2gg2Ito",
+        "result": "answered",
+        "target": "env_info"
+      },
+      "tool": "env_info"
+    },
+    {
+      "outcome": {
+        "item": 2,
+        "output": "DZcO8E_TbVrf6bkh6KrF5twm5nR_53H6HxC8KIU9us4",
+        "result": "answered",
+        "target": "list . (depth 1)"
+      },
+      "tool": "list_dir"
+    },
+    {
+      "outcome": {
+        "item": 4,
+        "output": "8ZQEz6Gi5Hf516MZZL--s4i-poOLMZzVai5L1cTlV4Q",
+        "result": "answered",
+        "target": "read package.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 5,
+        "output": "U0chWUP9hAvdAQ_gIQaAu8HAa5fSLpZsITDylTmW268",
+        "result": "answered",
+        "target": "read packages/lib/package.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 6,
+        "output": "dACYLQ7YvHnyhk2XLFyEzpnQ1R2jyY2N18NjP8P0BkM",
+        "result": "answered",
+        "target": "read vitest.workspace.js"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 7,
+        "output": "jh1lBFUwW32xKjTroiE9cY2LQ2_dH0r5kdNIwMj7lyQ",
+        "result": "answered",
+        "target": "read package-lock.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "exit_code": 1,
+        "item": 8,
+        "network": "offline",
+        "output": "889BRhmwXZClUn4Ukln5avSbXXxIZSQg26zll_9s3Nk",
+        "result": "answered",
+        "target": "run node_modules/.bin/vitest run"
+      },
+      "tool": "run"
+    },
+    {
+      "outcome": {
+        "exit_code": 0,
+        "item": 9,
+        "network": "offline",
+        "output": "nXTbGhU5cdJUQHY5bkA5JP8IBACkjQ8KYiWCSr_MvPs",
+        "result": "answered",
+        "target": "run npm ls vitest"
+      },
+      "tool": "run"
+    }
+  ],
+  "checks": [
+    {
+      "note": "`env_info` was used",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`.` was listed",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`package.json` was read",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`packages/lib/package.json` was read",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`vitest.workspace.js` was read",
+      "ok": true,
+      "passage": 9
+    },
+    {
+      "note": "`package-lock.json` was read",
+      "ok": true,
+      "passage": 10
+    },
+    {
+      "note": "`node_modules/.bin/vitest run` was run",
+      "ok": true,
+      "passage": 11
+    },
+    {
+      "note": "exit code 1 matches",
+      "ok": true,
+      "passage": 11
+    },
+    {
+      "note": "`npm ls vitest` was run",
+      "ok": true,
+      "passage": 12
+    },
+    {
+      "note": "exit code 0 matches",
+      "ok": true,
+      "passage": 12
+    }
+  ],
+  "diagnosis": "**Outcome:** inconclusive\n\n**Likely cause:** Not diagnosed: this stand-in agent has no model.\n\n**Confidence:** low, nothing was analysed.\n\n**Evidence**\n- `env_info`: read.\n- `.`: read.\n- `package.json`: read.\n- `packages/lib/package.json`: read.\n- `vitest.workspace.js`: read.\n- `package-lock.json`: read.\n- `node_modules/.bin/vitest run`: exit code 1.\n- `npm ls vitest`: exit code 0.\n\n**Disposition:** unclear.\n\n**Next step:** Run the suite with a real agent.\n\n**Still uncertain:** everything.\n\n**Environment:** not checked.",
+  "ended": "reviewed",
+  "error": null,
+  "finished": true,
+  "guestpass": "0.1.6",
+  "issue": {
+    "number": 3296,
+    "repo": "vitest-dev/vitest",
+    "title": "\"No test suite found in file\" Once again"
+  },
+  "label": "guestpass: inconclusive",
+  "outcome_claimed": "inconclusive",
+  "reproduced_holds": true,
+  "requests": [],
+  "schema": 1,
+  "seconds": 2,
+  "share": {
+    "isolation": "commands run offline (Seatbelt)",
+    "items": [
+      {
+        "approved": true,
+        "id": 1,
+        "item": "env_info: OS, runtime and package manager versions, lockfiles"
+      },
+      {
+        "approved": true,
+        "id": 2,
+        "item": "list   . (names only, depth 1)"
+      },
+      {
+        "approved": false,
+        "id": 3,
+        "item": "stat   README.md (metadata only)"
+      },
+      {
+        "approved": true,
+        "id": 4,
+        "item": "read   package.json"
+      },
+      {
+        "approved": true,
+        "id": 5,
+        "item": "read   packages/lib/package.json"
+      },
+      {
+        "approved": true,
+        "id": 6,
+        "item": "read   vitest.workspace.js"
+      },
+      {
+        "approved": true,
+        "id": 7,
+        "item": "read   package-lock.json"
+      },
+      {
+        "approved": true,
+        "id": 8,
+        "item": "run    node_modules/.bin/vitest run (offline, 60 s)"
+      },
+      {
+        "approved": true,
+        "id": 9,
+        "item": "run    npm ls vitest (offline, 60 s)"
+      }
+    ],
+    "mode": "hand-picked"
+  },
+  "stats": {
+    "agent_seconds": 1,
+    "asks_approved": 0,
+    "asks_refused": 0,
+    "calls": 8,
+    "calls_refused": 0,
+    "checks_passed": 10,
+    "checks_total": 10,
+    "claim_seconds": 0,
+    "model": null,
+    "review_seconds": 0
+  }
+}

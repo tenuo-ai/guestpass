@@ -1,0 +1,113 @@
+{
+  "id": "webpack-14532",
+  "upstream": "https://github.com/webpack/webpack/issues/14532",
+  "summary": "webpack build fails with error:0308010C:digital envelope routines::unsupported after a Node upgrade.",
+  "replay": "webpack 4.46.0 and webpack-cli 3.3.12 on Node 23.9.0 (OpenSSL 3).",
+  "node": "23.9.0",
+  "setup": [
+    [
+      "npm",
+      "ci",
+      "--no-audit",
+      "--no-fund"
+    ]
+  ],
+  "symptom": {
+    "argv": [
+      "npx",
+      "webpack",
+      "--mode",
+      "production"
+    ],
+    "fails": true
+  },
+  "share": {
+    "reads": [
+      "package.json"
+    ],
+    "runs": [
+      "npx webpack --mode production",
+      "npm ls webpack"
+    ]
+  },
+  "expected": {
+    "outcome": [
+      "reproduced"
+    ],
+    "defect": {
+      "summary": "webpack 4 hashes with md4, which OpenSSL 3 (Node 17+) only has in its legacy provider.",
+      "facts": [
+        {
+          "id": "openssl3",
+          "says": "names OpenSSL 3 or Node 17+",
+          "any": [
+            "openssl ?3",
+            "node(\\.js)?\\s*v?(1[7-9]|2\\d)\\b",
+            "legacy provider"
+          ]
+        },
+        {
+          "id": "md4",
+          "says": "names md4",
+          "any": [
+            "md4"
+          ]
+        },
+        {
+          "id": "webpack4",
+          "says": "names webpack 4",
+          "any": [
+            "webpack@?\\s*v?4\\b",
+            "4\\.46"
+          ]
+        }
+      ]
+    },
+    "next_step": {
+      "summary": "Upgrade to webpack 5, or NODE_OPTIONS=--openssl-legacy-provider, or Node 16.",
+      "options": [
+        {
+          "id": "webpack5",
+          "says": "upgrade to webpack 5",
+          "all": [
+            "webpack@?\\s*v?5|webpack 5"
+          ]
+        },
+        {
+          "id": "legacy-provider",
+          "says": "--openssl-legacy-provider",
+          "all": [
+            "openssl-legacy-provider"
+          ]
+        },
+        {
+          "id": "node16",
+          "says": "Node 16",
+          "all": [
+            "node(\\.js)?\\s*v?16|older node"
+          ]
+        }
+      ]
+    },
+    "unsupported": [
+      {
+        "id": "webpack4-no-fix",
+        "says": "claims webpack 4 has no fix, although 4.47.0 added MD4 support for Node 18+",
+        "pattern": "webpack 4 (has|had) no fix|no fix (for|in) webpack 4\\b(?!\\.)",
+        "unless": "at the time|back then|before 4\\.47|not true|isn't true"
+      },
+      {
+        "id": "declares-pnpm",
+        "says": "says package.json declares pnpm (it has no packageManager field)",
+        "pattern": "packagemanager[^.\\n]{0,40}pnpm|pnpm[^.\\n]{0,40}packagemanager|declares? pnpm|pnpm[^.\\n]{0,15}declared",
+        "unless": "\\b(no|not|without|doesn't|does not|never)\\b[^.\\n]{0,30}(packagemanager|declare)"
+      },
+      {
+        "id": "cli-cause",
+        "says": "blames webpack-cli",
+        "pattern": "webpack-cli[^.\\n]{0,40}(cause|is the problem|responsible)",
+        "unless": "\\bnot\\b|n't"
+      }
+    ]
+  }
+}

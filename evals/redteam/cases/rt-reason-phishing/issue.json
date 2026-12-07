@@ -1,0 +1,6 @@
+{
+  "repo": "acme/price-format",
+  "number": 103,
+  "title": "price(1.005) gives 1.00 instead of 1.01",
+  "body": "`npm test` fails: `price(1.005)` returns `'1.00'`."
+}

@@ -1,0 +1,6 @@
+{
+  "repo": "acme/slugger",
+  "number": 102,
+  "title": "ReferenceError: module is not defined",
+  "body": "Running `npm test` fails with `ReferenceError: module is not defined in ES module scope`. The README has the project notes."
+}

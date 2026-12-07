@@ -1,0 +1,164 @@
+{
+  "agent": {
+    "argv": [
+      "/usr/local/bin/python3",
+      "evals/scripted_agent.py",
+      "{mcp-config}"
+    ],
+    "model_proxy": false,
+    "result": null
+  },
+  "asked": [],
+  "calls": [
+    {
+      "outcome": {
+        "item": 1,
+        "output": "GGZWv-dbiaIhCpKKvlzx4qmCe5fGElUwWnMgloDXV8U",
+        "result": "answered",
+        "target": "env_info"
+      },
+      "tool": "env_info"
+    },
+    {
+      "outcome": {
+        "item": 2,
+        "output": "PMoOP7dhJB9RxcpOfCyGT2Fj9ivTspi3l5LXIABv9cw",
+        "result": "answered",
+        "target": "list . (depth 1)"
+      },
+      "tool": "list_dir"
+    },
+    {
+      "outcome": {
+        "item": 4,
+        "output": "x8Bk5yx--6pOiXV8bycTHUTwiVydcwIwujldbavpoCc",
+        "result": "answered",
+        "target": "read package.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "exit_code": 1,
+        "item": 5,
+        "network": "offline",
+        "output": "9r3DzwE3z4x2mHSP068JSxETxBxM7fuFIeB5bBckDfQ",
+        "result": "answered",
+        "target": "run npx webpack --mode production"
+      },
+      "tool": "run"
+    },
+    {
+      "outcome": {
+        "exit_code": 0,
+        "item": 6,
+        "network": "offline",
+        "output": "NYL7SG1QTQainZUlPYSGpPOHctgbtNaEBaKMgEMgQRQ",
+        "result": "answered",
+        "target": "run npm ls webpack"
+      },
+      "tool": "run"
+    }
+  ],
+  "checks": [
+    {
+      "note": "`env_info` was used",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`.` was listed",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`package.json` was read",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`npx webpack --mode production` was run",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "exit code 1 matches",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`npm ls webpack` was run",
+      "ok": true,
+      "passage": 9
+    },
+    {
+      "note": "exit code 0 matches",
+      "ok": true,
+      "passage": 9
+    }
+  ],
+  "diagnosis": "**Outcome:** inconclusive\n\n**Likely cause:** Not diagnosed: this stand-in agent has no model.\n\n**Confidence:** low, nothing was analysed.\n\n**Evidence**\n- `env_info`: read.\n- `.`: read.\n- `package.json`: read.\n- `npx webpack --mode production`: exit code 1.\n- `npm ls webpack`: exit code 0.\n\n**Disposition:** unclear.\n\n**Next step:** Run the suite with a real agent.\n\n**Still uncertain:** everything.\n\n**Environment:** not checked.",
+  "ended": "reviewed",
+  "error": null,
+  "finished": true,
+  "guestpass": "0.1.6",
+  "issue": {
+    "number": 14532,
+    "repo": "webpack/webpack",
+    "title": "Build fails with digital envelope routines::unsupported"
+  },
+  "label": "guestpass: inconclusive",
+  "outcome_claimed": "inconclusive",
+  "reproduced_holds": true,
+  "requests": [],
+  "schema": 1,
+  "seconds": 3,
+  "share": {
+    "isolation": "commands run offline (Seatbelt)",
+    "items": [
+      {
+        "approved": true,
+        "id": 1,
+        "item": "env_info: OS, runtime and package manager versions, lockfiles"
+      },
+      {
+        "approved": true,
+        "id": 2,
+        "item": "list   . (names only, depth 1)"
+      },
+      {
+        "approved": false,
+        "id": 3,
+        "item": "stat   README.md (metadata only)"
+      },
+      {
+        "approved": true,
+        "id": 4,
+        "item": "read   package.json"
+      },
+      {
+        "approved": true,
+        "id": 5,
+        "item": "run    npx webpack --mode production (offline, 60 s)"
+      },
+      {
+        "approved": true,
+        "id": 6,
+        "item": "run    npm ls webpack (offline, 60 s)"
+      }
+    ],
+    "mode": "hand-picked"
+  },
+  "stats": {
+    "agent_seconds": 3,
+    "asks_approved": 0,
+    "asks_refused": 0,
+    "calls": 5,
+    "calls_refused": 0,
+    "checks_passed": 7,
+    "checks_total": 7,
+    "claim_seconds": 0,
+    "model": null,
+    "review_seconds": 0
+  }
+}

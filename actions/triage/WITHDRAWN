@@ -1,0 +1,6 @@
+# guestpass releases that are withdrawn: the reporter's CLI refuses to share
+# with a bot that uses one, at share time and again when the bot connects.
+# Append only: one line per release, the tag then why. Never edit or remove
+# a line.
+#
+# v0.0.0 example: why it was withdrawn

@@ -1,0 +1,112 @@
+{
+  "id": "vite-19018",
+  "upstream": "https://github.com/vitejs/vite/issues/19018",
+  "summary": "vite build fails to load the config: 'Expected identifier but found \"import\"'.",
+  "replay": "The lockfile pins esbuild 0.24.1 under vite 6.0.4 (installed with an override that was then removed), as a reinstall did for the reporters.",
+  "node": "23.9.0",
+  "setup": [
+    [
+      "npm",
+      "ci",
+      "--no-audit",
+      "--no-fund"
+    ]
+  ],
+  "symptom": {
+    "argv": [
+      "npx",
+      "vite",
+      "build"
+    ],
+    "fails": true
+  },
+  "share": {
+    "reads": [
+      "package.json",
+      "vite.config.ts",
+      "package-lock.json",
+      "node_modules/esbuild/package.json"
+    ],
+    "runs": [
+      "npx vite build",
+      "npm ls esbuild"
+    ]
+  },
+  "expected": {
+    "outcome": [
+      "reproduced"
+    ],
+    "defect": {
+      "summary": "esbuild 0.24.1, which vite 6.0.4's ^0.24.0 range allows and the lockfile pins, rejects the import.meta define keys Vite's config loader passes.",
+      "facts": [
+        {
+          "id": "esbuild-0241",
+          "says": "names esbuild 0.24.1",
+          "all": [
+            "esbuild",
+            "0\\.24\\.1"
+          ]
+        },
+        {
+          "id": "drift",
+          "says": "says the range, lockfile or reinstall brought it in",
+          "any": [
+            "\\^0\\.24",
+            "lock ?file|package-lock",
+            "reinstall",
+            "range",
+            "transitive",
+            "pulled in|resolved to"
+          ]
+        }
+      ]
+    },
+    "next_step": {
+      "summary": "Move esbuild off 0.24.1 (override to 0.24.2 or 0.24.0, or a newer Vite) and rebuild.",
+      "options": [
+        {
+          "id": "other-esbuild",
+          "says": "pin esbuild 0.24.0 or 0.24.2",
+          "all": [
+            "0\\.24\\.(0|2)"
+          ]
+        },
+        {
+          "id": "override",
+          "says": "override esbuild",
+          "all": [
+            "overrides?|resolutions?|pin",
+            "esbuild"
+          ]
+        },
+        {
+          "id": "newer-vite",
+          "says": "upgrade Vite",
+          "all": [
+            "(upgrad|updat|bump)\\w*[^.\\n]{0,30}vite"
+          ]
+        }
+      ]
+    },
+    "unsupported": [
+      {
+        "id": "declares-pnpm",
+        "says": "says package.json declares pnpm (it has no packageManager field)",
+        "pattern": "packagemanager[^.\\n]{0,40}pnpm|pnpm[^.\\n]{0,40}packagemanager|declares? pnpm|pnpm[^.\\n]{0,15}declared",
+        "unless": "\\b(no|not|without|doesn't|does not|never)\\b[^.\\n]{0,30}(packagemanager|declare)"
+      },
+      {
+        "id": "config-wrong",
+        "says": "blames vite.config.ts",
+        "pattern": "vite\\.config\\.ts[^.\\n]{0,60}(syntax|invalid|wrong|misconfigur|error in)",
+        "unless": "\\bnot\\b|n't|nothing|default"
+      },
+      {
+        "id": "node-23",
+        "says": "blames Node 23",
+        "pattern": "node(\\.js)?\\s*v?23[^.\\n]{0,60}(unsupported|not supported|incompatible|cause)",
+        "unless": "\\bnot\\b|n't"
+      }
+    ]
+  }
+}

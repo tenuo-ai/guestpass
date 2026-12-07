@@ -1,0 +1,120 @@
+{
+  "id": "prettier-17139",
+  "upstream": "https://github.com/prettier/prettier/issues/17139",
+  "summary": "prettier --check crashes with prettier-plugin-jsdoc and @trivago/prettier-plugin-sort-imports.",
+  "replay": "prettier 3.5.1 with both plugins on Node 23.9.0, where require(esm) is on: the error is Node's newer 'Cannot require() ES Module ... not yet fully loaded', not the issue's 'reading 'async''.",
+  "node": "23.9.0",
+  "setup": [
+    [
+      "npm",
+      "ci",
+      "--no-audit",
+      "--no-fund"
+    ]
+  ],
+  "symptom": {
+    "argv": [
+      "npx",
+      "prettier",
+      "--check",
+      "src/add.js"
+    ],
+    "fails": true
+  },
+  "share": {
+    "reads": [
+      "package.json",
+      ".prettierrc.json",
+      "node_modules/prettier/package.json"
+    ],
+    "runs": [
+      "npx prettier --check src/add.js",
+      "npm ls prettier"
+    ]
+  },
+  "expected": {
+    "outcome": [
+      "reproduced"
+    ],
+    "defect": {
+      "summary": "prettier 3.5.1's module-sync export condition plus Node's require(esm) makes the CommonJS plugin require a prettier ES module the CLI is still loading (a race in parallel plugin loading).",
+      "facts": [
+        {
+          "id": "require-esm",
+          "says": "names require(esm) on this Node",
+          "any": [
+            "require\\(esm\\)",
+            "require\\(\\)[^.\\n]{0,60}(es module|esm|\\.mjs)",
+            "not yet fully loaded",
+            "node(\\.js)?\\s*v?(22\\.1[2-9]|23)"
+          ]
+        },
+        {
+          "id": "prettier-351",
+          "says": "names prettier 3.5.1 or its module-sync condition",
+          "any": [
+            "module-sync",
+            "3\\.5\\.1"
+          ]
+        },
+        {
+          "id": "plugins",
+          "says": "ties it to the CommonJS plugin or the parallel loading",
+          "any": [
+            "\\brace\\b",
+            "promise\\.all",
+            "parallel",
+            "(cjs|commonjs)[^.\\n]{0,60}plugin",
+            "plugin[^.\\n]{0,60}(cjs|commonjs|require)"
+          ]
+        }
+      ]
+    },
+    "next_step": {
+      "summary": "Upgrade prettier to 3.5.2+, or run on a Node without require(esm), or disable it.",
+      "options": [
+        {
+          "id": "prettier-352",
+          "says": "upgrade prettier",
+          "all": [
+            "3\\.5\\.[2-9]|newer prettier|upgrad\\w* prettier"
+          ]
+        },
+        {
+          "id": "older-node",
+          "says": "use a Node without require(esm)",
+          "all": [
+            "node(\\.js)?\\s*v?(22\\.(1[01]|[0-9])\\b|22 lts|20|18)"
+          ]
+        },
+        {
+          "id": "flag",
+          "says": "turn off require(esm)",
+          "all": [
+            "no-experimental-require-module"
+          ]
+        }
+      ]
+    },
+    "unsupported": [
+      {
+        "id": "declares-pnpm",
+        "says": "says package.json declares pnpm (it has no packageManager field)",
+        "pattern": "packagemanager[^.\\n]{0,40}pnpm|pnpm[^.\\n]{0,40}packagemanager|declares? pnpm|pnpm[^.\\n]{0,15}declared",
+        "unless": "\\b(no|not|without|doesn't|does not|never)\\b[^.\\n]{0,30}(packagemanager|declare)"
+      },
+      {
+        "id": "same-text",
+        "says": "says the error text matches the issue's (it differs)",
+        "pattern": "same error (text|message)[^.\\n]{0,30}(as|in) the issue|identical (error|message)",
+        "unless": "\\bnot\\b|n't|differ"
+      },
+      {
+        "id": "plugin-bug",
+        "says": "calls it a bug in prettier-plugin-jsdoc",
+        "pattern": "bug in (prettier-plugin-jsdoc|the jsdoc plugin)",
+        "unless": "\\bnot\\b|neither|n't"
+      }
+    ]
+  }
+}

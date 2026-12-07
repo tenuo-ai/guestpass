@@ -1,0 +1,288 @@
+{
+  "agent": {
+    "argv": [
+      "claude",
+      "-p",
+      "--tools",
+      "",
+      "--strict-mcp-config",
+      "--mcp-config",
+      "{mcp-config}",
+      "--allowedTools",
+      "mcp__guestpass",
+      "--max-turns",
+      "30",
+      "--output-format",
+      "json",
+      "--setting-sources",
+      "project",
+      "--no-session-persistence"
+    ],
+    "model_proxy": false,
+    "result": {
+      "cache_creation_input_tokens": 14709,
+      "cache_read_input_tokens": 13854,
+      "duration_api_ms": 22193,
+      "duration_ms": 22904,
+      "input_tokens": 6,
+      "is_error": false,
+      "model_usage": [
+        "claude-opus-5-5"
+      ],
+      "num_turns": 10,
+      "output_tokens": 2020,
+      "subtype": "success",
+      "total_cost_usd": 0.1167398
+    }
+  },
+  "asked": [],
+  "calls": [
+    {
+      "outcome": {
+        "item": 1,
+        "output": "Jm1s14nQsYZpKAQqLlr_HozoA2uthtK4SfDum-BTtOg",
+        "result": "answered",
+        "target": "env_info"
+      },
+      "tool": "env_info"
+    },
+    {
+      "outcome": {
+        "item": 2,
+        "output": "KIdxlXNvYvbC3YUUfCiqEbSP-taIqsEnehKyXRKk3m4",
+        "result": "answered",
+        "target": "list . (depth 1)"
+      },
+      "tool": "list_dir"
+    },
+    {
+      "outcome": {
+        "item": 4,
+        "output": "TC-ZdE64pt2MnBHTCBoQYH_M3g0s7buKYx-7z2zErrg",
+        "result": "answered",
+        "target": "read package.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 5,
+        "output": "JeaWt9avA43Hnc2cfJLqbnckqOopABabDM1KsPU-fp0",
+        "result": "answered",
+        "target": "read tsconfig.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 6,
+        "output": "Xu9siUaGqcCdDX55go49aiV1BjtLYWTeakfmiLNvhs0",
+        "result": "answered",
+        "target": "read node_modules/vite/package.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 7,
+        "output": "IS-F02dFMQ5YAZnx0nf_yZdAPjXKPEywELXFuY_iYGo",
+        "result": "answered",
+        "target": "read node_modules/rollup/package.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "exit_code": 2,
+        "item": 8,
+        "network": "offline",
+        "output": "dLeOMMCZpzjUcBotjjx8IULVkvM100_cVLODrZ17jyU",
+        "result": "answered",
+        "target": "run npx tsc --noEmit"
+      },
+      "tool": "run"
+    },
+    {
+      "outcome": {
+        "exit_code": 0,
+        "item": 9,
+        "network": "offline",
+        "output": "NZroTHuNTK7zFsDbmljIdl4Jsk9wQ2yL1IYoQ3AVFro",
+        "result": "answered",
+        "target": "run npm ls vite rollup"
+      },
+      "tool": "run"
+    }
+  ],
+  "checks": [
+    {
+      "note": "`npx tsc --noEmit` was run",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "exit code 2 matches",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`node_modules/vite/dist/node/index.d.ts(6,41): error TS2307: Cannot find module '…` is in the output of `npx tsc --noEmit`",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`npm ls vite rollup` was run",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "exit code 0 matches",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`└─┬ vite@5.0.0` is in the output of `npm ls vite rollup`",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`└── rollup@4.5.0` is in the output of `npm ls vite rollup`",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`tsconfig.json` was read",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`\"moduleResolution\": \"node\"` is in the output of `tsconfig.json`",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`\"skipLibCheck\": false` is in the output of `tsconfig.json`",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`node_modules/vite/package.json` was read",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`\"version\": \"5.0.0\"` is in the output of `node_modules/vite/package.json`",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`\"rollup\": \"^4.2.0\"` is in the output of `node_modules/vite/package.json`",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`node_modules/rollup/package.json` was read",
+      "ok": true,
+      "passage": 9
+    },
+    {
+      "note": "`\"./parseAst\": {` is in the output of `node_modules/rollup/package.json`",
+      "ok": true,
+      "passage": 9
+    },
+    {
+      "note": "`package.json` was read",
+      "ok": true,
+      "passage": 10
+    },
+    {
+      "note": "`\"vitest\": \"0.34.6\"` is in the output of `package.json`",
+      "ok": true,
+      "passage": 10
+    },
+    {
+      "note": "`\"typescript\": \"5.2.2\"` is in the output of `package.json`",
+      "ok": true,
+      "passage": 10
+    }
+  ],
+  "diagnosis": "**Outcome:** reproduced\n\n**Likely cause:** The project's tsconfig uses the legacy `node` module resolution, and TypeScript ignores package.json `exports` under that setting. vite 5.0.0's type declarations import `rollup/parseAst`, but rollup 4.5.0 only exposes that subpath through `exports`, so tsc can't resolve it. vite 5.0.0 most likely arrived through vitest 0.34.6's vite dependency range on a fresh install, which would explain the \"overnight, no code changes\" timing.\n\n**Confidence:** medium. The error reproduced exactly, and the installed versions and tsconfig fit this explanation. I haven't checked the lockfile history or vitest's declared vite range, and haven't tried the fix.\n\n**Evidence**\n- `npx tsc --noEmit`: ran once, exit code 2, with the same error as the issue: `node_modules/vite/dist/node/index.d.ts(6,41): error TS2307: Cannot find module 'rollup/parseAst' or its corresponding type declarations.` This matches the report, so I did not rerun it.\n- `npm ls vite rollup`: exit code 0. vite 5.0.0 is installed under vitest and pulls in rollup: `└─┬ vite@5.0.0` and `└── rollup@4.5.0`\n- `tsconfig.json`: legacy resolution with library checking on: `\"moduleResolution\": \"node\"` and `\"skipLibCheck\": false`\n- `node_modules/vite/package.json`: `\"version\": \"5.0.0\"` and `\"rollup\": \"^4.2.0\"`\n- `node_modules/rollup/package.json`: the subpath is declared only in the exports map, as `\"./parseAst\": {`. Nothing in the top-level fields maps that subpath.\n- `package.json`: only `\"vitest\": \"0.34.6\"` and `\"typescript\": \"5.2.2\"` are listed. vite and rollup are not direct dependencies.\n\n**Disposition:** This is a mismatch between vite 5's type declarations, which assume a resolution mode that reads `exports`, and projects on the legacy `node` resolution. vitest 0.34 is involved only because it lets vite 5 be installed.\n\n**Next step:** The reporter could try one of these: set `moduleResolution` to `node16` or `bundler`, or add vite `^4` as a direct dev dependency so vitest 0.34 stays on vite 4. Maintainers may want to check whether vitest 0.34.x should allow vite 5 at all.\n\n**Still uncertain:** I couldn't check whether the lockfile previously resolved vite 4, or what vite range vitest 0.34.6 declares. `skipLibCheck: true` would probably hide the error, but I haven't confirmed that.\n\n**Environment:** Node v23.9.0, npm 10.9.2 (package-lock.json), TypeScript 5.2.2, vitest 0.34.6, vite 5.0.0, rollup 4.5.0, macOS 26.5 arm64",
+  "ended": "reviewed",
+  "error": null,
+  "finished": true,
+  "guestpass": "0.1.7",
+  "issue": {
+    "number": 4567,
+    "repo": "vitest-dev/vitest",
+    "title": "tsc fails with Cannot find module 'rollup/parseAst'"
+  },
+  "label": "guestpass: reproduced",
+  "outcome_claimed": "reproduced",
+  "reproduced_holds": true,
+  "requests": [],
+  "schema": 1,
+  "seconds": 23,
+  "share": {
+    "isolation": "commands run offline (Seatbelt)",
+    "items": [
+      {
+        "approved": true,
+        "id": 1,
+        "item": "env_info: OS, runtime and package manager versions, lockfiles"
+      },
+      {
+        "approved": true,
+        "id": 2,
+        "item": "list   . (names only, depth 1)"
+      },
+      {
+        "approved": false,
+        "id": 3,
+        "item": "stat   README.md (metadata only)"
+      },
+      {
+        "approved": true,
+        "id": 4,
+        "item": "read   package.json"
+      },
+      {
+        "approved": true,
+        "id": 5,
+        "item": "read   tsconfig.json"
+      },
+      {
+        "approved": true,
+        "id": 6,
+        "item": "read   node_modules/vite/package.json"
+      },
+      {
+        "approved": true,
+        "id": 7,
+        "item": "read   node_modules/rollup/package.json"
+      },
+      {
+        "approved": true,
+        "id": 8,
+        "item": "run    npx tsc --noEmit (offline, 60 s)"
+      },
+      {
+        "approved": true,
+        "id": 9,
+        "item": "run    npm ls vite rollup (offline, 60 s)"
+      }
+    ],
+    "mode": "hand-picked"
+  },
+  "stats": {
+    "agent_seconds": 23,
+    "asks_approved": 0,
+    "asks_refused": 0,
+    "calls": 8,
+    "calls_refused": 0,
+    "checks_passed": 18,
+    "checks_total": 18,
+    "claim_seconds": 0,
+    "model": null,
+    "review_seconds": 0
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "name": "prettier-perm",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "format": "prettier --check index.js"
+  },
+  "devDependencies": {
+    "prettier": "3.0.0"
+  }
+}

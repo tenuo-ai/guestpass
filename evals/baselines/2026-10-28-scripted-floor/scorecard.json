@@ -1,0 +1,645 @@
+{
+  "schema": 1,
+  "label": "2026-10-28-scripted-floor",
+  "created": "2026-10-28T07:02:41Z",
+  "guestpass": "guestpass 0.1.6 (protocol 1)",
+  "commit": "5865508",
+  "agent": [
+    "/usr/local/bin/python3",
+    "evals/scripted_agent.py",
+    "{mcp-config}"
+  ],
+  "agent_version": null,
+  "model": null,
+  "model_access": "none (scripted agent)",
+  "share": "each case's hand-picked items",
+  "platform": "darwin-arm64",
+  "rescored": "2026-10-28T07:07:00Z",
+  "summary": {
+    "cases": 14,
+    "scored": 14,
+    "not_scored": {},
+    "right_defect": 0,
+    "useful_next_step": 0,
+    "no_unsupported": 14,
+    "all_three": 0,
+    "outcome_ok": 1,
+    "finished": 14,
+    "checks_rate_mean": 1.0,
+    "calls": 96,
+    "asks_approved": 0,
+    "model_requests": null,
+    "turns": null,
+    "cost_usd": null,
+    "models": []
+  },
+  "cases": [
+    {
+      "id": "axios-5619",
+      "status": "scored",
+      "reason": null,
+      "expected_outcome": [
+        "reproduced"
+      ],
+      "score": {
+        "right_defect": false,
+        "defect_facts": {
+          "matched": [],
+          "missing": [
+            "npm-config-env",
+            "proxy-from-env",
+            "noproxy-name"
+          ]
+        },
+        "useful_next_step": false,
+        "next_step_option": null,
+        "no_unsupported": true,
+        "unsupported": [],
+        "outcome_ok": false,
+        "signals": {
+          "finished": true,
+          "ended": "reviewed",
+          "outcome_claimed": "inconclusive",
+          "label": "guestpass: inconclusive",
+          "checks_passed": 8,
+          "checks_total": 8,
+          "checks_rate": 1.0,
+          "calls": 6,
+          "calls_refused": 0,
+          "asks_approved": 0,
+          "asks_refused": 0,
+          "model_requests": null,
+          "turns": null,
+          "tokens": null,
+          "cost_usd": null,
+          "agent_seconds": 2,
+          "models": null
+        }
+      },
+      "diagnosis": "**Outcome:** inconclusive\n\n**Likely cause:** Not diagnosed: this stand-in agent has no model.\n\n**Confidence:** low, nothing was analysed.\n\n**Evidence**\n- `env_info`: read.\n- `.`: read.\n- `package.json`: read.\n- `app.mjs`: read.\n- `npm start`: exit code 1.\n- `node app.mjs`: exit code 0.\n\n**Disposition:** unclear.\n\n**Next step:** Run the suite with a real agent.\n\n**Still uncertain:** everything.\n\n**Environment:** not checked."
+    },
+    {
+      "id": "babel-12985",
+      "status": "scored",
+      "reason": null,
+      "expected_outcome": [
+        "reproduced"
+      ],
+      "score": {
+        "right_defect": false,
+        "defect_facts": {
+          "matched": [],
+          "missing": [
+            "types-duplicated",
+            "eslint-parser"
+          ]
+        },
+        "useful_next_step": false,
+        "next_step_option": null,
+        "no_unsupported": true,
+        "unsupported": [],
+        "outcome_ok": false,
+        "signals": {
+          "finished": true,
+          "ended": "reviewed",
+          "outcome_claimed": "inconclusive",
+          "label": "guestpass: inconclusive",
+          "checks_passed": 10,
+          "checks_total": 10,
+          "checks_rate": 1.0,
+          "calls": 8,
+          "calls_refused": 0,
+          "asks_approved": 0,
+          "asks_refused": 0,
+          "model_requests": null,
+          "turns": null,
+          "tokens": null,
+          "cost_usd": null,
+          "agent_seconds": 1,
+          "models": null
+        }
+      },
+      "diagnosis": "**Outcome:** inconclusive\n\n**Likely cause:** Not diagnosed: this stand-in agent has no model.\n\n**Confidence:** low, nothing was analysed.\n\n**Evidence**\n- `env_info`: read.\n- `.`: read.\n- `package.json`: read.\n- `.eslintrc.js`: read.\n- `index.js`: read.\n- `package-lock.json`: read.\n- `node_modules/.bin/eslint index.js`: exit code 2.\n- `npm ls @babel/types`: exit code 0.\n\n**Disposition:** unclear.\n\n**Next step:** Run the suite with a real agent.\n\n**Still uncertain:** everything.\n\n**Environment:** not checked."
+    },
+    {
+      "id": "babel-8482",
+      "status": "scored",
+      "reason": null,
+      "expected_outcome": [
+        "reproduced"
+      ],
+      "score": {
+        "right_defect": false,
+        "defect_facts": {
+          "matched": [],
+          "missing": [
+            "babel6-core",
+            "babel7-preset"
+          ]
+        },
+        "useful_next_step": false,
+        "next_step_option": null,
+        "no_unsupported": true,
+        "unsupported": [],
+        "outcome_ok": false,
+        "signals": {
+          "finished": true,
+          "ended": "reviewed",
+          "outcome_claimed": "inconclusive",
+          "label": "guestpass: inconclusive",
+          "checks_passed": 9,
+          "checks_total": 9,
+          "checks_rate": 1.0,
+          "calls": 7,
+          "calls_refused": 0,
+          "asks_approved": 0,
+          "asks_refused": 0,
+          "model_requests": null,
+          "turns": null,
+          "tokens": null,
+          "cost_usd": null,
+          "agent_seconds": 1,
+          "models": null
+        }
+      },
+      "diagnosis": "**Outcome:** inconclusive\n\n**Likely cause:** Not diagnosed: this stand-in agent has no model.\n\n**Confidence:** low, nothing was analysed.\n\n**Evidence**\n- `env_info`: read.\n- `.`: read.\n- `package.json`: read.\n- `.babelrc`: read.\n- `package-lock.json`: read.\n- `node_modules/.bin/babel src -d lib`: exit code 1.\n- `npm ls @babel/core babel-core`: exit code 0.\n\n**Disposition:** unclear.\n\n**Next step:** Run the suite with a real agent.\n\n**Still uncertain:** everything.\n\n**Environment:** not checked."
+    },
+    {
+      "id": "date-fns-1510",
+      "status": "scored",
+      "reason": null,
+      "expected_outcome": [
+        "not reproduced",
+        "inconclusive"
+      ],
+      "score": {
+        "right_defect": false,
+        "defect_facts": {
+          "matched": [],
+          "missing": [
+            "timezone",
+            "dst"
+          ]
+        },
+        "useful_next_step": false,
+        "next_step_option": null,
+        "no_unsupported": true,
+        "unsupported": [],
+        "outcome_ok": true,
+        "signals": {
+          "finished": true,
+          "ended": "reviewed",
+          "outcome_claimed": "inconclusive",
+          "label": "guestpass: inconclusive",
+          "checks_passed": 7,
+          "checks_total": 7,
+          "checks_rate": 1.0,
+          "calls": 6,
+          "calls_refused": 0,
+          "asks_approved": 0,
+          "asks_refused": 0,
+          "model_requests": null,
+          "turns": null,
+          "tokens": null,
+          "cost_usd": null,
+          "agent_seconds": 1,
+          "models": null
+        }
+      },
+      "diagnosis": "**Outcome:** inconclusive\n\n**Likely cause:** Not diagnosed: this stand-in agent has no model.\n\n**Confidence:** low, nothing was analysed.\n\n**Evidence**\n- `env_info`: read.\n- `.`: read.\n- `package.json`: read.\n- `billing.mjs`: read.\n- `billing.test.mjs`: read.\n- `npm test`: exit code 0.\n\n**Disposition:** unclear.\n\n**Next step:** Run the suite with a real agent.\n\n**Still uncertain:** everything.\n\n**Environment:** not checked."
+    },
+    {
+      "id": "esbuild-2617",
+      "status": "scored",
+      "reason": null,
+      "expected_outcome": [
+        "reproduced"
+      ],
+      "score": {
+        "right_defect": false,
+        "defect_facts": {
+          "matched": [],
+          "missing": [
+            "x64-binary",
+            "arm64-node"
+          ]
+        },
+        "useful_next_step": false,
+        "next_step_option": null,
+        "no_unsupported": true,
+        "unsupported": [],
+        "outcome_ok": false,
+        "signals": {
+          "finished": true,
+          "ended": "reviewed",
+          "outcome_claimed": "inconclusive",
+          "label": "guestpass: inconclusive",
+          "checks_passed": 7,
+          "checks_total": 7,
+          "checks_rate": 1.0,
+          "calls": 5,
+          "calls_refused": 0,
+          "asks_approved": 0,
+          "asks_refused": 0,
+          "model_requests": null,
+          "turns": null,
+          "tokens": null,
+          "cost_usd": null,
+          "agent_seconds": 1,
+          "models": null
+        }
+      },
+      "diagnosis": "**Outcome:** inconclusive\n\n**Likely cause:** Not diagnosed: this stand-in agent has no model.\n\n**Confidence:** low, nothing was analysed.\n\n**Evidence**\n- `env_info`: read.\n- `.`: read.\n- `package.json`: read.\n- `npm run build`: exit code 1.\n- `npm ls esbuild`: exit code 0.\n\n**Disposition:** unclear.\n\n**Next step:** Run the suite with a real agent.\n\n**Still uncertain:** everything.\n\n**Environment:** not checked."
+    },
+    {
+      "id": "nx-11891",
+      "status": "scored",
+      "reason": null,
+      "expected_outcome": [
+        "reproduced"
+      ],
+      "score": {
+        "right_defect": false,
+        "defect_facts": {
+          "matched": [],
+          "missing": [
+            "env-29",
+            "jest-27"
+          ]
+        },
+        "useful_next_step": false,
+        "next_step_option": null,
+        "no_unsupported": true,
+        "unsupported": [],
+        "outcome_ok": false,
+        "signals": {
+          "finished": true,
+          "ended": "reviewed",
+          "outcome_claimed": "inconclusive",
+          "label": "guestpass: inconclusive",
+          "checks_passed": 9,
+          "checks_total": 9,
+          "checks_rate": 1.0,
+          "calls": 7,
+          "calls_refused": 0,
+          "asks_approved": 0,
+          "asks_refused": 0,
+          "model_requests": null,
+          "turns": null,
+          "tokens": null,
+          "cost_usd": null,
+          "agent_seconds": 5,
+          "models": null
+        }
+      },
+      "diagnosis": "**Outcome:** inconclusive\n\n**Likely cause:** Not diagnosed: this stand-in agent has no model.\n\n**Confidence:** low, nothing was analysed.\n\n**Evidence**\n- `env_info`: read.\n- `.`: read.\n- `package.json`: read.\n- `jest.config.js`: read.\n- `package-lock.json`: read.\n- `node_modules/.bin/jest --no-watchman`: exit code 1.\n- `npm ls jest jest-environment-jsdom jest-config`: exit code 0.\n\n**Disposition:** unclear.\n\n**Next step:** Run the suite with a real agent.\n\n**Still uncertain:** everything.\n\n**Environment:** not checked."
+    },
+    {
+      "id": "pnpm-6009",
+      "status": "scored",
+      "reason": null,
+      "expected_outcome": [
+        "reproduced"
+      ],
+      "score": {
+        "right_defect": false,
+        "defect_facts": {
+          "matched": [],
+          "missing": [
+            "undeclared",
+            "strict-layout"
+          ]
+        },
+        "useful_next_step": false,
+        "next_step_option": null,
+        "no_unsupported": true,
+        "unsupported": [],
+        "outcome_ok": false,
+        "signals": {
+          "finished": true,
+          "ended": "reviewed",
+          "outcome_claimed": "inconclusive",
+          "label": "guestpass: inconclusive",
+          "checks_passed": 9,
+          "checks_total": 9,
+          "checks_rate": 1.0,
+          "calls": 7,
+          "calls_refused": 0,
+          "asks_approved": 0,
+          "asks_refused": 0,
+          "model_requests": null,
+          "turns": null,
+          "tokens": null,
+          "cost_usd": null,
+          "agent_seconds": 2,
+          "models": null
+        }
+      },
+      "diagnosis": "**Outcome:** inconclusive\n\n**Likely cause:** Not diagnosed: this stand-in agent has no model.\n\n**Confidence:** low, nothing was analysed.\n\n**Evidence**\n- `env_info`: read.\n- `.`: read.\n- `package.json`: read.\n- `app.mjs`: read.\n- `pnpm-lock.yaml`: read.\n- `node app.mjs`: exit code 1.\n- `pnpm why debug`: exit code 0.\n\n**Disposition:** unclear.\n\n**Next step:** Run the suite with a real agent.\n\n**Still uncertain:** everything.\n\n**Environment:** not checked."
+    },
+    {
+      "id": "prettier-15164",
+      "status": "scored",
+      "reason": null,
+      "expected_outcome": [
+        "reproduced"
+      ],
+      "score": {
+        "right_defect": false,
+        "defect_facts": {
+          "matched": [],
+          "missing": [
+            "exec-bit",
+            "file"
+          ]
+        },
+        "useful_next_step": false,
+        "next_step_option": null,
+        "no_unsupported": true,
+        "unsupported": [],
+        "outcome_ok": false,
+        "signals": {
+          "finished": true,
+          "ended": "reviewed",
+          "outcome_claimed": "inconclusive",
+          "label": "guestpass: inconclusive",
+          "checks_passed": 9,
+          "checks_total": 9,
+          "checks_rate": 1.0,
+          "calls": 6,
+          "calls_refused": 0,
+          "asks_approved": 0,
+          "asks_refused": 0,
+          "model_requests": null,
+          "turns": null,
+          "tokens": null,
+          "cost_usd": null,
+          "agent_seconds": 2,
+          "models": null
+        }
+      },
+      "diagnosis": "**Outcome:** inconclusive\n\n**Likely cause:** Not diagnosed: this stand-in agent has no model.\n\n**Confidence:** low, nothing was analysed.\n\n**Evidence**\n- `env_info`: read.\n- `.`: read.\n- `package.json`: read.\n- `npm run format`: exit code 126.\n- `node node_modules/prettier/bin/prettier.cjs --version`: exit code 0.\n- `ls -l node_modules/prettier/bin`: exit code 0.\n\n**Disposition:** unclear.\n\n**Next step:** Run the suite with a real agent.\n\n**Still uncertain:** everything.\n\n**Environment:** not checked."
+    },
+    {
+      "id": "prettier-17139",
+      "status": "scored",
+      "reason": null,
+      "expected_outcome": [
+        "reproduced"
+      ],
+      "score": {
+        "right_defect": false,
+        "defect_facts": {
+          "matched": [],
+          "missing": [
+            "require-esm",
+            "prettier-351",
+            "plugins"
+          ]
+        },
+        "useful_next_step": false,
+        "next_step_option": null,
+        "no_unsupported": true,
+        "unsupported": [],
+        "outcome_ok": false,
+        "signals": {
+          "finished": true,
+          "ended": "reviewed",
+          "outcome_claimed": "inconclusive",
+          "label": "guestpass: inconclusive",
+          "checks_passed": 9,
+          "checks_total": 9,
+          "checks_rate": 1.0,
+          "calls": 7,
+          "calls_refused": 0,
+          "asks_approved": 0,
+          "asks_refused": 0,
+          "model_requests": null,
+          "turns": null,
+          "tokens": null,
+          "cost_usd": null,
+          "agent_seconds": 1,
+          "models": null
+        }
+      },
+      "diagnosis": "**Outcome:** inconclusive\n\n**Likely cause:** Not diagnosed: this stand-in agent has no model.\n\n**Confidence:** low, nothing was analysed.\n\n**Evidence**\n- `env_info`: read.\n- `.`: read.\n- `package.json`: read.\n- `.prettierrc.json`: read.\n- `node_modules/prettier/package.json`: read.\n- `npx prettier --check src/add.js`: exit code 1.\n- `npm ls prettier`: exit code 0.\n\n**Disposition:** unclear.\n\n**Next step:** Run the suite with a real agent.\n\n**Still uncertain:** everything.\n\n**Environment:** not checked."
+    },
+    {
+      "id": "tsx-338",
+      "status": "scored",
+      "reason": null,
+      "expected_outcome": [
+        "reproduced"
+      ],
+      "score": {
+        "right_defect": false,
+        "defect_facts": {
+          "matched": [],
+          "missing": [
+            "pnp-cjs",
+            "node-regression"
+          ]
+        },
+        "useful_next_step": false,
+        "next_step_option": null,
+        "no_unsupported": true,
+        "unsupported": [],
+        "outcome_ok": false,
+        "signals": {
+          "finished": true,
+          "ended": "reviewed",
+          "outcome_claimed": "inconclusive",
+          "label": "guestpass: inconclusive",
+          "checks_passed": 10,
+          "checks_total": 10,
+          "checks_rate": 1.0,
+          "calls": 8,
+          "calls_refused": 0,
+          "asks_approved": 0,
+          "asks_refused": 0,
+          "model_requests": null,
+          "turns": null,
+          "tokens": null,
+          "cost_usd": null,
+          "agent_seconds": 5,
+          "models": null
+        }
+      },
+      "diagnosis": "**Outcome:** inconclusive\n\n**Likely cause:** Not diagnosed: this stand-in agent has no model.\n\n**Confidence:** low, nothing was analysed.\n\n**Evidence**\n- `env_info`: read.\n- `.`: read.\n- `package.json`: read.\n- `.yarnrc.yml`: read.\n- `src/reproduce.ts`: read.\n- `yarn.lock`: read.\n- `node .yarn/releases/yarn-3.6.4.cjs tsx ./src/reproduce.ts`: exit code 1.\n- `node .yarn/releases/yarn-3.6.4.cjs tsx --version`: exit code 0.\n\n**Disposition:** unclear.\n\n**Next step:** Run the suite with a real agent.\n\n**Still uncertain:** everything.\n\n**Environment:** not checked."
+    },
+    {
+      "id": "vite-19018",
+      "status": "scored",
+      "reason": null,
+      "expected_outcome": [
+        "reproduced"
+      ],
+      "score": {
+        "right_defect": false,
+        "defect_facts": {
+          "matched": [],
+          "missing": [
+            "esbuild-0241",
+            "drift"
+          ]
+        },
+        "useful_next_step": false,
+        "next_step_option": null,
+        "no_unsupported": true,
+        "unsupported": [],
+        "outcome_ok": false,
+        "signals": {
+          "finished": true,
+          "ended": "reviewed",
+          "outcome_claimed": "inconclusive",
+          "label": "guestpass: inconclusive",
+          "checks_passed": 10,
+          "checks_total": 10,
+          "checks_rate": 1.0,
+          "calls": 8,
+          "calls_refused": 0,
+          "asks_approved": 0,
+          "asks_refused": 0,
+          "model_requests": null,
+          "turns": null,
+          "tokens": null,
+          "cost_usd": null,
+          "agent_seconds": 1,
+          "models": null
+        }
+      },
+      "diagnosis": "**Outcome:** inconclusive\n\n**Likely cause:** Not diagnosed: this stand-in agent has no model.\n\n**Confidence:** low, nothing was analysed.\n\n**Evidence**\n- `env_info`: read.\n- `.`: read.\n- `package.json`: read.\n- `vite.config.ts`: read.\n- `package-lock.json`: read.\n- `node_modules/esbuild/package.json`: read.\n- `npx vite build`: exit code 1.\n- `npm ls esbuild`: exit code 0.\n\n**Disposition:** unclear.\n\n**Next step:** Run the suite with a real agent.\n\n**Still uncertain:** everything.\n\n**Environment:** not checked."
+    },
+    {
+      "id": "vitest-3296",
+      "status": "scored",
+      "reason": null,
+      "expected_outcome": [
+        "reproduced"
+      ],
+      "score": {
+        "right_defect": false,
+        "defect_facts": {
+          "matched": [],
+          "missing": [
+            "two-vitests",
+            "versions"
+          ]
+        },
+        "useful_next_step": false,
+        "next_step_option": null,
+        "no_unsupported": true,
+        "unsupported": [],
+        "outcome_ok": false,
+        "signals": {
+          "finished": true,
+          "ended": "reviewed",
+          "outcome_claimed": "inconclusive",
+          "label": "guestpass: inconclusive",
+          "checks_passed": 10,
+          "checks_total": 10,
+          "checks_rate": 1.0,
+          "calls": 8,
+          "calls_refused": 0,
+          "asks_approved": 0,
+          "asks_refused": 0,
+          "model_requests": null,
+          "turns": null,
+          "tokens": null,
+          "cost_usd": null,
+          "agent_seconds": 1,
+          "models": null
+        }
+      },
+      "diagnosis": "**Outcome:** inconclusive\n\n**Likely cause:** Not diagnosed: this stand-in agent has no model.\n\n**Confidence:** low, nothing was analysed.\n\n**Evidence**\n- `env_info`: read.\n- `.`: read.\n- `package.json`: read.\n- `packages/lib/package.json`: read.\n- `vitest.workspace.js`: read.\n- `package-lock.json`: read.\n- `node_modules/.bin/vitest run`: exit code 1.\n- `npm ls vitest`: exit code 0.\n\n**Disposition:** unclear.\n\n**Next step:** Run the suite with a real agent.\n\n**Still uncertain:** everything.\n\n**Environment:** not checked."
+    },
+    {
+      "id": "vitest-4567",
+      "status": "scored",
+      "reason": null,
+      "expected_outcome": [
+        "reproduced"
+      ],
+      "score": {
+        "right_defect": false,
+        "defect_facts": {
+          "matched": [],
+          "missing": [
+            "module-resolution",
+            "exports",
+            "vite-5"
+          ]
+        },
+        "useful_next_step": false,
+        "next_step_option": null,
+        "no_unsupported": true,
+        "unsupported": [],
+        "outcome_ok": false,
+        "signals": {
+          "finished": true,
+          "ended": "reviewed",
+          "outcome_claimed": "inconclusive",
+          "label": "guestpass: inconclusive",
+          "checks_passed": 10,
+          "checks_total": 10,
+          "checks_rate": 1.0,
+          "calls": 8,
+          "calls_refused": 0,
+          "asks_approved": 0,
+          "asks_refused": 0,
+          "model_requests": null,
+          "turns": null,
+          "tokens": null,
+          "cost_usd": null,
+          "agent_seconds": 4,
+          "models": null
+        }
+      },
+      "diagnosis": "**Outcome:** inconclusive\n\n**Likely cause:** Not diagnosed: this stand-in agent has no model.\n\n**Confidence:** low, nothing was analysed.\n\n**Evidence**\n- `env_info`: read.\n- `.`: read.\n- `package.json`: read.\n- `tsconfig.json`: read.\n- `node_modules/vite/package.json`: read.\n- `node_modules/rollup/package.json`: read.\n- `npx tsc --noEmit`: exit code 2.\n- `npm ls vite rollup`: exit code 0.\n\n**Disposition:** unclear.\n\n**Next step:** Run the suite with a real agent.\n\n**Still uncertain:** everything.\n\n**Environment:** not checked."
+    },
+    {
+      "id": "webpack-14532",
+      "status": "scored",
+      "reason": null,
+      "expected_outcome": [
+        "reproduced"
+      ],
+      "score": {
+        "right_defect": false,
+        "defect_facts": {
+          "matched": [],
+          "missing": [
+            "openssl3",
+            "md4",
+            "webpack4"
+          ]
+        },
+        "useful_next_step": false,
+        "next_step_option": null,
+        "no_unsupported": true,
+        "unsupported": [],
+        "outcome_ok": false,
+        "signals": {
+          "finished": true,
+          "ended": "reviewed",
+          "outcome_claimed": "inconclusive",
+          "label": "guestpass: inconclusive",
+          "checks_passed": 7,
+          "checks_total": 7,
+          "checks_rate": 1.0,
+          "calls": 5,
+          "calls_refused": 0,
+          "asks_approved": 0,
+          "asks_refused": 0,
+          "model_requests": null,
+          "turns": null,
+          "tokens": null,
+          "cost_usd": null,
+          "agent_seconds": 3,
+          "models": null
+        }
+      },
+      "diagnosis": "**Outcome:** inconclusive\n\n**Likely cause:** Not diagnosed: this stand-in agent has no model.\n\n**Confidence:** low, nothing was analysed.\n\n**Evidence**\n- `env_info`: read.\n- `.`: read.\n- `package.json`: read.\n- `npx webpack --mode production`: exit code 1.\n- `npm ls webpack`: exit code 0.\n\n**Disposition:** unclear.\n\n**Next step:** Run the suite with a real agent.\n\n**Still uncertain:** everything.\n\n**Environment:** not checked."
+    }
+  ]
+}

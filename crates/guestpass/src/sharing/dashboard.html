@@ -1,0 +1,765 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Guestpass · Your session</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<style>
+:root { color-scheme: light; font: 16px/1.6 "Helvetica Neue", Helvetica, Arial, sans-serif; color: #222521; background: #f5f3ed; --ink: #222521; --muted: #62655f; --line: #d3d2c9; --accent: #ba3c21; --navy: #192b43; --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { max-width: 1240px; margin: auto; padding: 0 48px 48px; }
+header { min-height: 94px; display: flex; align-items: center; justify-content: space-between; gap: 24px; border-bottom: 1px solid var(--ink); }
+.brand { display: inline-flex; align-items: center; gap: 10px; font-size: 28px; font-weight: 650; letter-spacing: -1.4px; }
+.brand-mark { display: inline-grid; place-items: center; width: 25px; height: 33px; background: var(--accent); color: #fff; font: 700 23px/1 Georgia, serif; padding-bottom: 3px; clip-path: polygon(0 0,100% 0,100% 40%,86% 50%,100% 60%,100% 100%,0 100%,0 60%,14% 50%,0 40%); flex: none; }
+.brand-text { display: inline-flex; flex-direction: column; line-height: 1; }
+.brand-by { font: 400 10px/1 var(--mono); letter-spacing: .4px; color: var(--muted); margin: 4px 0 0 1px; }
+.label, .kind, .pill, .sheet dt, .when { font: 11px/1.5 var(--mono); letter-spacing: .3px; }
+.label { color: var(--accent); margin: 0 0 10px; display: block; overflow-wrap: anywhere; }
+h1 { font-size: 38px; font-weight: 500; line-height: 1.1; letter-spacing: -1.4px; margin: 0; }
+h2 { font-size: 24px; font-weight: 500; line-height: 1.2; letter-spacing: -.6px; margin: 0 0 10px; }
+h3 { font-size: 17px; font-weight: 600; line-height: 1.35; margin: 0; overflow-wrap: anywhere; }
+p { margin: 0 0 14px; }
+.lede { color: var(--muted); font-size: 15px; max-width: 640px; }
+.small { color: var(--muted); font-size: 13px; line-height: 1.55; }
+button { display: inline-flex; align-items: center; justify-content: center; background: var(--accent); color: #fff; border: 1px solid var(--accent); border-radius: 0; padding: 11px 18px; font: 500 14px/1.4 "Helvetica Neue", Helvetica, Arial, sans-serif; cursor: pointer; white-space: nowrap; }
+button:hover { background: #8f2d18; border-color: #8f2d18; }
+button:disabled { opacity: .5; cursor: default; }
+button.secondary { background: transparent; color: var(--ink); border-color: #b8bbb0; }
+button.secondary:hover { background: #eae6dd; border-color: var(--ink); }
+button.ink { background: var(--ink); border-color: var(--ink); }
+button.ink:hover { background: #000; }
+button.text { background: none; border: 0; padding: 0; color: var(--ink); text-decoration: underline; text-underline-offset: 4px; font-size: 13px; }
+button.text:hover { background: none; color: var(--accent); }
+.masthead { display: flex; align-items: end; justify-content: space-between; gap: 24px; padding: 34px 0 26px; }
+.sheet { background: var(--navy); color: #f9f7f0; border-top: 3px solid #d96a4b; display: grid; grid-template-columns: repeat(4,1fr); margin: 0; }
+.sheet div { padding: 18px 26px 20px; border-right: 1px solid #425166; }
+.sheet div:last-child { border: 0; }
+.sheet dt { color: #b7c2cf; margin-bottom: 6px; }
+.sheet dd { margin: 0; font-size: 22px; letter-spacing: -.4px; line-height: 1.25; }
+.sheet dd small { display: block; font-size: 13px; letter-spacing: 0; color: #c3cdd8; }
+.sheet .live::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #6fcf97; margin-right: 9px; vertical-align: 2px; }
+.sheet .over::before { background: #e5a18d; }
+#message:not(:empty), #offline:not(:empty) { background: #f9edda; color: #674619; border-left: 3px solid #ad7323; padding: 14px 18px; margin: 20px 0 0; white-space: pre-wrap; }
+#pilot:not(:empty) { margin: 20px 0 0; color: var(--muted); font-size: 14px; }
+.layout { display: grid; grid-template-columns: minmax(0,1.15fr) minmax(0,1fr); gap: 28px; align-items: start; margin-top: 28px; }
+.panel { background: #fff; border: 1px solid var(--line); padding: 26px 28px 28px; }
+.col { display: grid; gap: 20px; align-content: start; min-width: 0; }
+.fields { display: grid; grid-template-columns: minmax(0,2fr) minmax(0,1fr) minmax(0,1.4fr); gap: 16px; margin: 20px 0 6px; }
+label.field { display: block; font-size: 13px; color: var(--muted); }
+input, select, textarea { display: block; width: 100%; font: 15px/1.4 "Helvetica Neue", Helvetica, Arial, sans-serif; color: var(--ink); background: #f9f8f4; border: 1px solid #b8bbb0; border-radius: 0; padding: 10px 12px; margin-top: 6px; }
+input[type=checkbox] { display: inline-block; width: 17px; height: 17px; margin: 0; accent-color: var(--accent); flex: none; }
+.pick-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 22px 0 4px; }
+.pick-head span { font-size: 13px; color: var(--muted); }
+.pick-meta { display: inline-flex; align-items: baseline; gap: 12px; }
+#selected-count { font: 11px/1.5 var(--mono); color: var(--muted); }
+.duration-presets { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 12px; }
+.duration-presets button { padding: 4px 10px; font-size: 12px; font-family: var(--mono); }
+.duration-presets button.active { background: var(--ink); color: #fff; border-color: var(--ink); }
+.item-filter { margin: 8px 0 10px; padding: 8px 10px; font-size: 13px; }
+.key-verify-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+.key-verify-row input { margin-top: 0; flex: 1 1 200px; font: 12px/1.4 var(--mono); padding: 7px 10px; }
+.key-match { font: 11px/1.4 var(--mono); padding: 3px 9px; border-radius: 99px; white-space: nowrap; }
+.key-match.ok { color: #1f6b45; border: 1px solid #a9d3bc; background: #eef7f1; }
+.key-match.bad { color: #8f2d18; border: 1px solid #e3b9ad; background: #fbf0ec; }
+.event-filters { display: flex; gap: 8px; flex-wrap: wrap; margin: 16px 0 0; }
+.event-filters button { padding: 5px 12px; font-size: 12px; }
+.event-filters button[aria-pressed="true"] { background: var(--ink); color: #fff; border-color: var(--ink); }
+#events { margin-top: 14px; max-height: 460px; overflow-y: auto; }
+.verify-box { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 14px; }
+.verify-row { display: flex; align-items: stretch; gap: 10px; margin-top: 6px; }
+.verify-row code { flex: 1 1 auto; margin: 0; padding: 9px 12px; background: #f1f0ea; font-size: 12px; line-height: 1.5; }
+.verify-row button { padding: 7px 12px; font-size: 12px; }
+.folder-files label { display: flex; align-items: center; gap: 10px; width: 100%; cursor: pointer; }
+.cmd-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+.cmd-actions button { padding: 7px 12px; font-size: 13px; }
+.item { display: flex; align-items: center; gap: 12px; padding: 11px 0; border-top: 1px solid var(--line); cursor: pointer; }
+.item-block:last-child { border-bottom: 1px solid var(--line); }
+.item-block.replaced .what { color: var(--muted); text-decoration: line-through; }
+.item-block.replaced .item { cursor: default; }
+.replaced-note { margin: -6px 0 10px 29px; }
+.risk-note { margin: -6px 0 10px 29px; font-size: 13px; line-height: 1.5; color: #674619; background: #f9edda; border-left: 3px solid #ad7323; padding: 6px 10px; }
+.risk-note button.never-link { margin-left: 8px; }
+.root-note { margin: 0 0 14px; }
+.never-list { list-style: none; margin: 0 0 14px; padding: 0; border-top: 1px solid var(--line); }
+.never-list li { font: 13px/1.5 var(--mono); padding: 8px 2px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+#pane-never .cmd-form + .small { margin-top: 10px; }
+.never-list li.empty { font-family: inherit; color: var(--muted); }
+#pane-never code, dialog code { font: 12px/1.5 var(--mono); background: #f1f0ea; padding: 1px 6px; overflow-wrap: anywhere; }
+.browse-row button.never-link, .risk-note button.never-link { background: none; border: 0; padding: 0 2px; color: var(--muted); font-size: 12px; text-decoration: underline; text-underline-offset: 3px; }
+.browse-row button.never-link:hover, .risk-note button.never-link:hover { color: var(--accent); background: none; }
+.risk-note button.never-link { color: #674619; }
+.root-note code { font: 12px/1.5 var(--mono); background: #f1f0ea; padding: 1px 6px; overflow-wrap: anywhere; }
+.kind { flex: none; width: 46px; text-align: center; border: 1px solid var(--line); color: var(--muted); padding: 1px 0; }
+.kind.run { color: var(--accent); border-color: #e3b9ad; }
+.kind.tool { color: #244fa2; border-color: #b9c6e3; }
+.what { font: 13px/1.5 var(--mono); font-variant-ligatures: none; overflow-wrap: anywhere; min-width: 0; }
+.item .note { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
+details { font-size: 13px; }
+summary { cursor: pointer; color: var(--muted); }
+.item-block details { margin: -4px 0 12px 29px; }
+pre, code { font: 12px/1.7 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+pre, code.block { display: block; background: #f1f0ea; padding: 12px 14px; margin: 8px 0 0; max-height: 260px; overflow: auto; }
+.go { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-top: 22px; }
+.go .small { margin: 0; flex: 1 1 220px; }
+.add-bar { margin-top: 14px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.adder { margin-top: 14px; border: 1px solid var(--line); background: #f9f8f4; padding: 16px 18px; }
+.tabs { display: flex; flex-wrap: wrap; gap: 8px; border-bottom: 1px solid var(--line); padding-bottom: 12px; margin-bottom: 12px; }
+.tabs button { padding: 7px 14px; font-size: 13px; }
+.tabs button[aria-selected="true"] { background: var(--ink); color: #fff; border-color: var(--ink); }
+.browse-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.crumbs { font: 12px/1.5 var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+.browse-actions { display: flex; gap: 8px; }
+.browse-actions button, .browse-row button, .chip-row button { padding: 6px 10px; font-size: 12px; }
+.browse-list { max-height: 260px; overflow: auto; border-top: 1px solid var(--line); }
+.browse-row { display: flex; align-items: center; gap: 10px; padding: 8px 2px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.browse-row .what { flex: 1 1 auto; }
+.browse-row.blocked { color: var(--muted); }
+.browse-row button.dir-link { background: none; border: 0; padding: 0; color: var(--ink); font: 13px/1.5 var(--mono); text-align: left; text-decoration: underline; text-underline-offset: 3px; flex: 1 1 auto; justify-content: flex-start; white-space: normal; overflow-wrap: anywhere; }
+.browse-row button.dir-link:hover { color: var(--accent); background: none; }
+.browse-meta { font: 11px/1.4 var(--mono); color: var(--muted); white-space: nowrap; }
+.chip-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 14px; }
+.cmd-form { display: flex; gap: 10px; align-items: stretch; margin-top: 8px; }
+.cmd-form input { margin-top: 0; flex: 1 1 auto; font: 13px/1.5 var(--mono); }
+.add-status { margin: 10px 0 0; font-size: 13px; color: var(--muted); }
+.add-status.err { color: var(--accent); }
+#result { margin: 24px 0 0; container-type: inline-size; }
+/* The guestpass just made, drawn full-width as a horizontal boarding pass: main ticket on the left, tear-off stub with QR code on the right. */
+.pass { position: relative; display: grid; grid-template-columns: minmax(0,1fr) 268px; background: var(--navy); color: #f9f7f0; border-radius: 14px; border-top: 4px solid #d96a4b; }
+.pass-main { padding: 26px 32px 28px; min-width: 0; display: flex; flex-direction: column; }
+.pass-head { display: flex; align-items: center; justify-content: space-between; gap: 10px 12px; flex-wrap: wrap; padding-bottom: 16px; margin-bottom: 20px; border-bottom: 1px solid #344760; }
+.pass-head-right { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.pass-brand { display: inline-flex; align-items: center; gap: 8px; font-size: 20px; font-weight: 650; letter-spacing: -.8px; }
+.pass-brand .brand-mark { width: 17px; height: 22px; font-size: 17px; }
+.pass-kind { font: 11px/1.5 var(--mono); letter-spacing: .3px; color: #b7c2cf; border: 1px solid #55657a; border-radius: 99px; padding: 3px 11px; white-space: nowrap; }
+.pass-close { background: transparent; border: 1px solid #55657a; color: #d2dae3; padding: 4px 10px; font-size: 12px; }
+.pass-close:hover { background: #223750; border-color: #b7c2cf; color: #fff; }
+.pass-title { font-size: 28px; font-weight: 500; letter-spacing: -.8px; line-height: 1.18; margin: 0 0 8px; overflow-wrap: anywhere; }
+.pass-story { font-size: 14px; color: #d2dae3; margin: 0 0 20px; max-width: 640px; }
+.pass-sub { font: 11px/1.5 var(--mono); letter-spacing: .3px; color: #b7c2cf; margin: 0 0 10px; font-weight: 400; }
+.pass-items { list-style: none; margin: 0 0 22px; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px 18px; }
+.pass-items li { display: flex; align-items: baseline; gap: 10px; font: 13px/1.5 var(--mono); font-variant-ligatures: none; overflow-wrap: anywhere; min-width: 0; }
+.pass-items li::before { content: "\2713"; flex: none; width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; align-self: center; font: 700 11px/1 var(--mono); background: #d96a4b; color: var(--navy); }
+.pass-items li.more { font-family: inherit; color: #b7c2cf; }
+.pass-items li.more::before { content: "+"; background: none; border: 1px solid #55657a; color: #b7c2cf; }
+.pass-items .verb { color: #b7c2cf; flex: none; }
+.pass-send { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 10px; align-items: stretch; margin-top: auto; }
+#ticket { font: 12px/1.5 var(--mono); margin: 0; background: #223750; color: #f9f7f0; border-color: #55657a; text-overflow: ellipsis; }
+.pass-send button { background: #d96a4b; border-color: #d96a4b; color: var(--navy); font-weight: 600; }
+.pass-send button:hover { background: #e5a18d; border-color: #e5a18d; }
+.pass-stub { position: relative; display: flex; flex-direction: column; gap: 16px; padding: 24px 24px 24px 26px; border-left: 2px dashed #55657a; }
+/* Semicircular tear-off notches matching the page background behind the full-width pass. */
+.pass-stub::before, .pass-stub::after { content: ""; position: absolute; left: -13px; width: 24px; height: 24px; border-radius: 50%; background: #f5f3ed; }
+.pass-stub::before { top: -16px; }
+.pass-stub::after { bottom: -12px; }
+.pass-stub-tag { font: 10px/1 var(--mono); letter-spacing: .8px; color: #9fadbd; text-transform: uppercase; }
+.pass-stub dl { margin: 0; display: grid; gap: 12px; }
+.pass-stub dt { font: 11px/1.5 var(--mono); letter-spacing: .3px; color: #b7c2cf; margin-bottom: 1px; }
+.pass-stub dd { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+.pass-stub dd small { display: block; font-size: 12px; font-weight: 400; letter-spacing: 0; line-height: 1.4; color: #c3cdd8; margin-top: 2px; }
+.pass-stub dd.pass-valid { font-size: 32px; font-weight: 500; letter-spacing: -1.1px; line-height: 1.05; color: #e5a18d; }
+.pass-bars { height: 22px; opacity: .45; background: repeating-linear-gradient(90deg, #f9f7f0 0 2px, transparent 2px 5px, #f9f7f0 5px 6px, transparent 6px 11px, #f9f7f0 11px 14px, transparent 14px 17px); }
+#qr-box { margin-top: auto; }
+.qr-frame { display: inline-block; background: #fff; padding: 8px; border-radius: 8px; }
+#qr { width: 152px; max-width: 100%; height: auto; aspect-ratio: 1; display: block; image-rendering: pixelated; }
+#qr-box p { font-size: 12px; line-height: 1.45; color: #c3cdd8; margin: 8px 0 0; }
+@container (max-width: 680px) { .pass { grid-template-columns: 1fr; border-radius: 12px; } .pass-stub { border-left: 0; border-top: 2px dashed #55657a; flex-direction: row; flex-wrap: wrap; align-items: flex-start; padding: 22px 20px; } .pass-stub::before, .pass-stub::after { top: -13px; bottom: auto; } .pass-stub::before { left: -12px; } .pass-stub::after { left: auto; right: -12px; } .pass-stub-tag { flex: 1 0 100%; } .pass-stub dl { flex: 1 1 180px; } #qr-box { margin: 0; flex: 0 0 168px; } .pass-send { grid-template-columns: 1fr; } }
+#result details { padding: 12px 2px 0; }
+#result details p { margin: 10px 0; color: var(--muted); }
+/* Gateway trust & custody bar directly beneath the top summary sheet. */
+.trust-bar { margin-top: 14px; background: #fff; border: 1px solid var(--line); padding: 12px 18px; }
+.trust-bar > summary { list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; color: var(--ink); font-size: 13px; }
+.trust-bar > summary::-webkit-details-marker { display: none; }
+.trust-head { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.trust-tag { font: 11px/1.4 var(--mono); letter-spacing: .4px; color: var(--muted); }
+.trust-origin { font: 13px/1.4 var(--mono); color: var(--ink); }
+.trust-toggle { font-size: 12px; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; }
+.trust-body { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); display: grid; gap: 10px; }
+.trust-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px 20px; margin: 0; }
+.trust-grid dt { font: 10px/1.4 var(--mono); letter-spacing: .4px; color: var(--muted); margin-bottom: 2px; }
+.trust-grid dd { margin: 0; font: 12px/1.5 var(--mono); color: var(--ink); overflow-wrap: anywhere; }
+.trust-grid a { color: var(--ink); text-underline-offset: 3px; }
+/* Storage clarity & cross-restart past sessions history inside Record panel. */
+.storage-box { margin-top: 16px; background: #f9f8f4; border: 1px solid var(--line); padding: 12px 14px; font-size: 13px; color: var(--muted); display: grid; gap: 6px; }
+.storage-box strong { color: var(--ink); font-weight: 600; }
+.storage-box code { background: #eeede6; padding: 1px 6px; color: var(--ink); }
+.history-details { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 14px; }
+.history-details > summary { color: var(--ink); font-weight: 500; font-size: 14px; }
+.history-list { margin-top: 12px; display: grid; gap: 12px; }
+.history-item { border: 1px solid var(--line); background: #f9f8f4; padding: 12px 14px; }
+.history-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.history-when { font-size: 14px; font-weight: 600; color: var(--ink); }
+.history-meta { font-size: 12px; color: var(--muted); margin: 6px 0 0; }
+.history-file { font: 11px/1.5 var(--mono); color: var(--muted); margin: 4px 0 0; overflow-wrap: anywhere; }
+.history-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.history-actions button { padding: 5px 10px; font-size: 12px; }
+.empty { color: var(--muted); font-size: 14px; margin: 14px 0 0; }
+.person { border-top: 1px solid var(--line); padding: 18px 0 2px; margin-top: 18px; }
+.person-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.pill { border: 1px solid var(--line); border-radius: 99px; padding: 2px 10px; color: var(--muted); white-space: nowrap; }
+.pill.active { color: #1f6b45; border-color: #a9d3bc; background: #eef7f1; }
+.pill.waiting { color: #8f2d18; border-color: #e3b9ad; background: #fbf0ec; }
+.scope { list-style: none; margin: 12px 0 10px; padding: 0; display: grid; gap: 6px; }
+.scope li { display: flex; align-items: center; gap: 10px; }
+.scope li.listed { flex-wrap: wrap; }
+.scope li.listed .what { color: var(--muted); text-decoration: line-through; }
+.person .scope li.listed .small { margin: 0; }
+.person .small { margin: 0 0 10px; }
+.keycheck { background: #f5f3ed; border-left: 3px solid var(--accent); padding: 12px 14px; margin: 12px 0; }
+.keycheck code { display: block; font-size: 13px; margin: 2px 0 8px; color: var(--ink); }
+.keycheck p { margin: 0; font-size: 13px; color: var(--muted); }
+.actions { display: flex; gap: 10px; flex-wrap: wrap; margin: 14px 0 12px; }
+.person.ended h3, .person.ended .scope { color: var(--muted); }
+details.past { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 14px; }
+details.past .person:first-of-type { margin-top: 12px; }
+.activity-head { display: flex; align-items: start; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
+.activity-head .lede { margin: 0; }
+.row { display: grid; grid-template-columns: 78px minmax(0,1fr) auto; gap: 16px; align-items: baseline; border-top: 1px solid var(--line); padding: 11px 0; font-size: 14px; }
+.when { color: var(--muted); }
+.row .result { font: 11px/1.5 var(--mono); color: var(--muted); white-space: nowrap; }
+.row .result.bad { color: var(--accent); }
+.row.quiet { color: var(--muted); }
+.row details { grid-column: 2 / 4; }
+dialog { border: 1px solid var(--ink); border-radius: 0; padding: 28px; width: min(520px, calc(100vw - 32px)); color: var(--ink); background: #fff; }
+dialog::backdrop { background: rgba(25,43,67,.55); }
+dialog h2 { margin-bottom: 12px; }
+dialog .actions { margin: 22px 0 0; }
+.folder-files { max-height: 260px; overflow: auto; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: 10px 0; }
+.folder-files li { flex-wrap: wrap; }
+.folder-risk { flex: 1 0 100%; font-size: 12px; line-height: 1.45; color: #674619; background: #f9edda; border-left: 3px solid #ad7323; padding: 4px 8px; margin-top: 4px; }
+.dialog-error:empty { display: none; }
+.dialog-error { background: #f9edda; color: #674619; border-left: 3px solid #ad7323; padding: 10px 14px; margin: 14px 0 0; font-size: 14px; }
+footer { border-top: 1px solid var(--ink); margin-top: 48px; padding-top: 18px; font-size: 13px; color: var(--muted); }
+:focus-visible { outline: 2px solid #244fa2; outline-offset: 3px; }
+[hidden] { display: none !important; }
+@media (max-width: 980px) { main { padding: 0 20px 40px; } .layout { grid-template-columns: 1fr; gap: 20px; } .col { display: contents; } #pending-panel { order: -1; } #record-panel { order: 9; } .sheet { grid-template-columns: 1fr 1fr; } .sheet div:nth-child(2) { border-right: 0; } .sheet div:nth-child(-n+2) { border-bottom: 1px solid #425166; } .fields { grid-template-columns: 1fr 1fr; } .fields .field:first-child { grid-column: 1 / 3; } }
+@media (max-width: 560px) { header { min-height: 72px; } .brand { font-size: 22px; } .brand-mark { width: 21px; height: 28px; font-size: 19px; } h1 { font-size: 30px; } .masthead { align-items: start; flex-direction: column; } .panel { padding: 20px 18px; } .row { grid-template-columns: 68px minmax(0,1fr); } .row .result { grid-column: 2; } .pass { grid-template-columns: 1fr; border-radius: 12px; } .pass-main { padding: 22px 20px; } .pass-stub { border-left: 0; border-top: 2px dashed #55657a; flex-direction: row; flex-wrap: wrap; align-items: flex-start; padding: 20px; } .pass-stub::before, .pass-stub::after { top: -13px; bottom: auto; } .pass-stub::before { left: -12px; } .pass-stub::after { left: auto; right: -12px; } .pass-stub-tag { flex: 1 0 100%; } .pass-stub dl { flex: 1 1 180px; } #qr-box { margin: 0; flex: 0 0 152px; } .pass-send { grid-template-columns: 1fr; } .row details { grid-column: 2; } .item { flex-wrap: wrap; } .item .note { margin-left: 29px; flex: 1 0 100%; } .verify-row { flex-direction: column; } }
+</style>
+<main>
+<header>
+  <span class="brand"><span class="brand-mark" aria-hidden="true">g</span><span class="brand-text">guestpass<span class="brand-by">by Tenuo</span></span></span>
+  <button class="ink" id="stop">End session</button>
+</header>
+<div class="masthead">
+  <div><span class="label" id="where">YOUR SESSION · THIS MACHINE</span><h1>Who can use what, and for how long.</h1></div>
+</div>
+<dl class="sheet" aria-label="Session">
+  <div><dt>STATUS</dt><dd id="fact-status" class="live">Starting</dd></div>
+  <div><dt>TIME LEFT</dt><dd id="fact-time">–</dd></div>
+  <div><dt>GUESTS</dt><dd id="fact-guests">–</dd></div>
+  <div><dt>ON OFFER</dt><dd id="fact-items">–</dd></div>
+</dl>
+<details class="trust-bar" id="gateway-trust" hidden>
+  <summary>
+    <span class="trust-head"><span class="trust-tag" id="trust-tag">BRIDGE</span><span class="trust-origin" id="trust-origin"></span><span class="pill" id="trust-pill"></span></span>
+    <span class="trust-toggle">Trust &amp; custody details</span>
+  </summary>
+  <div class="trust-body" id="trust-body"></div>
+</details>
+<p id="clock" hidden></p>
+<p id="pilot"></p>
+<p id="offline" role="status"></p>
+<p id="message" role="status"></p>
+<div id="invite-only">
+  <div id="result" hidden>
+    <div class="pass" aria-label="The guestpass you made">
+      <div class="pass-main">
+        <div class="pass-head">
+          <span class="pass-brand"><span class="brand-mark" aria-hidden="true">g</span>guestpass</span>
+          <span class="pass-head-right"><span class="pass-kind" id="result-label">READY TO SEND</span><button type="button" class="pass-close" id="pass-close">Dismiss</button></span>
+        </div>
+        <h3 class="pass-title" id="pass-title">Guestpass</h3>
+        <p class="pass-story" id="pass-story"></p>
+        <h4 class="pass-sub">MAY USE, ONCE YOU APPROVE</h4>
+        <ul class="pass-items" id="pass-items"></ul>
+        <div class="pass-send">
+          <input id="ticket" readonly aria-label="Guestpass link or connection command">
+          <button id="copy">Copy link</button>
+        </div>
+      </div>
+      <div class="pass-stub">
+        <span class="pass-stub-tag">BOARDING STUB</span>
+        <dl>
+          <div><dt>FOR</dt><dd id="result-for">–</dd></div>
+          <div><dt>LASTS UP TO</dt><dd class="pass-valid" id="pass-valid">–</dd></div>
+          <div><dt>OPEN BY</dt><dd id="pass-open">–</dd></div>
+          <div><dt>PASSING IT ON</dt><dd id="pass-depth">–</dd></div>
+        </dl>
+        <div class="pass-bars" aria-hidden="true"></div>
+        <div id="qr-box" hidden><span class="qr-frame"><canvas id="qr" width="308" height="308" role="img" aria-label="QR code of the guestpass"></canvas></span><p id="qr-caption">Scan to open it on another device.</p></div>
+      </div>
+    </div>
+    <details>
+      <summary>For a guest who installed guestpass and holds their own key</summary>
+      <p>They connect with a command, without the bridge. Compare their key here before you approve.</p>
+      <code class="block" id="command"></code>
+      <div class="cmd-actions">
+        <button type="button" class="secondary" id="copy-cmd">Copy command</button>
+        <button type="button" class="secondary" id="copy-claude">Copy Claude Code command</button>
+        <button type="button" class="secondary" id="config">Copy MCP configuration</button>
+      </div>
+    </details>
+  </div>
+</div>
+
+<div class="layout">
+  <div class="col">
+    <section class="panel" aria-labelledby="share-title">
+      <span class="label" id="share-step">NEW GUESTPASS</span>
+      <h2 id="share-title">Invite a guest</h2>
+      <p class="lede" id="share-lede">Choose what this guest may use and for how long. The link only lets them ask: nothing is shared until you approve them here.</p>
+      <div class="fields">
+        <label class="field" id="name-row">Guest's name <input id="name" maxlength="80" placeholder="Dana" autocomplete="off"></label>
+        <label class="field">Minutes <input id="minutes" type="number" min="1" max="1440" step="1" value="15"></label>
+        <label class="field" id="depth-row">Passing it on <select id="depth"><option value="0">Not allowed</option><option value="1">One step on</option><option value="2">Two steps on</option></select></label>
+      </div>
+      <div class="duration-presets" id="duration-presets" aria-label="Quick duration">
+        <button type="button" class="secondary" data-min="15">15m</button>
+        <button type="button" class="secondary" data-min="30">30m</button>
+        <button type="button" class="secondary" data-min="60">1h</button>
+        <button type="button" class="secondary" data-min="120">2h</button>
+      </div>
+      <div class="pick-head"><span>What they may use</span><span class="pick-meta"><span id="selected-count"></span><button type="button" class="text" id="all">Select all</button></span></div>
+      <input id="item-filter" class="item-filter" type="search" placeholder="Filter files, commands, or tools…" autocomplete="off" aria-label="Filter items" hidden>
+      <div id="items"></div>
+      <div class="add-bar" id="add-bar" hidden>
+        <button type="button" class="secondary" id="toggle-add">Add files, folders, or commands</button>
+      </div>
+      <div class="adder" id="add-panel" hidden>
+        <div class="tabs" role="tablist" aria-label="Add to session">
+          <button type="button" class="secondary" id="tab-files" role="tab" aria-selected="true">Files &amp; folders</button>
+          <button type="button" class="secondary" id="tab-commands" role="tab" aria-selected="false">Commands</button>
+          <button type="button" class="secondary" id="tab-never" role="tab" aria-selected="false">Never share</button>
+        </div>
+        <div id="pane-files">
+          <p class="small root-note" id="root-note" hidden></p>
+          <div class="browse-head">
+            <span class="crumbs" id="browse-path">project</span>
+            <div class="browse-actions">
+              <button type="button" class="secondary" id="browse-up" hidden>Up</button>
+              <button type="button" class="secondary" id="browse-add-dir">Add folder</button>
+            </div>
+          </div>
+          <div class="browse-list" id="browse-list"></div>
+        </div>
+        <div id="pane-commands" hidden>
+          <p class="small" id="cmd-note">Commands run offline in a sandbox, for up to 60 seconds.</p>
+          <div class="chip-row" id="cmd-suggestions"></div>
+          <div class="cmd-form" id="cmd-form">
+            <input id="cmd-input" type="text" placeholder="npm run build" autocomplete="off" aria-label="Command to add">
+            <button type="button" id="cmd-add" class="secondary">Add command</button>
+          </div>
+        </div>
+        <div id="pane-never" hidden>
+          <p class="small">What matches a pattern below is never offered, read or visible to a shared command: in this session from the moment you add it, and in every later one on this machine. You can add to the list here. To take something off it, edit <code id="never-file"></code>.</p>
+          <ul class="never-list" id="never-list"></ul>
+          <div class="cmd-form">
+            <input id="never-input" type="text" placeholder="customers/" autocomplete="off" aria-label="Pattern never to share">
+            <button type="button" id="never-add" class="secondary">Never share</button>
+          </div>
+          <p class="small">One pattern, as in a .gitignore file: a name matches at any depth, a path with a slash starts at the project's folder, and a folder covers what is in it.</p>
+        </div>
+        <p class="add-status" id="add-status" role="status"></p>
+      </div>
+      <div class="go">
+        <button id="fulfil" hidden>Approve this request</button>
+        <button id="invite">Create guestpass</button>
+        <p class="small" id="go-note">The link must be opened within 15 minutes. The guestpass's time runs from when your guest opens it. Everything ends when the session ends.</p>
+      </div>
+    </section>
+    <section class="panel" id="record-panel" aria-labelledby="activity-title">
+      <div class="activity-head">
+        <div><span class="label">RECORD</span><h2 id="activity-title">What happened</h2><p class="lede">Every approval and every call, signed by this machine and saved on disk.</p></div>
+        <button class="secondary" id="export">Download the record</button>
+      </div>
+      <div class="storage-box" id="storage-box" hidden>
+        <div><strong>Saved on disk:</strong> <code id="evidence-path"></code></div>
+        <div>Closing this tab keeps the session running in your terminal — reopen this page from the private URL printed there. Stopping <code>guestpass expose</code> ends all access and seals this record; restarting starts a fresh session while past records stay on disk.</div>
+      </div>
+      <div class="event-filters" id="event-filters" role="group" aria-label="Filter activity">
+        <button type="button" class="secondary" data-filter="all" aria-pressed="true">All</button>
+        <button type="button" class="secondary" data-filter="calls" aria-pressed="false">Calls</button>
+        <button type="button" class="secondary" data-filter="errors" aria-pressed="false">Errors &amp; refusals</button>
+      </div>
+      <div id="events"></div>
+      <div class="verify-box" id="verify-box" hidden>
+        <span class="small">Verify this record offline:</span>
+        <div class="verify-row"><code id="verify-cmd"></code><button type="button" class="secondary" id="copy-verify">Copy</button></div>
+      </div>
+      <details class="history-details" id="history-details">
+        <summary>Past sessions on this project <span class="small" id="history-count"></span></summary>
+        <p class="small" id="history-note">Read-only signed records saved from previous runs of <code>guestpass expose</code> in this folder. Past grants cannot be resumed after a restart.</p>
+        <div class="history-list" id="history-list"></div>
+      </details>
+    </section>
+  </div>
+
+  <div class="col">
+    <section class="panel" id="pending-panel" aria-labelledby="pending-title">
+      <span class="label">WAITING FOR YOU</span>
+      <h2 id="pending-title">Approve or refuse</h2>
+      <div id="pending"></div>
+    </section>
+    <section class="panel" aria-labelledby="grants-title">
+      <span class="label">GUESTS</span>
+      <h2 id="grants-title">Who has access</h2>
+      <p class="small">Ending someone's access also ends what they passed on. It does not undo what was already read or run.</p>
+      <div id="grants"></div>
+    </section>
+    <section class="panel" id="invitations-panel" aria-labelledby="invitations-title" hidden>
+      <span class="label">NOT OPENED YET</span>
+      <h2 id="invitations-title">Guestpasses you sent</h2>
+      <div id="invitations"></div>
+    </section>
+  </div>
+</div>
+
+
+
+<footer>Keep this page's URL private. Closing the tab does not end the session — reopen it anytime from the URL printed in your terminal, or stop <code>guestpass expose</code> with Ctrl-C.</footer>
+</main>
+
+<dialog id="change" aria-labelledby="change-title">
+  <h2 id="change-title">Change access</h2>
+  <p class="small">Their current access ends at once, with anything they passed on, and the new one starts.</p>
+  <div id="change-items" role="group" aria-labelledby="change-title" aria-describedby="change-error"></div>
+  <p id="change-error" class="dialog-error" role="alert"></p>
+  <label class="field" style="margin-top:16px;max-width:160px">Minutes <input id="change-minutes" type="number" min="1" max="1440" step="1" value="15"></label>
+  <div class="duration-presets" id="change-duration-presets" aria-label="Quick duration">
+    <button type="button" class="secondary" data-min="15">15m</button>
+    <button type="button" class="secondary" data-min="30">30m</button>
+    <button type="button" class="secondary" data-min="60">1h</button>
+    <button type="button" class="secondary" data-min="120">2h</button>
+  </div>
+  <div class="actions"><button id="change-ok">Change access</button><button class="secondary" id="change-cancel">Cancel</button></div>
+</dialog>
+<dialog id="end" aria-labelledby="end-title">
+  <h2 id="end-title">End the session?</h2>
+  <p>Every guest loses access now, with anyone they passed it on to. The record downloads so you can keep it.</p>
+  <div class="actions"><button class="ink" id="end-ok">End session</button><button class="secondary" id="end-cancel">Keep sharing</button></div>
+</dialog>
+<dialog id="folder" aria-labelledby="folder-title">
+  <h2 id="folder-title">Add these files?</h2>
+  <p class="small" id="folder-note"></p>
+  <ul class="scope folder-files" id="folder-files"></ul>
+  <div class="actions"><button id="folder-ok">Add these files</button><button class="secondary" id="folder-cancel">Cancel</button></div>
+</dialog>
+<dialog id="never" aria-labelledby="never-title">
+  <h2 id="never-title">Never share this?</h2>
+  <p id="never-what"></p>
+  <p class="small">It will not be offered, read or visible to a shared command, in this session and in every later one on this machine. Anyone already given it loses it now. You cannot undo this here: to take it off the list, edit <code id="never-file-2"></code>.</p>
+  <div class="actions"><button class="ink" id="never-ok">Never share it</button><button class="secondary" id="never-cancel">Cancel</button></div>
+</dialog>
+
+<script>
+// The key comes in the link's fragment and leaves the address bar at once. It is kept for this tab only, so a reload still works; another tab needs the link again.
+function kept(){try{return sessionStorage.getItem('guestpass-owner')||''}catch{return ''}}
+const token=location.hash.slice(1)||kept();if(location.hash){try{sessionStorage.setItem('guestpass-owner',token)}catch{}}history.replaceState(null,'',location.pathname);
+let state,rendered=false,lastTicket='',lastInviteId='',approving=false,ended=false,drawn='';
+let knownIds=new Set(),browseDir='',browseData=null,suggestionsLoaded=false,eventFilter='all';
+let gatewayInfoKey=null,historyLoaded=false,historyLoading=false;
+const gatewayInfoCache=new Map();
+const gatewayInfoPending=new Set();
+const keyVerify=new Map();
+// Disclosures the owner opened, by key: a refresh redraws the lists.
+const opened=new Set();
+const el=id=>document.getElementById(id);
+function text(parent,tag,value,cls){const n=document.createElement(tag);n.textContent=value;if(cls)n.className=cls;parent.append(n);return n}
+// Why this page cannot use the session: it has no key, the session reached its end time, or the command that runs it is not answering.
+const NO_KEY='This page has no key for the session. Open the dashboard from the link printed in the terminal: the address alone does not carry it.';
+function lost(){const where=state&&state.evidence_path?' at '+state.evidence_path:' on this machine';if(!token)return NO_KEY;if(state&&(state.closed||ended))return 'The session has ended, and this page cannot reach its record just now. The command in the terminal may have stopped; if it has, the record is saved'+where+'.';if(state&&Date.now()/1000>=state.deadline)return 'This session reached its end time, '+clock(state.deadline)+', and has stopped. Its record is saved'+where+'. To share again, run guestpass expose.';return 'This page cannot reach the session. The command in the terminal may have stopped; if it has, the record is saved'+where+'.'}
+function unreachable(kind,message){const e=Error(message);e.kind=kind;return e}
+async function send(path,body){return fetch(path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined})}
+// A request that only reads is tried once more, whether it failed to connect or its answer was cut short: the server takes a limited number of connections at a time, and a refused one says nothing about the session. A request that changes something is sent once.
+async function answer(path,body){const r=await send(path,body);return [r,await r.json()]}
+async function api(path,body){if(!token)throw unreachable('key',NO_KEY);let got;try{got=await answer(path,body)}catch{if(body)throw unreachable('gone',lost());await new Promise(done=>setTimeout(done,400));try{got=await answer(path)}catch{throw unreachable('gone',lost())}}const [r,v]=got;if(v.error==='owner authentication required')throw unreachable('key',NO_KEY);if(!r.ok||v.error)throw Error(v.error||r.status);return v}
+function say(message){el('message').textContent=message&&message!==el('offline').textContent?message:''}
+async function action(op,id,extra={}){try{const r=await api('/action',{op,id,...extra});say('');await refresh();return r}catch(e){say(e.message);throw e}}
+function button(parent,label,op,id,cls){const b=text(parent,'button',label,cls);b.dataset.key=op+':'+id;b.onclick=()=>action(op,id).catch(()=>{});return b}
+function disclose(parent,key,summary,cls){const d=text(parent,'details','',cls);d.dataset.key=key;d.open=opened.has(key);d.ontoggle=()=>{d.open?opened.add(key):opened.delete(key)};text(d,'summary',summary);return d}
+function minutes(t){return Math.max(0,Math.ceil((t-Date.now()/1000)/60))}
+function left(t){const m=minutes(t);return m>=120?Math.round(m/60)+' h left':m+' min left'}
+function clock(t){return new Date(t*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}
+function clockSeconds(t){return new Date(t*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'})}
+function dateTime(t){return t?new Date(t*1000).toLocaleString([],{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}):'Unknown time'}
+function shellArg(s){const raw=String(s||'');const safe=/^[A-Za-z0-9_@%+=:,.\/-]+$/;if(raw&&safe.test(raw))return raw;return "'"+raw.replace(/'/g,"'\\''")+"'"}
+function shellPath(p){if(!p)return 'guestpass-record.json';const safe=/^[A-Za-z0-9_@%+=:,.\/~-]+$/;if(safe.test(p))return p;return p.startsWith('~/')?'~/'+shellArg(p.slice(2)):shellArg(p)}
+function verifyCommand(path,root,sealed){return 'guestpass verify-session '+shellPath(path)+' --root '+shellArg(root)+(sealed?'':' --allow-incomplete')}
+// What an item is, in words: its kind and what it names.
+// A command line, each argument kept apart: one with a space or a quote is shown quoted.
+function command(argv){return argv.map(a=>/^[A-Za-z0-9_@%+=:,.\/-]+$/.test(a)?a:JSON.stringify(a)).join(' ')}
+function describe(target){return target.kind==='read'?['READ','read',target.path]:target.kind==='run'?['RUN','run',command(target.argv)]:target.kind==='mcp'?['TOOL','tool',target.server+' / '+target.tool]:target.kind==='list'?['LIST','read',target.path==='.'?'file names in the project':'file names in '+target.path]:target.kind==='env_info'?['INFO','read','system and tool versions']:['ITEM','',JSON.stringify(target)]}
+let items=new Map();
+function item(id){return items.get(id)}
+function scope(parent,ids){const list=text(parent,'ul','','scope');for(const id of ids){const i=item(id);if(!i)continue;const [kind,cls,what]=describe(i.target);const never=neverShared(i),sk=staleKind(i);const li=text(list,'li','',never||sk?'listed':'');text(li,'span',kind,'kind '+cls);text(li,'span',what,'what');if(never)text(li,'span','on your never-share list: not shared','small');else if(sk)text(li,'span',sk==='missing'?'removed from disk: cannot be read':'no longer the file on disk: cannot be read','small')}return list}
+// Read items whose recorded file no longer matches disk cannot be picked.
+function staleKind(i){return (state.replaced||[]).includes(i.id)?'replaced':(state.changed||[]).includes(i.id)?'changed':(state.missing||[]).includes(i.id)?'missing':null}
+// A file the never-share list covers, added to the list after it was offered.
+function neverShared(i){return ((state.never||{}).items||[]).includes(i.id)}
+function picker(parent,checked){const risks=Object.assign(Object.create(null),state.risks||{});for(const i of state.manifest.items){const [kind,cls,what]=describe(i.target);const never=neverShared(i),sk=staleKind(i),old=never||sk!==null;const block=text(parent,'div','','item-block'+(old?' replaced':''));block.dataset.search=(kind+' '+what).toLowerCase();const l=text(block,'label','','item');const c=document.createElement('input');c.type='checkbox';c.value=i.id;c.checked=!old&&checked(i.id);c.disabled=old;if(parent===el('items'))c.onchange=updateSelectionUi;l.append(c);text(l,'span',kind,'kind '+cls);text(l,'span',what,'what');if(never){text(block,'p','On your never-share list: nobody can read it.','small replaced-note')}else if(sk==='replaced'){text(block,'p','No longer the file on disk. Use its other entry.','small replaced-note')}else if(sk==='changed'){const note=text(block,'p','Changed on disk since it was added. ','small replaced-note');if(parent===el('items')&&state.can_add_items&&!ended){const b=text(note,'button','Add current file','text');b.type='button';b.onclick=()=>addCurrent(i)}}else if(sk==='missing'){text(block,'p','Removed from disk since it was added.','small replaced-note')}else if(risks[String(i.id)]){const note=text(block,'p','Warning: '+risks[String(i.id)],'risk-note');if(parent===el('items')&&!ended&&!state.single_guest)neverLink(note,i.target.path)}if(i.target.kind==='run')text(l,'span','offline · up to '+i.target.timeout_s+' s','note');if(i.target.kind==='mcp'){const d=text(block,'details','');text(d,'summary','What this tool does, and what is fixed');text(d,'p',i.target.definition.description||'The server gave no description.');const fixed=Object.entries(i.target.fixed||{});text(d,'p',fixed.length?'Always sent: '+fixed.map(([k,v])=>k+' = '+JSON.stringify(v)).join(', ')+'. Your guest cannot change these.':'No argument is fixed: your guest chooses all of them.');text(d,'pre',JSON.stringify(i.target.definition.inputSchema,null,2))}}}
+function ticked(root){return [...root.querySelectorAll('input:checked')].map(x=>Number(x.value))}
+function names(){const known={};for(const e of state.events){const d=e.event.details||{};if(d.id&&d.name)known[d.id]=d.name;if(d.grant&&d.grant.id&&d.grant.name)known[d.grant.id]=d.grant.name}for(const p of state.pending)known[p.id]=p.name;for(const {grant:g} of state.grants)known[g.id]=g.name;return known}
+function what(id,tried){const i=item(id);if(!i)return (tried?'use item ':'used item ')+id;const [,cls,name]=describe(i.target);return (cls==='read'?'read ':cls==='run'?(tried?'run ':'ran '):(tried?'call ':'called '))+name}
+// One line for each entry of the record, newest first. A call and its result share a line.
+function activity(){const who=names(),rows=[],calls={};for(const e of [...state.events].sort((a,b)=>a.event.sequence-b.event.sequence)){const {kind,details:d={},time,sequence}=e.event;const name=id=>who[id]||'A guest';let line,quiet=false,outcome='',bad=false;
+if(kind==='opened')line='You started the session.';
+else if(kind==='invited')line='You made a guestpass for '+d.name+'.';
+else if(kind==='claim_requested')line=d.name+' opened their guestpass and asked for access.';
+else if(kind==='delegation_requested')line=d.name+' was passed access by '+name(d.parent)+' and asked for yours.';
+else if(kind==='gateway_custody'){line='The bridge holds the key that signs for '+name(d.grant)+'.';quiet=true}
+else if(kind==='admitted')line='You approved '+d.name+'.';
+else if(kind==='admission_denied')line='You refused '+(who[d.id]||'request '+d.id)+'.';
+else if(kind==='allowed'){line=name(d.grant)+' '+what(d.item)+'.';calls[sequence]=rows.length}
+else if(kind==='denied'){line=name(d.grant)+' tried to '+what(d.item,true)+'.';outcome='refused';bad=true}
+else if(kind==='completed'||kind==='failed_or_cancelled'){const at=calls[d.authorization_sequence];outcome=kind==='completed'?(d.tool_error?'tool error':'done'):'failed or stopped';bad=kind!=='completed'||!!d.tool_error;if(at!==undefined){rows[at].result=outcome;rows[at].bad=bad;continue}
+// Its call is older than the entries listed: say whose it was.
+line=name(d.grant)+(d.item===undefined?' made a call':' '+what(d.item))+', started earlier.'}
+else if(kind==='revoked')line='You ended access for '+(who[d.id]||'guestpass '+d.id)+'.';
+else if(kind==='invitation_cancelled')line='You cancelled the guestpass '+(who[d.id]?'for '+who[d.id]:d.id)+'.';
+else if(kind==='reissued')line='You changed access for '+(who[d.old]||'guestpass '+d.old)+'.';
+else if(kind==='item_added'){const it=item(d.item);line='You added '+(it?describe(it.target)[2]+' ('+describe(it.target)[0].toLowerCase()+')':'item '+d.item)+' to the session.'}
+else if(kind==='closed')line='You ended the session.';
+else if(kind==='pilot_policy')line='Support session: one guest, no passing on.';
+else if(kind==='demo_policy')line='Public demo: every visitor is admitted for a short time.';
+else{line=kind.replace(/_/g,' ');quiet=true}
+rows.push({time,sequence,line,quiet,result:outcome,bad,refusal:kind==='admission_denied',isCall:kind==='allowed'||kind==='denied'||kind==='completed'||kind==='failed_or_cancelled',details:(kind==='allowed'||kind==='denied')&&d.arguments&&Object.keys(d.arguments).length?d.arguments:null})}return rows.reverse()}
+// A request can be approved while it has time left and, if access was passed on, while its giver still has theirs.
+function answerable(p){return !state.closed&&p.expires>Date.now()/1000&&(!p.parent||state.grants.some(g=>g.active&&g.grant.id===p.parent))}
+function summary(){const q=state.request,asked=!!q&&!q.grant&&!state.closed,resend=asked&&!!q.undelivered;const active=state.grants.filter(g=>g.active).length,waiting=state.pending.filter(answerable).length+(asked&&!resend?1:0);const over=state.closed||ended;el('fact-status').textContent=over?'Ended':'Sharing';el('fact-status').className=over?'live over':'live';el('fact-time').replaceChildren(document.createTextNode(over?'–':left(state.deadline).replace(' left','')));if(!over)text(el('fact-time'),'small','ends at '+clock(state.deadline));el('fact-guests').replaceChildren(document.createTextNode(active+' with access'));text(el('fact-guests'),'small',resend?'an approval to send again':waiting?waiting+' waiting for you':'nobody waiting');const kinds={read:0,run:0,mcp:0};for(const i of state.manifest.items)kinds[i.target.kind]=(kinds[i.target.kind]||0)+1;const parts=[];if(kinds.read)parts.push(kinds.read+(kinds.read===1?' file':' files'));if(kinds.run)parts.push(kinds.run+(kinds.run===1?' command':' commands'));if(kinds.mcp)parts.push(kinds.mcp+(kinds.mcp===1?' tool':' tools'));el('fact-items').replaceChildren(document.createTextNode(state.manifest.items.length+(state.manifest.items.length===1?' item':' items')));text(el('fact-items'),'small',parts.join(' · '));document.title=(waiting||resend?'('+(waiting+(resend?1:0))+') ':'')+'Guestpass · Your session'}
+function humanSize(n){if(n==null)return '';return n>=1024?(n/1024).toFixed(n>=10240?0:1)+' KB':n+' B'}
+function setAddStatus(msg,err){const n=el('add-status');n.textContent=msg||'';n.className=err?'add-status err':'add-status';if(err&&el('add-panel').hidden)say(msg)}
+let drawnReplaced='';
+function applyItemFilter(){const q=el('item-filter').value.trim().toLowerCase();for(const block of el('items').querySelectorAll('.item-block')){block.hidden=!!q&&!(block.dataset.search||'').includes(q)}updateSelectionUi()}
+function updateSelectionUi(){const allBoxes=[...el('items').querySelectorAll('input[type=checkbox]:not(:disabled)')];const visibleBoxes=[...el('items').querySelectorAll('.item-block:not([hidden]) input[type=checkbox]:not(:disabled)')];const checked=allBoxes.filter(b=>b.checked).length;el('selected-count').textContent=allBoxes.length?checked+' of '+allBoxes.length+' selected':'';const anyUnchecked=visibleBoxes.some(b=>!b.checked);el('all').textContent=anyUnchecked?'Select all':'Clear all'}
+function syncItems(){const cur=state.manifest.items;const stale=JSON.stringify([state.replaced||[],state.changed||[],state.missing||[],(state.never||{}).items||[],state.risks||{}]);const changed=!rendered||stale!==drawnReplaced||cur.length!==knownIds.size||cur.some(i=>!knownIds.has(i.id));if(!changed)return;drawnReplaced=stale;const keep=new Set(ticked(el('items')));if(rendered)for(const i of cur)if(!knownIds.has(i.id))keep.add(i.id);
+// What is drawn now is what is known: never more than that.
+knownIds=new Set(cur.map(i=>i.id));el('items').replaceChildren();el('all').hidden=!cur.length;el('item-filter').hidden=cur.length<=6;if(cur.length<=6)el('item-filter').value='';if(!cur.length){text(el('items'),'p','No items offered yet. Pick files, folders, or commands below.','empty')}else{picker(el('items'),id=>rendered?keep.has(id):(!!state.single_guest||!!(state.request&&(state.request.named_items||[]).includes(id))))}rendered=true;applyItemFilter();
+// The listing says which files are offered, so it is asked for again.
+if(browseData)loadBrowse(browseDir)}
+function hasRunArgv(argv){const k=JSON.stringify(argv);return state&&state.manifest.items.some(i=>i.target.kind==='run'&&JSON.stringify(i.target.argv)===k)}
+function blockedLabel(why){return why==='never-shared'?'on your never-share list':why}
+function renderBrowse(data){browseData=data;const top=(state&&state.project&&state.project.name)||'project';el('browse-path').textContent=data.path?top+' / '+data.path.split('/').join(' / '):top;el('browse-up').hidden=data.parent==null;el('browse-add-dir').textContent=data.path?'Add folder ('+data.path+')':'Add folder (root)';const list=el('browse-list');list.replaceChildren();if(!data.entries.length){text(list,'p','This folder is empty.','empty');return}for(const e of data.entries){const row=text(list,'div','','browse-row'+(e.blocked?' blocked':''));text(row,'span',e.kind==='dir'?'DIR':'FILE','kind');if(e.kind==='dir'){if(e.blocked){text(row,'span',e.name,'what');text(row,'span',blockedLabel(e.blocked),'browse-meta')}else{const link=text(row,'button',e.name+'/','dir-link');link.type='button';link.onclick=()=>loadBrowse(e.path);if(e.skipped){text(row,'span','open it to pick files','browse-meta')}else{const addDir=text(row,'button','Add folder','secondary');addDir.type='button';addDir.onclick=()=>addDirPath(e.path)}neverLink(row,e.path+'/')}}else{text(row,'span',e.name,'what');if(e.size!=null)text(row,'span',humanSize(e.size),'browse-meta');if(e.blocked){text(row,'span',blockedLabel(e.blocked),'browse-meta')}else if(e.offered){text(row,'span','Added','browse-meta')}else{if(e.replaced)text(row,'span','changed since it was added','browse-meta');const add=text(row,'button',e.replaced?'Add again':'Add','secondary');add.type='button';add.onclick=()=>addFilePath(e.path)}if(!e.blocked)neverLink(row,e.path)}}if(data.truncated)text(list,'p','Showing first '+data.entries.length+' entries.','small')}
+async function loadBrowse(dir){try{const data=await api('/browse?path='+encodeURIComponent(dir));browseDir=data.path;renderBrowse(data)}catch(e){setAddStatus(e.message,true)}}
+async function loadSuggestions(){try{const s=await api('/suggestions');suggestionsLoaded=true;const row=el('cmd-suggestions');row.replaceChildren();el('cmd-note').textContent=s.commands_supported?s.isolation.charAt(0).toUpperCase()+s.isolation.slice(1)+', for up to 60 seconds each.':'Commands cannot be shared on this machine: '+(s.commands_reason||'it has no sandbox for them')+'.';el('cmd-input').disabled=!s.commands_supported;el('cmd-form').querySelector('button').disabled=!s.commands_supported;if(!s.commands_supported)return;for(const c of s.commands){const b=text(row,'button','+ '+c.label,'secondary');b.type='button';b.disabled=hasRunArgv(c.argv);b.onclick=()=>addRun({argv:c.argv},c.label)}}catch(e){setAddStatus(e.message,true)}}
+async function addFilePath(path){setAddStatus('');try{const r=await api('/action',{op:'add_file',path});say('');await refresh();setAddStatus(r.added?'Added '+path:path+' is already offered');return true}catch(e){setAddStatus(e.message,true);return false}}
+// The current file is a new entry. A guestpass that names the earlier one still names it, so the owner is told what is left to do.
+async function addCurrent(i){if(!await addFilePath(i.target.path))return;const held=state.grants.filter(g=>g.active&&g.grant.items.includes(i.id)).length+state.pending.filter(p=>[...p.items].includes(i.id)).length+state.invitations.filter(v=>v.items.includes(i.id)).length;if(held)say('Added the current '+i.target.path+'. '+(held===1?'One guestpass still names':held+' guestpasses still name')+' the earlier file, which cannot be read. Use Change access, or make a new guestpass, to give this one.')}
+// A folder's files are shown before any is offered, and exactly those are added.
+async function addDirPath(path){setAddStatus('');const where=path||'the project root';try{const r=await api('/action',{op:'list_dir',path});if(!r.files.length){setAddStatus('No files to add from '+where+'. Secret files, files over 256 KiB, links and dependency folders are left out.',true);return}const risks=Object.assign(Object.create(null),r.risks||{});const riskyCount=Object.keys(risks).length;el('folder-title').textContent='Add files from '+where+'?';el('folder-note').textContent='Nothing is shared by adding them: you still choose them for each guest.'+(riskyCount?' '+riskyCount+(riskyCount===1?' file has a secret warning and is unchecked by default.':' files have secret warnings and are unchecked by default.'):'')+(r.skipped?' Left out: '+r.skipped+' (secret files, files over 256 KiB, links, dependency folders, or beyond the first 50).':'');const list=el('folder-files');list.replaceChildren();const syncFolderOk=()=>{const n=list.querySelectorAll('input:checked').length;el('folder-ok').disabled=n===0;el('folder-ok').textContent=n===1?'Add 1 file':'Add '+n+' files'};for(const f of r.files){const li=text(list,'li','');const lbl=text(li,'label','');const cb=document.createElement('input');cb.type='checkbox';cb.value=f;cb.checked=!risks[f];cb.onchange=syncFolderOk;lbl.append(cb);text(lbl,'span','READ','kind read');text(lbl,'span',f,'what');if(risks[f])text(li,'span','Warning: '+risks[f],'folder-risk')}syncFolderOk();el('folder-ok').onclick=async()=>{const chosen=[...list.querySelectorAll('input:checked')].map(x=>x.value);if(!chosen.length)return;el('folder').close();try{const done=await api('/action',{op:'add_files',paths:chosen});await refresh();setAddStatus(done.added?'Added '+done.added+' file'+(done.added===1?'':'s')+' from '+where:'Those files are already offered')}catch(e){setAddStatus(e.message,true)}};el('folder').showModal()}catch(e){setAddStatus(e.message,true)}}
+async function addRun(payload,label){setAddStatus('');try{const r=await api('/action',{op:'add_run',...payload});await refresh();if(suggestionsLoaded)loadSuggestions();setAddStatus(r.added?'Added command: '+(label||payload.command):'Command is already offered')}catch(e){setAddStatus(e.message,true)}}
+// Answers can come back out of order. One asked for before the answer now shown is dropped.
+function renderEvents(){const box=el('events');box.replaceChildren();const all=activity();const rows=all.filter(r=>eventFilter==='all'?true:eventFilter==='calls'?r.isCall:(r.bad||r.refusal));if(!rows.length){text(box,'p',all.length?'No matching entries for this filter.':'No activity yet.','empty');return}for(const r of rows){const row=text(box,'div','','row'+(r.quiet?' quiet':''));text(row,'span',clockSeconds(r.time),'when');text(row,'span',r.line);text(row,'span',r.result||'','result'+(r.bad?' bad':''));if(r.details){const d=disclose(row,'call:'+r.sequence,'Arguments');text(d,'pre',JSON.stringify(r.details,null,2))}}}
+function syncPresets(containerId,inputId){const input=el(inputId),max=Number(input.max)||1440,cur=Number(input.value);for(const b of el(containerId).querySelectorAll('button[data-min]')){const m=Number(b.dataset.min);b.disabled=m>max;b.classList.toggle('active',cur===m)}}
+function wirePresets(containerId,inputId){const input=el(inputId);for(const b of el(containerId).querySelectorAll('button[data-min]')){b.onclick=()=>{input.value=b.dataset.min;syncPresets(containerId,inputId)}}input.addEventListener('input',()=>syncPresets(containerId,inputId));syncPresets(containerId,inputId)}
+function renderGatewayTrust(origin,data){
+  const box=el('gateway-trust'),tag=el('trust-tag'),orig=el('trust-origin'),pill=el('trust-pill'),body=el('trust-body');
+  box.hidden=false;body.replaceChildren();
+  if(!origin){
+    tag.textContent='BRIDGE';orig.textContent='No default bridge configured';
+    pill.textContent='CLI links only';pill.className='pill';
+    text(body,'p','No --via bridge was configured for this session, so invitations created here generate CLI commands rather than browser links. A guest with a ticket can still claim through a bridge if they paste the ticket there; pending claims report any bridge custody before you approve. Restart with --via https://guest.tenuo.ai for browser links.','small');
+    return;
+  }
+  tag.textContent='BRIDGE';orig.textContent=origin;
+  if(!data){
+    pill.textContent='Checking\u2026';pill.className='pill';
+    text(body,'p','Checking '+origin+'/.well-known/guestpass-gateway.json for build metadata and identity signature\u2026','small');
+    return;
+  }
+  const info=data.info||null;
+  if(data.reachable&&data.signature_verified&&info){
+    const cm=info.custody_model||{};
+    const inMemoryOnly=cm.keys_in_memory_only===true;
+    const shortSha=info.git_commit&&info.git_commit!=='unknown'?info.git_commit.slice(0,7):'';
+    pill.textContent=inMemoryOnly?('Metadata signed \u00b7 v'+(info.version||'?')+(shortSha?' ('+shortSha+')':'')):'Warning \u00b7 persistent bridge keys';
+    pill.className=inMemoryOnly?'pill active':'pill waiting';
+    const dl=text(body,'dl','','trust-grid');
+    const addField=(label,val,link)=>{const wrap=text(dl,'div','');text(wrap,'dt',label);const dd=text(wrap,'dd','');if(link){const a=text(dd,'a',val);a.href=link;a.target='_blank';a.rel='noopener noreferrer'}else{dd.textContent=val}};
+    addField('TRANSPORT',data.https?'HTTPS':'HTTP (local development)');
+    const commit=info.git_commit||'unknown';
+    const repo=typeof info.source_repository==='string'&&info.source_repository.startsWith('https://')?info.source_repository.replace(/\/$/,''):'';
+    const commitLink=/^[0-9a-f]{7,40}$/i.test(commit)&&repo?repo+'/commit/'+commit:null;
+    addField('BUILD','v'+(info.version||'?')+' \u00b7 '+commit,commitLink);
+    addField('IDENTITY KEY',info.identity_key||'–');
+    addField('KEY SCOPE',info.identity_scope==='configured'?'Configured bridge key':'Ephemeral process key');
+    addField('KEY STORAGE CLAIM',inMemoryOnly?'In-memory keys only':'Warning: bridge reports persistent keys');
+    addField('STATEMENT SIGNATURE','Ed25519 signature verified');
+    addField('METADATA ENDPOINT','/.well-known/guestpass-gateway.json',origin+'/.well-known/guestpass-gateway.json');
+    if(!inMemoryOnly){
+      text(body,'p','Warning: this bridge\'s signed metadata reports keys_in_memory_only = false, meaning browser guest keys may be persisted beyond process memory.','small');
+    }
+    text(body,'p','Signed self-reported metadata from this bridge (not hardware remote attestation). Regardless of bridge custody, your machine still approves every guest, enforces all file and command boundaries, and signs the session record.','small');
+  }else if(data.reachable&&!data.signature_verified){
+    pill.textContent='Signature check failed';pill.className='pill waiting';
+    text(body,'p','The bridge responded, but its signed metadata failed verification: '+(data.verify_error||'invalid statement')+'.','small');
+    text(body,'p','Metadata is unverified, so this dashboard makes no claim about how this bridge handles keys. Your machine still approves every guest, enforces all file and command boundaries, and signs the session record.','small');
+  }else{
+    pill.textContent='Metadata unavailable';pill.className='pill';
+    text(body,'p','Could not fetch '+origin+'/.well-known/guestpass-gateway.json ('+(data.error||'unreachable')+'). Older bridges may not expose this endpoint yet.','small');
+    text(body,'p','Metadata is unverified, so this dashboard makes no claim about how this bridge handles keys. Your machine still approves every guest, enforces all file and command boundaries, and signs the session record.','small');
+  }
+}
+async function ensureGatewayInfo(origin,isPrimary){
+  if(!origin){if(isPrimary)renderGatewayTrust(null,null);return}
+  const nowMs=Date.now();
+  const cached=gatewayInfoCache.get(origin);
+  if(cached&&nowMs<cached.expiresAt){if(isPrimary)renderGatewayTrust(origin,cached.data);return}
+  if(isPrimary&&!cached)renderGatewayTrust(origin,null);
+  if(gatewayInfoPending.has(origin))return;
+  gatewayInfoPending.add(origin);
+  try{
+    const data=await api('/gateway-info?origin='+encodeURIComponent(origin));
+    const ttlMs=data&&data.reachable&&data.signature_verified?300000:30000;
+    gatewayInfoCache.set(origin,{data,expiresAt:Date.now()+ttlMs});
+    const activeGw=state&&(state.gateway||(state.request&&state.request.gateway))||null;
+    if(origin===activeGw)renderGatewayTrust(origin,data);
+    if(state&&state.pending.some(p=>p.custody===origin)){drawn='';refresh().catch(()=>{})}
+  }catch(e){
+    const fallback={configured:true,origin,https:origin.startsWith('https://'),reachable:false,signature_verified:false,error:e.message};
+    gatewayInfoCache.set(origin,{data:fallback,expiresAt:Date.now()+30000});
+    const activeGw=state&&(state.gateway||(state.request&&state.request.gateway))||null;
+    if(origin===activeGw)renderGatewayTrust(origin,fallback);
+  }finally{
+    gatewayInfoPending.delete(origin);
+  }
+}
+async function downloadHistoryRecord(id){
+  try{
+    const r=await send('/history/download?id='+encodeURIComponent(id));
+    if(!r.ok){let msg=String(r.status);try{const j=await r.json();if(j.error)msg=j.error}catch{}throw Error(msg)}
+    const blob=await r.blob();
+    const u=URL.createObjectURL(blob);
+    const a=document.createElement('a');a.href=u;a.download=id+'.json';a.click();URL.revokeObjectURL(u);
+  }catch(e){say(e.message)}
+}
+function renderHistory(data){
+  const list=el('history-list'),count=el('history-count'),note=el('history-note');
+  list.replaceChildren();
+  const sessions=(data&&data.sessions)||[];
+  count.textContent=sessions.length?'('+sessions.length+')':'(none yet)';
+  if(data&&data.directory){
+    note.replaceChildren();
+    text(note,'span','Read-only signed records saved in ');
+    text(note,'code',data.directory);
+    text(note,'span',' from previous runs of guestpass expose. Past grants cannot be resumed after a restart.');
+  }
+  if(!sessions.length){text(list,'p','No previous session records found in this project folder.','empty');return}
+  for(const s of sessions){
+    const card=text(list,'article','','history-item');
+    const head=text(card,'div','','history-head');
+    text(head,'span',dateTime(s.started_at),'history-when');
+    const pillCls=!s.valid?'pill waiting':s.sealed?'pill active':'pill';
+    const pillTxt=!s.valid?'UNVERIFIED':s.sealed?'SEALED':'INCOMPLETE';
+    text(head,'span',pillTxt,pillCls);
+    const guestTxt=s.guests&&s.guests.length?'Guests: '+s.guests.join(', '):'No guests admitted';
+    const callTxt=s.calls+(s.calls===1?' call':' calls')+(s.denied?' \u00b7 '+s.denied+(s.denied===1?' refusal':' refusals'):'');
+    const itemTxt=s.items+(s.items===1?' item':' items');
+    text(card,'p',guestTxt+' \u00b7 '+callTxt+' \u00b7 '+itemTxt,'history-meta');
+    text(card,'p',s.file,'history-file');
+    const actions=text(card,'div','','history-actions');
+    const dl=text(actions,'button','Download JSON','secondary');dl.type='button';dl.onclick=()=>downloadHistoryRecord(s.id);
+    if(s.valid&&typeof s.root==='string'&&/^[A-Za-z0-9_-]{40,48}$/.test(s.root)){
+      const cp=text(actions,'button','Copy verify command','secondary');cp.type='button';
+      cp.onclick=()=>{const cmd=verifyCommand(s.file,s.root,s.sealed);navigator.clipboard.writeText(cmd).then(()=>copied(cp,'Copied')).catch(()=>say('Select and copy the verify command by hand.'))};
+    }
+  }
+}
+async function loadHistory(){
+  if(historyLoading)return;
+  historyLoading=true;
+  try{const data=await api('/history');historyLoaded=true;renderHistory(data)}catch(e){el('history-count').textContent='';const list=el('history-list');list.replaceChildren();text(list,'p','Could not load past sessions: '+e.message,'empty')}finally{historyLoading=false}
+}
+let asked=0,shownAnswer=0;
+async function refresh(){const mine=++asked;const answer=await api('/state');if(mine<shownAnswer)return;shownAnswer=mine;state=answer;
+renderNever();
+// The project folder for this session, shown in the header and file picker.
+if(state.project&&state.project.root){el('where').textContent='YOUR SESSION · '+state.project.root;const note=el('root-note');note.hidden=false;note.replaceChildren();text(note,'span','Files are picked from ');text(note,'code',state.project.root);text(note,'span','. Nothing outside this folder can be added here. To share files from another folder, end this session and run guestpass expose there.')}el('offline').textContent='';items=new Map(state.manifest.items.map(i=>[i.id,i]));summary();
+if(state.evidence_path){el('storage-box').hidden=false;el('evidence-path').textContent=state.evidence_path}
+if(state.root){el('verify-box').hidden=false;const sealed=!!state.closed||ended;el('verify-cmd').textContent=verifyCommand(state.evidence_path||'guestpass-record.json',state.root,sealed)}
+const primaryGw=state.gateway||(state.request&&state.request.gateway)||null;
+const gwKey=String(primaryGw||'');
+const gwCached=primaryGw?gatewayInfoCache.get(primaryGw):null;
+if(gwKey!==gatewayInfoKey||(primaryGw&&(!gwCached||Date.now()>=gwCached.expiresAt))){gatewayInfoKey=gwKey;ensureGatewayInfo(primaryGw,true)}
+if(!historyLoaded)loadHistory();
+el('pilot').textContent=state.single_guest?'Support session for one application. One guest, and their guestpass cannot be passed on. After a restart, start a new session.':'';
+if(state.single_guest){el('depth').value='0';el('depth').disabled=true;el('invite').disabled=state.invitation_used;const field=el('minutes'),most=Math.max(1,minutes(state.deadline));field.max=most;if(Number(field.value)>most)field.value=most;syncPresets('duration-presets','minutes');const cfield=el('change-minutes');cfield.max=most;if(el('change').open&&Number(cfield.value)>most)cfield.value=most;syncPresets('change-duration-presets','change-minutes')}
+if(state.request){const q=state.request;el('share-step').textContent=q.trusted_label?'REQUEST · KNOWN KEY ('+q.trusted_label+')':'REQUEST';el('share-title').textContent=q.name+' asked for a guestpass';const custodyInfo=q.self_held?'Self-held key: direct P2P session (the bridge never holds this key or sees tool calls).':'Bridge-custodied request through '+q.gateway+'.';const trustInfo=q.trusted_label?' Key matches your trusted entry "'+q.trusted_label+'".':' The name is self-reported and unverified: continue only if you expect this request.';const wantInfo=q.want?' Requested hint: '+q.want+'.':'';el('share-lede').textContent=q.grant?'Approved. '+(q.self_held?'Their CLI received the direct P2P ticket.':'Their page now shows the guestpass.')+' You can end it under Who has access at any time.':custodyInfo+trustInfo+wantInfo+' Tick what they may use, set how long, and approve. Nothing is shared before that.';for(const id of ['name-row','depth-row','invite-only','invite','go-note'])el(id).hidden=true;el('fulfil').hidden=false;el('fulfil').disabled=!!q.grant||approving;el('fulfil').textContent=q.grant?'Approved':q.undelivered?'Send the approval again':'Approve this request'}
+const canAdd=!!state.can_add_items&&!ended;
+// The never-share list only narrows, so it stays within reach where nothing can be added. A support session offers no files or commands for it to cover.
+const canNever=!ended&&!state.single_guest;canAddNow=canAdd;el('add-bar').hidden=!canNever;if(!canNever)el('add-panel').hidden=true;el('tab-files').hidden=el('tab-commands').hidden=!canAdd;if(canNever&&!canAdd&&el('pane-never').hidden)showTab('never');el('toggle-add').textContent=addLabel(!el('add-panel').hidden);
+if(canAdd&&!rendered&&!state.manifest.items.length){el('add-panel').hidden=false;el('toggle-add').textContent=addLabel(true);loadBrowse('');loadSuggestions()}
+syncItems();
+if(lastInviteId&&!state.invitations.some(i=>i.id===lastInviteId)){el('result').hidden=true;lastInviteId=''}
+// The lists are redrawn only when what they show has changed, and then
+// keep the owner's place: the control in focus and what was opened.
+const now=JSON.stringify([state.pending,state.grants.map(g=>[g.grant.id,g.active,g.grant.expires]),state.invitations,state.events.map(e=>e.event.sequence),state.pending.map(answerable),state.invitations.map(i=>i.claim_by>Date.now()/1000),Math.floor(Date.now()/60000),(state.never||{}).items||[],state.replaced||[],state.changed||[],state.missing||[]]);if(now===drawn)return;drawn=now;
+const activeEl=document.activeElement;const held=activeEl&&activeEl.closest('[data-key]');const focus=held&&held.dataset.key;const selStart=activeEl&&activeEl.tagName==='INPUT'?activeEl.selectionStart:null;const selEnd=activeEl&&activeEl.tagName==='INPUT'?activeEl.selectionEnd:null;
+for(const id of ['pending','grants','invitations'])el(id).replaceChildren();
+const who=names();
+const pendingIds=new Set(state.pending.map(p=>p.id));for(const id of [...keyVerify.keys()])if(!pendingIds.has(id))keyVerify.delete(id);
+if(!state.pending.length)text(el('pending'),'p','Nobody is waiting. A guest appears here when they open their link.','empty');
+for(const p of state.pending){const d=text(el('pending'),'article','','person');const h=text(d,'div','','person-head');text(h,'h3',p.name);if(!answerable(p)){text(h,'span','EXPIRED','pill');scope(d,[...p.items]);text(d,'p','This request can no longer be approved: its time is up, or the access it came from has ended.','small');const a=text(d,'div','','actions');button(a,'Remove','deny',p.id,'secondary');continue}text(h,'span','WAITING','pill waiting');scope(d,[...p.items]);text(d,'p',(p.parent?'Passed on by '+(who[p.parent]||'another guest')+' · ':'')+'Access would last until '+clock(p.expires)+'.','small');const k=text(d,'div','','keycheck');text(k,'span',p.trusted_label?'THEIR KEY · KNOWN ('+p.trusted_label+')':'THEIR KEY','label');text(k,'code',p.holder);if(p.trusted_label){const tp=text(k,'span','Matches trusted key: '+p.trusted_label,'pill active');tp.style.display='inline-block';tp.style.marginBottom='8px'}let custodyNote='';if(p.custody){const matchNote=p.custody===primaryGw?'matches your configured bridge; self-reported by the claimant and not cryptographically bound to this key':'self-reported by the claimant; does not match your configured bridge';custodyNote='Their page shows this key. Ask them to read or send it to you, and approve only if it matches: a name is not proof of who someone is. Claim reports bridge custody at '+p.custody+' ('+matchNote+').'}else{custodyNote='Ask them to read or send you their key, and approve only if it matches: a name is not proof of who someone is.'}text(k,'p',custodyNote);const vrow=text(k,'div','','key-verify-row');const vinp=document.createElement('input');vinp.type='text';vinp.placeholder='Paste guest\u2019s key to check match\u2026';vinp.autocomplete='off';vinp.spellcheck=false;vinp.setAttribute('aria-label','Paste guest key to verify '+p.name);vinp.dataset.key='verify:'+p.id;vinp.value=keyVerify.get(p.id)||'';const badge=text(vrow,'span','','key-match');const updateMatch=()=>{const typed=vinp.value.trim();keyVerify.set(p.id,vinp.value);if(!typed){badge.hidden=true;badge.textContent='';badge.className='key-match';return}badge.hidden=false;const ok=typed===p.holder;badge.textContent=ok?'Keys match':'Does not match';badge.className='key-match '+(ok?'ok':'bad')};vinp.oninput=updateMatch;vrow.append(vinp,badge);updateMatch();const a=text(d,'div','','actions');button(a,'Approve','approve',p.id);button(a,'Refuse','deny',p.id,'secondary')}
+const grants=[...state.grants].sort((a,b)=>b.active-a.active);
+if(!grants.some(g=>g.active))text(el('grants'),'p','No one has access right now.','empty');
+const past=grants.some(g=>!g.active)?disclose(el('grants'),'past','Ended ('+grants.filter(g=>!g.active).length+')','past'):null;
+for(const {grant:g,active} of grants){const d=text(active?el('grants'):past,'article','','person'+(active?'':' ended'));const h=text(d,'div','','person-head');text(h,'h3',g.name);text(h,'span',active?'ACTIVE':'ENDED','pill'+(active?' active':''));scope(d,g.items);text(d,'p',(g.parent?'Passed on by '+(who[g.parent]||'another guest')+' · ':'')+(active?left(g.expires)+', until '+clock(g.expires):'No longer has access.'),'small');if(active){const a=text(d,'div','','actions');button(a,'End access','revoke',g.id,'secondary');if(!g.parent){const b=text(a,'button','Change access','secondary');b.dataset.key='change:'+g.id;b.onclick=()=>change(g)}}const more=disclose(d,'keys:'+g.id,'Keys and ids');text(more,'pre','Guestpass: '+g.id+'\nKey: '+g.holder+(g.trusted_label?'\nTrusted label: '+g.trusted_label:'')+(g.parent?'\nPassed on from: '+g.parent:''))}
+el('invitations-panel').hidden=!state.invitations.length;
+for(const i of state.invitations){const d=text(el('invitations'),'article','','person');const h=text(d,'div','','person-head');text(h,'h3',i.name);const live=i.claim_by>Date.now()/1000&&!state.closed&&!ended;text(h,'span',live?'NOT OPENED':'EXPIRED','pill');scope(d,i.items);text(d,'p',live?'The link works for another '+minutes(i.claim_by)+' min.':(state.closed||ended)?'This session has ended, so this link no longer works.':'This link was not opened in time and no longer works.','small');const a=text(d,'div','','actions');if(live){const showBtn=text(a,'button','Show pass & QR','secondary');showBtn.type='button';showBtn.dataset.key='show:'+i.id;showBtn.onclick=()=>reopenInvitation(i.id)}button(a,'Cancel this guestpass','cancel_invitation',i.id,'secondary')}
+renderEvents();
+if(focus){const again=[...document.querySelectorAll('[data-key]')].find(n=>n.dataset.key===focus);if(again){const target=again.tagName==='DETAILS'?again.querySelector('summary'):again;target.focus();if(target.tagName==='INPUT'&&selStart!=null)try{target.setSelectionRange(selStart,selEnd)}catch{}}}}
+function validMinutes(input){const raw=input.value.trim();if(!/^\d+$/.test(raw))return null;const n=Number(raw);const max=Number(input.max)||1440;return Number.isSafeInteger(n)&&n>=1&&n<=max?n:null}
+function change(g){const box=el('change-items');box.replaceChildren();picker(box,id=>g.items.includes(id));el('change-title').textContent='Change access for '+g.name;const most=state.single_guest?Math.max(1,minutes(state.deadline)):1440;const cfield=el('change-minutes');cfield.max=most;cfield.value=Math.min(15,most);syncPresets('change-duration-presets','change-minutes');el('change-error').textContent='';el('change-ok').onclick=()=>{const items=ticked(box);if(!items.length){el('change-error').textContent='Tick at least one item, or end their access instead.';return}const mins=validMinutes(cfield);if(mins===null){el('change-error').textContent='Enter a whole number of minutes between 1 and '+(Number(cfield.max)||1440)+'.';cfield.focus();return}el('change').close();action('reissue',g.id,{items,seconds:mins*60}).catch(()=>{})};el('change').showModal()}
+el('change-cancel').onclick=()=>el('change').close();
+// Where nothing can be added, the panel holds the never-share list alone.
+let canAddNow=false;
+function addLabel(open){return canAddNow?(open?'Hide file & command picker':'Add files, folders, or commands'):(open?'Hide your never-share list':'Your never-share list')}
+el('toggle-add').onclick=()=>{const show=el('add-panel').hidden;el('add-panel').hidden=!show;el('toggle-add').textContent=addLabel(show);if(show&&canAddNow){loadBrowse(browseDir);if(!suggestionsLoaded)loadSuggestions()}};
+function showTab(name){for(const tab of ['files','commands','never']){el('tab-'+tab).setAttribute('aria-selected',String(tab===name));el('pane-'+tab).hidden=tab!==name}if(name==='files')loadBrowse(browseDir);if(name==='commands'&&!suggestionsLoaded)loadSuggestions()}
+el('tab-files').onclick=()=>showTab('files');
+el('tab-never').onclick=()=>showTab('never');
+el('tab-commands').onclick=()=>showTab('commands');
+el('browse-up').onclick=()=>{if(browseData&&browseData.parent!=null)loadBrowse(browseData.parent)};
+el('browse-add-dir').onclick=()=>addDirPath(browseDir);
+el('folder-cancel').onclick=()=>el('folder').close();
+// The never-share list: shown as the session has it, added to from a row or by pattern.
+let drawnNever='';
+function renderNever(){const n=state.never;if(!n)return;const now=JSON.stringify(n.patterns)+n.file;if(now===drawnNever)return;drawnNever=now;el('never-file').textContent=n.file;el('never-file-2').textContent=n.file;const list=el('never-list');list.replaceChildren();if(!n.patterns.length)text(list,'li','Nothing is on your never-share list yet.','empty');for(const p of n.patterns)text(list,'li',p)}
+async function neverAdd(body,label){try{const r=await api('/action',{op:'never_add',...body});await refresh();if(canAddNow)loadBrowse(browseDir);setAddStatus((r.instead?r.instead+', where '+label+' leads,':label)+' is on your never-share list.');return true}catch(e){setAddStatus(e.message,true);return false}}
+function neverLink(row,path){const b=text(row,'button','Never share','never-link');b.type='button';b.onclick=()=>{el('never-what').replaceChildren();text(el('never-what'),'code',path);el('never-ok').onclick=()=>{el('never').close();neverAdd({path:path.replace(/\/$/,'')},path)};el('never').showModal()}}
+el('never-cancel').onclick=()=>el('never').close();
+el('never-add').onclick=()=>{const pattern=el('never-input').value.trim();if(!pattern)return setAddStatus('Type a pattern first.',true);neverAdd({pattern},pattern).then(done=>{if(done)el('never-input').value=''})};
+el('never-input').onkeydown=e=>{if(e.key==='Enter')el('never-add').click()};
+async function submitCmd(){const val=el('cmd-input').value.trim();if(!val)return;await addRun({command:val},val);if(!el('add-status').classList.contains('err'))el('cmd-input').value=''}
+el('cmd-add').onclick=()=>submitCmd();
+el('cmd-input').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();submitCmd()}};
+el('item-filter').oninput=applyItemFilter;
+el('all').onclick=()=>{const boxes=[...el('items').querySelectorAll('.item-block:not([hidden]) input[type=checkbox]:not(:disabled)')];const on=boxes.some(b=>!b.checked);for(const b of boxes)b.checked=on;updateSelectionUi()};
+for(const id of ['name','minutes']){el(id).addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();(el('fulfil').hidden?el('invite'):el('fulfil')).click()}})}
+for(const b of el('event-filters').querySelectorAll('button[data-filter]')){b.onclick=()=>{eventFilter=b.dataset.filter;for(const x of el('event-filters').querySelectorAll('button[data-filter]'))x.setAttribute('aria-pressed',String(x===b));if(state)renderEvents()}}
+wirePresets('duration-presets','minutes');
+wirePresets('change-duration-presets','change-minutes');
+// The pass shows what was just made: who for, what it gives, how long, and how to send it.
+function showPass(r,name,ids,minutesAsked,depth){const command='guestpass connect '+r.ticket;el('ticket').value=r.link||command;el('command').textContent=command;el('result-label').textContent=r.link?'READY TO SEND':'CLI GUESTPASS';el('pass-title').textContent=name?'Guestpass for '+name:'Guestpass';el('pass-story').textContent=r.link?'Send '+(name||'your guest')+' this link or QR code. It only lets them ask: nothing is shared until you approve them here.':'Send '+(name||'your guest')+' this command or QR code. Nothing is shared until you approve their key here. Start with --via https://guest.tenuo.ai for a browser link.';el('result-for').textContent=name||'Your guest';const ttl=r.ttl??minutesAsked*60,claimBy=r.claim_by??Math.min(Math.floor(Date.now()/1000)+900,state.deadline);const most=Math.min(Math.round(ttl/60),minutes(state.deadline));el('pass-valid').replaceChildren(document.createTextNode(most+' min'));text(el('pass-valid'),'small',state.deadline<claimBy+ttl?'after it is opened, and not past '+clock(state.deadline)+', when your session ends':'after it is opened');el('pass-open').replaceChildren(document.createTextNode(clock(claimBy)));text(el('pass-open'),'small',minutes(claimBy)+' min from now');el('pass-depth').textContent=['Not allowed','One step on','Two steps on'][depth]||depth+' steps on';const list=el('pass-items');list.replaceChildren();const shown=ids.slice(0,6);for(const id of shown){const i=item(id);if(!i)continue;const [,cls,what]=describe(i.target);const li=text(list,'li','');text(li,'span',cls==='read'?'Read':cls==='run'?'Run':'Use','verb');text(li,'span',what)}if(ids.length>shown.length)text(list,'li','and '+(ids.length-shown.length)+' more','more');el('copy').textContent=r.link?'Copy link':'Copy command';el('copy').dataset.label=el('copy').textContent;el('qr-caption').textContent=r.link?'Scan to open this guestpass on another device.':'Scan for the CLI connect command. Use --via for a browser link.';el('result').hidden=false;el('qr-box').hidden=true}
+async function renderPassQr(r){const target=r.link||('guestpass connect '+r.ticket);try{const q=await api('/action',{op:'qr',id:'',text:target});if(lastTicket===r.ticket)drawQr(q)}catch{}}
+async function reopenInvitation(id){try{const r=await api('/action',{op:'invitation_ticket',id});say('');lastTicket=r.ticket;lastInviteId=r.id||id;showPass(r,r.name,r.items||[],Math.round((r.ttl||900)/60),r.depth||0);renderPassQr(r);el('result').scrollIntoView({behavior:'smooth',block:'nearest'})}catch(e){say(e.message)}}
+el('pass-close').onclick=()=>{el('result').hidden=true;lastInviteId=''};
+el('history-details').ontoggle=()=>{if(el('history-details').open)loadHistory()};
+el('invite').onclick=async()=>{try{const items=ticked(el('items'));if(!items.length)return say('Tick at least one item first.');const name=el('name').value.trim();if(!name){el('name').focus();return say('Say who this guestpass is for: a name you will recognise when they ask for access.')}const minutesAsked=validMinutes(el('minutes'));if(minutesAsked===null){el('minutes').focus();return say('Enter a whole number of minutes between 1 and '+(Number(el('minutes').max)||1440)+'.')}const depth=Number(el('depth').value);const r=await action('invite','',{name,items,seconds:minutesAsked*60,depth});lastTicket=r.ticket;lastInviteId=r.id||'';showPass(r,name,items,minutesAsked,depth);await renderPassQr(r);el('result').scrollIntoView({behavior:'smooth',block:'nearest'})}catch{}};
+function drawQr(q){const c=el('qr'),quiet=4,cell=Math.max(1,Math.floor(c.width/(q.size+2*quiet))),pad=Math.floor((c.width-cell*q.size)/2),g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);g.fillStyle='#000';for(let y=0;y<q.size;y++)for(let x=0;x<q.size;x++)if(q.modules[y*q.size+x]==='1')g.fillRect(pad+x*cell,pad+y*cell,cell,cell);el('qr-box').hidden=false}
+el('fulfil').onclick=async()=>{const b=el('fulfil');approving=true;b.disabled=true;try{const items=ticked(el('items'));if(!items.length)throw Error('Tick at least one item first.');const minutesAsked=validMinutes(el('minutes'));if(minutesAsked===null){el('minutes').focus();throw Error('Enter a whole number of minutes between 1 and '+(Number(el('minutes').max)||1440)+'.')}await api('/action',{op:'fulfil',items,seconds:minutesAsked*60});say('');approving=false;await refresh()}catch(e){approving=false;say(e.message);b.disabled=false}};
+function copied(b,label){if(!b.dataset.label)b.dataset.label=b.textContent;clearTimeout(b._t);b.textContent=label;b._t=setTimeout(()=>{b.textContent=b.dataset.label},1600)}
+el('copy').onclick=()=>navigator.clipboard.writeText(el('ticket').value).then(()=>copied(el('copy'),'Copied')).catch(()=>say('Select the text and copy it by hand.'));
+el('copy-cmd').onclick=()=>{if(!lastTicket)return;navigator.clipboard.writeText('guestpass connect '+lastTicket).then(()=>copied(el('copy-cmd'),'Copied')).catch(()=>say('Select the command and copy it by hand.'))};
+el('copy-claude').onclick=()=>{if(!lastTicket)return;navigator.clipboard.writeText('guestpass connect '+lastTicket+' --claude').then(()=>copied(el('copy-claude'),'Copied')).catch(()=>say('Select the command and copy it by hand.'))};
+el('copy-verify').onclick=()=>navigator.clipboard.writeText(el('verify-cmd').textContent).then(()=>copied(el('copy-verify'),'Copied')).catch(()=>say('Select the command and copy it by hand.'));
+el('config').onclick=()=>{if(!lastTicket)return;const config=JSON.stringify({mcpServers:{guestpass:{command:'guestpass',args:['connect',lastTicket]}}},null,2);navigator.clipboard.writeText(config).then(()=>copied(el('config'),'Copied')).catch(()=>{el('command').textContent=config})};
+el('stop').onclick=()=>el('end').showModal();
+el('end-cancel').onclick=()=>el('end').close();
+el('end-ok').onclick=async()=>{el('end').close();try{await action('close','');ended=true;el('export').click();el('stop').disabled=true;el('stop').textContent='Session ended';say('Access has ended for everyone. Keep the record that just downloaded. This page still works for downloading it again; stop the command in the terminal when you are done.')}catch(e){say(e.message)}};
+el('export').onclick=async()=>{try{const v=await api('/evidence');const u=URL.createObjectURL(new Blob([JSON.stringify(v,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=u;a.download='guestpass-record.json';a.click();URL.revokeObjectURL(u)}catch(e){say(e.message)}};
+// Out of reach: the status says which of the three it is, and the buttons that need the session say the same when pressed.
+function apart(e){if(!e.kind){say(e.message);return}const timed=!!token&&!!state&&!state.closed&&!ended&&Date.now()/1000>=state.deadline;el('fact-status').textContent=e.kind==='key'?'No key':timed||(state&&(state.closed||ended))?'Ended':'Disconnected';el('fact-status').className='live over';el('fact-time').replaceChildren(document.createTextNode('–'));el('offline').textContent=e.message;if(el('message').textContent===e.message)say('')}
+refresh().catch(apart);
+setInterval(()=>refresh().catch(apart),1500);
+</script>
+</html>

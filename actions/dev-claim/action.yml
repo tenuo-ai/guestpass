@@ -1,0 +1,26 @@
+name: guestpass dev claim
+description: >
+  Pre-release test action. Builds guestpass from this repository and claims
+  the pass in a ticket as the calling workflow's bot. Runs no tools.
+inputs:
+  text:
+    description: Text containing a gp1 ticket, such as the triggering comment.
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: root
+      shell: bash
+      run: echo "dir=$(cd "$GITHUB_ACTION_PATH/../.." && pwd)" >> "$GITHUB_OUTPUT"
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: ${{ steps.root.outputs.dir }} -> target
+    - shell: bash
+      working-directory: ${{ steps.root.outputs.dir }}
+      run: cargo build --locked -p guestpass
+    - shell: bash
+      env:
+        GUESTPASS_TEXT: ${{ inputs.text }}
+        GUESTPASS_BIN: ${{ steps.root.outputs.dir }}/target/debug/guestpass
+        GUESTPASS_DEV: "1"
+      run: '"$GUESTPASS_BIN" dev claim --show-claims "$GUESTPASS_TEXT"'

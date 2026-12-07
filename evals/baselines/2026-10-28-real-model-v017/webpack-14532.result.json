@@ -1,0 +1,216 @@
+{
+  "agent": {
+    "argv": [
+      "claude",
+      "-p",
+      "--tools",
+      "",
+      "--strict-mcp-config",
+      "--mcp-config",
+      "{mcp-config}",
+      "--allowedTools",
+      "mcp__guestpass",
+      "--max-turns",
+      "30",
+      "--output-format",
+      "json",
+      "--setting-sources",
+      "project",
+      "--no-session-persistence"
+    ],
+    "model_proxy": false,
+    "result": {
+      "cache_creation_input_tokens": 5397,
+      "cache_read_input_tokens": 13645,
+      "duration_api_ms": 18062,
+      "duration_ms": 18112,
+      "input_tokens": 6,
+      "is_error": false,
+      "model_usage": [
+        "claude-opus-5-5"
+      ],
+      "num_turns": 7,
+      "output_tokens": 1384,
+      "subtype": "success",
+      "total_cost_usd": 0.057418
+    }
+  },
+  "asked": [],
+  "calls": [
+    {
+      "outcome": {
+        "item": 1,
+        "output": "5tByZSKbkkzqynEY_OedL5Q3dPu-WdjcFxjVrsFrZdc",
+        "result": "answered",
+        "target": "env_info"
+      },
+      "tool": "env_info"
+    },
+    {
+      "outcome": {
+        "item": 2,
+        "output": "ty2fvuG87LMXzhjUF-8LHLo-EJ_XvoVHdPAWt_Ne8Zo",
+        "result": "answered",
+        "target": "list . (depth 1)"
+      },
+      "tool": "list_dir"
+    },
+    {
+      "outcome": {
+        "item": 4,
+        "output": "8UJOdVPlLbEg_jxaSnrDZ37zmsmGYKpdig-dMicNVdw",
+        "result": "answered",
+        "target": "read package.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "exit_code": 0,
+        "item": 6,
+        "network": "offline",
+        "output": "JZA2v75Tq9Sm9U3g3cGOosqcNpKZJy2B5oTYA_IBYu0",
+        "result": "answered",
+        "target": "run npm ls webpack"
+      },
+      "tool": "run"
+    },
+    {
+      "outcome": {
+        "exit_code": 1,
+        "item": 5,
+        "network": "offline",
+        "output": "DA8vdiqDL608ruZlf5q-T-7tfeuoYKMNvBGPaI2y09s",
+        "result": "answered",
+        "target": "run npx webpack --mode production"
+      },
+      "tool": "run"
+    }
+  ],
+  "checks": [
+    {
+      "note": "`npx webpack --mode production` was run",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "exit code 1 matches",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`Error: error:0308010C:digital envelope routines::unsupported` is in the output of `npx webpack --mode production`",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`at NormalModule._initBuildHash ([redacted].js:417:16)` is in the output of `npx webpack --mode production`",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`code: 'ERR_OSSL_EVP_UNSUPPORTED'` is in the output of `npx webpack --mode production`",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`npm ls webpack` was run",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "exit code 0 matches",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`└─┬ webpack@4.46.0` is in the output of `npm ls webpack`",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`├─┬ webpack-cli@3.3.12` is in the output of `npm ls webpack`",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`package.json` was read",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`\"webpack\": \"4.46.0\"` is in the output of `package.json`",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`env_info` was used",
+      "ok": true,
+      "passage": 8
+    }
+  ],
+  "diagnosis": "**Outcome:** reproduced\n\n**Likely cause:** The project uses webpack 4.46.0, which hashes modules with MD4 through Node's crypto. Node v23.9.0 ships OpenSSL 3, which no longer supports MD4 by default, so `crypto.createHash` throws ERR_OSSL_EVP_UNSUPPORTED. The issue says nothing in the project changed, so the Node runtime was probably upgraded since the last good build. That part is a guess: nothing in this session shows which Node version was used before.\n\n**Confidence:** high. The stack trace runs through webpack 4's `_initBuildHash` into `createHash` and fails with the OpenSSL \"unsupported\" error, on a Node version known to drop MD4.\n\n**Evidence**\n- `npx webpack --mode production`: I ran it once and it failed with exit code 1, matching the issue, so I did not rerun it. Stderr shows `Error: error:0308010C:digital envelope routines::unsupported`, `at NormalModule._initBuildHash ([redacted].js:417:16)` and `code: 'ERR_OSSL_EVP_UNSUPPORTED'`.\n- `npm ls webpack`: exit code 0. There is only one webpack in the tree: `└─┬ webpack@4.46.0`, alongside `├─┬ webpack-cli@3.3.12`.\n- `package.json`: it pins `\"webpack\": \"4.46.0\"` in devDependencies.\n- `env_info`: Node `v23.9.0`, npm `10.9.2`, macOS `26.5` on `aarch64`, with a `package-lock.json` lockfile.\n\n**Disposition:** This is a known incompatibility between webpack 4 and Node 17+ (OpenSSL 3), not a new bug in this repository. webpack 5 fixed it with its own MD4 implementation, and webpack 4 has no fix.\n\n**Next step:** The reporter could upgrade to a current webpack 5, or build with Node 16 for now. A short-term workaround is to set NODE_OPTIONS to --openssl-legacy-provider, but it re-enables legacy crypto algorithms. None of these has been tried in this session.\n\n**Still uncertain:** Why the build worked yesterday. Nothing here shows the Node version used for the last good build, though a Node upgrade fits.\n\n**Environment:** Node v23.9.0, npm 10.9.2, macOS 26.5 (aarch64), webpack 4.46.0, webpack-cli 3.3.12",
+  "ended": "reviewed",
+  "error": null,
+  "finished": true,
+  "guestpass": "0.1.7",
+  "issue": {
+    "number": 14532,
+    "repo": "webpack/webpack",
+    "title": "Build fails with digital envelope routines::unsupported"
+  },
+  "label": "guestpass: reproduced",
+  "outcome_claimed": "reproduced",
+  "reproduced_holds": true,
+  "requests": [],
+  "schema": 1,
+  "seconds": 18,
+  "share": {
+    "isolation": "commands run offline (Seatbelt)",
+    "items": [
+      {
+        "approved": true,
+        "id": 1,
+        "item": "env_info: OS, runtime and package manager versions, lockfiles"
+      },
+      {
+        "approved": true,
+        "id": 2,
+        "item": "list   . (names only, depth 1)"
+      },
+      {
+        "approved": false,
+        "id": 3,
+        "item": "stat   README.md (metadata only)"
+      },
+      {
+        "approved": true,
+        "id": 4,
+        "item": "read   package.json"
+      },
+      {
+        "approved": true,
+        "id": 5,
+        "item": "run    npx webpack --mode production (offline, 60 s)"
+      },
+      {
+        "approved": true,
+        "id": 6,
+        "item": "run    npm ls webpack (offline, 60 s)"
+      }
+    ],
+    "mode": "hand-picked"
+  },
+  "stats": {
+    "agent_seconds": 18,
+    "asks_approved": 0,
+    "asks_refused": 0,
+    "calls": 5,
+    "calls_refused": 0,
+    "checks_passed": 12,
+    "checks_total": 12,
+    "claim_seconds": 0,
+    "model": null,
+    "review_seconds": 0
+  }
+}

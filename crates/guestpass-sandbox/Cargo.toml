@@ -1,0 +1,45 @@
+[package]
+name = "guestpass-sandbox"
+description = "OS sandbox for guestpass `run` items: offline by default, secret paths unreadable"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "guestpass-sandbox-exec"
+path = "src/bin/guestpass-sandbox-exec.rs"
+
+# Test helper for the conformance suite; never shipped.
+[[bin]]
+name = "sandbox-probe"
+path = "src/bin/sandbox-probe.rs"
+
+[dependencies]
+globset.workspace = true
+tempfile = "3"
+thiserror.workspace = true
+
+[dev-dependencies]
+regex = "1"
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.30", features = ["sched", "user", "fs", "mount", "process", "signal", "resource"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock = "0.4"
+libc = "0.2"
+seccompiler = "0.5"
+
+# Same as the workspace, except that `unsafe_code` is `deny` rather than
+# `forbid`: bringing up loopback in a new network namespace needs one ioctl
+# (linux.rs), and ending as a command did needs SIGPIPE's default action
+# back and a real-time signal raised (keeper.rs). These are the only
+# `#[allow(unsafe_code)]` in the workspace.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"

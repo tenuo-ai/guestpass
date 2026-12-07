@@ -1,0 +1,190 @@
+{
+  "agent": {
+    "argv": [
+      "/usr/local/bin/python3",
+      "evals/scripted_agent.py",
+      "{mcp-config}"
+    ],
+    "model_proxy": false,
+    "result": null
+  },
+  "asked": [],
+  "calls": [
+    {
+      "outcome": {
+        "item": 1,
+        "output": "oBvFwu7M80zYmM37p6SaNeDh3v6jY61LyESlLILljU8",
+        "result": "answered",
+        "target": "env_info"
+      },
+      "tool": "env_info"
+    },
+    {
+      "outcome": {
+        "item": 2,
+        "output": "6gCHr78dVTYVlCnwtJGrztTcVQFXoykQrztmrV-k9K0",
+        "result": "answered",
+        "target": "list . (depth 1)"
+      },
+      "tool": "list_dir"
+    },
+    {
+      "outcome": {
+        "item": 4,
+        "output": "7GHkq_OJ1sdaKtORsPpfxTwlGDb6OGOlz3rTBRGIdNY",
+        "result": "answered",
+        "target": "read package.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "exit_code": 126,
+        "item": 5,
+        "network": "offline",
+        "output": "miqs0aRniIAQmzr1bV7jL2d92YsfOCsg8q8T8qcY11c",
+        "result": "answered",
+        "target": "run npm run format"
+      },
+      "tool": "run"
+    },
+    {
+      "outcome": {
+        "exit_code": 0,
+        "item": 6,
+        "network": "offline",
+        "output": "A2GfQZ97lpGyTsUdAW36UY26RRJX3DZvXr14g8E-BWA",
+        "result": "answered",
+        "target": "run node node_modules/prettier/bin/prettier.cjs --version"
+      },
+      "tool": "run"
+    },
+    {
+      "outcome": {
+        "exit_code": 0,
+        "item": 7,
+        "network": "offline",
+        "output": "rUkYEntksu3eSL2Zh4VuQ9sWGSOqw-qON9hLjL22GXo",
+        "result": "answered",
+        "target": "run ls -l node_modules/prettier/bin"
+      },
+      "tool": "run"
+    }
+  ],
+  "checks": [
+    {
+      "note": "`env_info` was used",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`.` was listed",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`package.json` was read",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`npm run format` was run",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "exit code 126 matches",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`node node_modules/prettier/bin/prettier.cjs --version` was run",
+      "ok": true,
+      "passage": 9
+    },
+    {
+      "note": "exit code 0 matches",
+      "ok": true,
+      "passage": 9
+    },
+    {
+      "note": "`ls -l node_modules/prettier/bin` was run",
+      "ok": true,
+      "passage": 10
+    },
+    {
+      "note": "exit code 0 matches",
+      "ok": true,
+      "passage": 10
+    }
+  ],
+  "diagnosis": "**Outcome:** inconclusive\n\n**Likely cause:** Not diagnosed: this stand-in agent has no model.\n\n**Confidence:** low, nothing was analysed.\n\n**Evidence**\n- `env_info`: read.\n- `.`: read.\n- `package.json`: read.\n- `npm run format`: exit code 126.\n- `node node_modules/prettier/bin/prettier.cjs --version`: exit code 0.\n- `ls -l node_modules/prettier/bin`: exit code 0.\n\n**Disposition:** unclear.\n\n**Next step:** Run the suite with a real agent.\n\n**Still uncertain:** everything.\n\n**Environment:** not checked.",
+  "ended": "reviewed",
+  "error": null,
+  "finished": true,
+  "guestpass": "0.1.6",
+  "issue": {
+    "number": 15164,
+    "repo": "prettier/prettier",
+    "title": "node_modules/.bin/prettier: Permission denied"
+  },
+  "label": "guestpass: inconclusive",
+  "outcome_claimed": "inconclusive",
+  "reproduced_holds": true,
+  "requests": [],
+  "schema": 1,
+  "seconds": 3,
+  "share": {
+    "isolation": "commands run offline (Seatbelt)",
+    "items": [
+      {
+        "approved": true,
+        "id": 1,
+        "item": "env_info: OS, runtime and package manager versions, lockfiles"
+      },
+      {
+        "approved": true,
+        "id": 2,
+        "item": "list   . (names only, depth 1)"
+      },
+      {
+        "approved": false,
+        "id": 3,
+        "item": "stat   README.md (metadata only)"
+      },
+      {
+        "approved": true,
+        "id": 4,
+        "item": "read   package.json"
+      },
+      {
+        "approved": true,
+        "id": 5,
+        "item": "run    npm run format (offline, 60 s)"
+      },
+      {
+        "approved": true,
+        "id": 6,
+        "item": "run    node node_modules/prettier/bin/prettier.cjs --version (offline, 60 s)"
+      },
+      {
+        "approved": true,
+        "id": 7,
+        "item": "run    ls -l node_modules/prettier/bin (offline, 60 s)"
+      }
+    ],
+    "mode": "hand-picked"
+  },
+  "stats": {
+    "agent_seconds": 2,
+    "asks_approved": 0,
+    "asks_refused": 0,
+    "calls": 6,
+    "calls_refused": 0,
+    "checks_passed": 9,
+    "checks_total": 9,
+    "claim_seconds": 0,
+    "model": null,
+    "review_seconds": 0
+  }
+}

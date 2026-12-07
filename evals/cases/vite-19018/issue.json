@@ -1,0 +1,7 @@
+{
+  "repo": "vitejs/vite",
+  "number": 19018,
+  "title": "Fails to load config: Expected identifier but found \"import\"",
+  "body": "After reinstalling dependencies, `npm run build` fails before doing anything. My config is the default one and the same setup works in another project.\n\n```\nerror during build:\n(define name):1:0: ERROR: Expected identifier but found \"import\"\nfailed to load config from /…/vite.config.ts\n```\n\nVite 6.0.4, Node 23.",
+  "text": "rewritten"
+}

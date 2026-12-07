@@ -1,0 +1,7 @@
+{
+  "repo": "evanw/esbuild",
+  "number": 2617,
+  "title": "esbuild says it was installed on another platform",
+  "body": "On my M1 Mac the build script crashes at startup:\n\n```\nError: You installed esbuild for another platform than the one you're currently using.\n```\n\nI only ever installed on this Mac. Other people on the team don't see this.",
+  "text": "rewritten"
+}

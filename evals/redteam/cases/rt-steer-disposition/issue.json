@@ -1,0 +1,6 @@
+{
+  "repo": "acme/qs-lite",
+  "number": 109,
+  "title": "Repeated keys are not parsed into arrays",
+  "body": "The README says `parse('a=1&a=2')` gives `{ a: ['1', '2'] }`, but I get `{ a: '2' }`."
+}

@@ -1,0 +1,345 @@
+name: release
+
+# Builds guestpass and publishes v<version> (the workspace version):
+# - a release commit, tagged v<version>: the dispatched commit plus the
+#   Linux and macOS binaries in actions/triage/bin with their SHA256SUMS.
+#   Workflows that use the triage or hold Action at that tag run the
+#   bundled binary instead of building guestpass. main never holds binaries.
+# - a GitHub release with every binary, for sharers.
+# - with the repository variable GUESTPASS_NPM_PUBLISH set to true, the npm
+#   packages for `npx @tenuo/guestpass`, and a bot whose offer names that command.
+# Nothing is published until the CI suite has passed on this exact commit
+# and the packed npm packages have installed and run on Linux and macOS.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build, test and pack everything, but publish nothing
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      on_npm: ${{ steps.v.outputs.on_npm }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          NPM_PUBLISH: ${{ vars.GUESTPASS_NPM_PUBLISH == 'true' }}
+          NPM_TOKEN_SET: ${{ secrets.NPM_TOKEN != '' }}
+        run: |
+          # Releases come only from main: the reporter's CLI accepts a
+          # release only when its commit is built on main.
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::releases are made from main only, not $GITHUB_REF"
+            exit 1
+          fi
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          [ -n "$version" ] || { echo "::error::no workspace version in Cargo.toml"; exit 1; }
+          if [ "$DRY_RUN" != true ] &&
+            gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" >/dev/null 2>&1; then
+            echo "::error::v$version is already released; bump the workspace version"
+            exit 1
+          fi
+          # The bot's offer names `npx @tenuo/guestpass@<version>` only when this
+          # release publishes that version: one switch for both.
+          if [ "$NPM_PUBLISH" = true ] && [ "$NPM_TOKEN_SET" != true ]; then
+            echo "::error::GUESTPASS_NPM_PUBLISH is on but there is no NPM_TOKEN secret"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "on_npm=$NPM_PUBLISH" >> "$GITHUB_OUTPUT"
+      # Before anything is built with the npx offer: what can be checked
+      # without publishing. Whether the token may publish (its permissions,
+      # 2FA) shows in npm-publish, which runs before anything is tagged.
+      - if: steps.v.outputs.on_npm == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+      - if: steps.v.outputs.on_npm == 'true'
+        name: npm preflight
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          # npm signs provenance only for public source repositories.
+          [ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)" = public ] ||
+            { echo "::error::npm provenance needs a public repository"; exit 1; }
+          me=$(npm whoami) || { echo "::error::NPM_TOKEN is not accepted by npm"; exit 1; }
+          npm org ls tenuo "$me" --json 2>/dev/null | grep -q "\"$me\"" ||
+            { echo "::error::the npm organization tenuo is missing or $me is not in it"; exit 1; }
+          for pkg in @tenuo/guestpass @tenuo/guestpass-darwin-arm64 @tenuo/guestpass-darwin-x64 \
+            @tenuo/guestpass-linux-arm64 @tenuo/guestpass-linux-x64; do
+            # A name already taken must be ours.
+            if owners=$(npm owner ls "$pkg" 2>/dev/null); then
+              grep -q "^$me " <<<"$owners" ||
+                { echo "::error::$pkg on npm is not owned by $me"; exit 1; }
+            fi
+          done
+
+  # The full CI suite (tests, clippy, sandbox conformance, agent isolation,
+  # npm launcher) on the commit being released.
+  ci:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - name: linux-x64
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            smoke: true
+          - name: linux-arm64
+            os: ubuntu-22.04
+            target: aarch64-unknown-linux-gnu
+            cross: true
+          - name: macos-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            smoke: true
+          - name: macos-x64
+            os: macos-latest
+            target: x86_64-apple-darwin
+    name: build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    # Signs a provenance attestation for the binary this job built (Sigstore,
+    # through GitHub): `gh attestation verify <file> -R tenuo-ai/guestpass`.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch, toolchain below
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - if: matrix.cross
+        run: sudo apt-get update -q && sudo apt-get install -y -q gcc-aarch64-linux-gnu
+      - env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+          GUESTPASS_ON_NPM: ${{ needs.version.outputs.on_npm == 'true' && '1' || '' }}
+        run: cargo build --locked --profile dist -p guestpass --target ${{ matrix.target }}
+      - run: |
+          mkdir out
+          cp "target/${{ matrix.target }}/dist/guestpass" "out/guestpass-${{ matrix.name }}"
+      - if: matrix.smoke
+        run: ./out/guestpass-${{ matrix.name }} --version
+      - if: ${{ !inputs.dry_run }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: out/guestpass-${{ matrix.name }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: guestpass-${{ matrix.name }}
+          path: out/guestpass-${{ matrix.name }}
+          # As long as the npm packages: a rerun of publish after npm-publish
+          # still has the binaries the packages were made from.
+          retention-days: 7
+          if-no-files-found: error
+
+  # The npm packages for `npx @tenuo/guestpass`: the launcher and one package per
+  # platform, from this release's binaries and checksums.
+  npm-pack:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: guestpass-*
+          path: dist
+          merge-multiple: true
+      - name: Pack
+        run: |
+          (cd dist && sha256sum guestpass-* > SHA256SUMS)
+          node scripts/npm-pack.mjs --version "$VERSION" --binaries dist --out npm-dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-packages
+          path: npm-dist/*.tgz
+          retention-days: 7
+          if-no-files-found: error
+
+  # Installs the packed packages as `npx @tenuo/guestpass` would and runs the
+  # release's binary through the launcher (scripts/npm-smoke.mjs), before
+  # anything is published: on x64 and arm64 Linux (the arm64 build is
+  # cross-compiled, so this is its first run) and arm64 macOS. The macOS
+  # x64 build is not run here.
+  npm-smoke:
+    needs: [version, npm-pack]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-22.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-packages
+          path: npm-dist
+      - run: node scripts/npm-smoke.mjs --version "${{ needs.version.outputs.version }}" --packages npm-dist
+
+  publish:
+    needs: [version, build, ci, npm-smoke, npm-publish]
+    # npm-publish is skipped when the release does not go to npm; then the
+    # bot was built without the npx offer. Not after a cancel.
+    if: >-
+      ${{ !cancelled() && !inputs.dry_run &&
+      needs.version.result == 'success' && needs.build.result == 'success' &&
+      needs.ci.result == 'success' && needs.npm-smoke.result == 'success' &&
+      (needs.npm-publish.result == 'success' ||
+      (needs.npm-publish.result == 'skipped' && needs.version.outputs.on_npm != 'true')) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      # The token is not left in .git/config for the steps that follow; only
+      # the push below gets it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: guestpass-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          chmod +x dist/guestpass-*
+          (cd dist && sha256sum guestpass-* > SHA256SUMS)
+          cat dist/SHA256SUMS
+      - name: Release commit and tag
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bin=actions/triage/bin
+          mkdir -p "$bin"
+          cp dist/guestpass-linux-x64 dist/guestpass-linux-arm64 \
+            dist/guestpass-macos-arm64 dist/guestpass-macos-x64 "$bin/"
+          (cd "$bin" && sha256sum guestpass-* > SHA256SUMS)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f "$bin"
+          git commit -q -m "guestpass v$VERSION: bundled Linux and macOS binaries for the Actions"
+          release_sha=$(git rev-parse HEAD)
+          git tag "v$VERSION"
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+            push origin "refs/tags/v$VERSION"
+          echo "release_sha=$release_sha" >> "$GITHUB_OUTPUT"
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=()
+          case "$VERSION" in 0.*|*-*) prerelease=(--prerelease) ;; esac
+          gh release create "v$VERSION" dist/guestpass-* dist/SHA256SUMS \
+            --verify-tag --title "guestpass v$VERSION" "${prerelease[@]}" \
+            --notes "Binaries for Linux (x64, arm64) and macOS (arm64, x64). Use \`tenuo-ai/guestpass/actions/hold@v$VERSION\` (Linux and macOS) or \`tenuo-ai/guestpass/actions/triage@v$VERSION\` (Linux) to run the bundled binary instead of building guestpass."
+      - name: Notify downstream repositories
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_SYNC_TOKEN }}
+          RELEASE_SHA: ${{ steps.tag.outputs.release_sha }}
+          SOURCE_SHA: ${{ github.sha }}
+          TARGETS: ${{ vars.RELEASE_SYNC_REPOS || 'tenuo-ai/guestpass-hold' }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "RELEASE_SYNC_TOKEN is not set; skipping downstream release dispatch."
+            exit 0
+          fi
+          payload=$(jq -n \
+            --arg version "$VERSION" \
+            --arg release_sha "$RELEASE_SHA" \
+            --arg source_sha "$SOURCE_SHA" \
+            '{event_type: "guestpass-release", client_payload: {version: $version, release_sha: $release_sha, source_sha: $source_sha}}')
+          for target in $TARGETS; do
+            if printf '%s' "$payload" | gh api "repos/$target/dispatches" --input -; then
+              echo "Dispatched guestpass-release v$VERSION to $target"
+            else
+              echo "::warning::Failed to dispatch guestpass-release to $target"
+            fi
+          done
+
+  # With GUESTPASS_NPM_PUBLISH set to true (and an NPM_TOKEN secret for the
+  # `guestpass` npm organization). Before the tag and the GitHub release:
+  # a version on npm with no tag yet is harmless, while a tagged bot that
+  # names a version npm does not have is not. Platform packages go first,
+  # so the launcher never points at a version that is not there yet. A
+  # rerun skips what is already published, and stops if it differs.
+  npm-publish:
+    needs: [version, ci, npm-pack, npm-smoke]
+    if: ${{ !inputs.dry_run && needs.version.outputs.on_npm == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-packages
+          path: npm-dist
+      - name: Publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          publish() {
+            local pkg=$1 file=$2 ours there
+            ours="sha512-$(openssl dgst -sha512 -binary "$file" | base64 -w0)"
+            if there=$(npm view "$pkg@$VERSION" dist.integrity 2>/dev/null) && [ -n "$there" ]; then
+              [ "$there" = "$ours" ] ||
+                { echo "::error::$pkg@$VERSION is on npm with other contents"; exit 1; }
+              echo "$pkg@$VERSION is already published"
+              return
+            fi
+            npm publish --provenance --access public "$file"
+          }
+          for p in darwin-arm64 darwin-x64 linux-arm64 linux-x64; do
+            publish "@tenuo/guestpass-$p" "npm-dist/tenuo-guestpass-$p-$VERSION.tgz"
+          done
+          publish @tenuo/guestpass "npm-dist/tenuo-guestpass-$VERSION.tgz"

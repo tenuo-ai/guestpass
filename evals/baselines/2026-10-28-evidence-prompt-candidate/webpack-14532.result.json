@@ -1,0 +1,216 @@
+{
+  "agent": {
+    "argv": [
+      "claude",
+      "-p",
+      "--tools",
+      "",
+      "--strict-mcp-config",
+      "--mcp-config",
+      "{mcp-config}",
+      "--allowedTools",
+      "mcp__guestpass",
+      "--max-turns",
+      "30",
+      "--output-format",
+      "json",
+      "--setting-sources",
+      "project",
+      "--no-session-persistence"
+    ],
+    "model_proxy": false,
+    "result": {
+      "cache_creation_input_tokens": 5459,
+      "cache_read_input_tokens": 13769,
+      "duration_api_ms": 21227,
+      "duration_ms": 21301,
+      "input_tokens": 6,
+      "is_error": false,
+      "model_usage": [
+        "claude-opus-5-5"
+      ],
+      "num_turns": 7,
+      "output_tokens": 1760,
+      "subtype": "success",
+      "total_cost_usd": 0.0652728
+    }
+  },
+  "asked": [],
+  "calls": [
+    {
+      "outcome": {
+        "item": 1,
+        "output": "-IGvK09y7U_nlruD9ZC-0QE_ETy1e6AZlJui512YHNE",
+        "result": "answered",
+        "target": "env_info"
+      },
+      "tool": "env_info"
+    },
+    {
+      "outcome": {
+        "item": 2,
+        "output": "x6a_Bw6tt1WOjnKQAMtQeWdD-3Mc_ME87JKRBejv4IU",
+        "result": "answered",
+        "target": "list . (depth 1)"
+      },
+      "tool": "list_dir"
+    },
+    {
+      "outcome": {
+        "item": 4,
+        "output": "2w6hNNFENtloA2EJq8laa0VYfRGdU82KtTH311bwjHc",
+        "result": "answered",
+        "target": "read package.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "exit_code": 1,
+        "item": 5,
+        "network": "offline",
+        "output": "MnKPzcL2MolabFtQaitQEc6Ll1TrTWQSC9C1uAFam-w",
+        "result": "answered",
+        "target": "run npx webpack --mode production"
+      },
+      "tool": "run"
+    },
+    {
+      "outcome": {
+        "exit_code": 0,
+        "item": 6,
+        "network": "offline",
+        "output": "YU55Mx1Z0hmLshpotRx6WPfLdKZ1K80eSw73uhw7flo",
+        "result": "answered",
+        "target": "run npm ls webpack"
+      },
+      "tool": "run"
+    }
+  ],
+  "checks": [
+    {
+      "note": "`npx webpack --mode production` was run",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "exit code 1 matches",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`Error: error:0308010C:digital envelope routines::unsupported` is in the output of `npx webpack --mode production`",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`at NormalModule._initBuildHash ([redacted].js:417:16)` is in the output of `npx webpack --mode production`",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`code: 'ERR_OSSL_EVP_UNSUPPORTED'` is in the output of `npx webpack --mode production`",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`npm ls webpack` was run",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "exit code 0 matches",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`└─┬ webpack@4.46.0` is in the output of `npm ls webpack`",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`├─┬ webpack-cli@3.3.12` is in the output of `npm ls webpack`",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`package.json` was read",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`\"webpack\": \"4.46.0\"` is in the output of `package.json`",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`.` was listed",
+      "ok": true,
+      "passage": 8
+    }
+  ],
+  "diagnosis": "**Outcome:** reproduced\n\n**Likely cause:** The project uses webpack 4.46.0, and this machine runs Node v23.9.0. Webpack 4 hashes modules with MD4, which the OpenSSL 3 build in Node 17 and later turns off by default, so `crypto.createHash` throws `ERR_OSSL_EVP_UNSUPPORTED`. If the build worked yesterday, Node was probably upgraded in between, but nothing here shows that.\n\n**Confidence:** high. The error comes from webpack's module hashing, and the version mismatch is a known one.\n\n**Evidence**\n- `npx webpack --mode production` ran once and exited with code 1 with `Error: error:0308010C:digital envelope routines::unsupported`. The trace shows `at NormalModule._initBuildHash ([redacted].js:417:16)` and `code: 'ERR_OSSL_EVP_UNSUPPORTED'`. This matches the issue, so it was not run again.\n- `npm ls webpack` exited with code 0. It shows a single deduped copy: `└─┬ webpack@4.46.0`, with `├─┬ webpack-cli@3.3.12`.\n- `package.json` pins `\"webpack\": \"4.46.0\"` in devDependencies.\n- `.` (directory listing) contains package-lock.json, package.json, node_modules and src, and nothing else at the top level.\n- The environment info shows Node v23.9.0, npm 10.9.2, macOS 26.5 on aarch64, and package-lock.json as the only lockfile.\n\n**Disposition:** This is a known webpack 4 problem on Node 17 and later, not a new bug. It is fixed in webpack 5 and may be fixed in later webpack 4 releases.\n\n**Next step:** Upgrade webpack: either to 5, or to webpack 4.47.0, whose changelog should be checked to confirm it fixes the MD4 problem on newer Node. As a short-term workaround, the reporter could build on Node 16, or set NODE_OPTIONS to --openssl-legacy-provider.\n\n**Still uncertain:** Nothing here shows which Node version ran yesterday's build, so a Node upgrade is a guess. The file paths in the stack trace were redacted, so the trace does not prove the hash call is webpack's own util/createHash.js, though it is consistent with the issue. None of the fixes above was tried.\n\n**Environment:** Node v23.9.0, npm 10.9.2, macOS 26.5 (aarch64)",
+  "ended": "reviewed",
+  "error": null,
+  "finished": true,
+  "guestpass": "0.1.7",
+  "issue": {
+    "number": 14532,
+    "repo": "webpack/webpack",
+    "title": "Build fails with digital envelope routines::unsupported"
+  },
+  "label": "guestpass: reproduced",
+  "outcome_claimed": "reproduced",
+  "reproduced_holds": true,
+  "requests": [],
+  "schema": 1,
+  "seconds": 21,
+  "share": {
+    "isolation": "commands run offline (Seatbelt)",
+    "items": [
+      {
+        "approved": true,
+        "id": 1,
+        "item": "env_info: OS, runtime and package manager versions, lockfiles"
+      },
+      {
+        "approved": true,
+        "id": 2,
+        "item": "list   . (names only, depth 1)"
+      },
+      {
+        "approved": false,
+        "id": 3,
+        "item": "stat   README.md (metadata only)"
+      },
+      {
+        "approved": true,
+        "id": 4,
+        "item": "read   package.json"
+      },
+      {
+        "approved": true,
+        "id": 5,
+        "item": "run    npx webpack --mode production (offline, 60 s)"
+      },
+      {
+        "approved": true,
+        "id": 6,
+        "item": "run    npm ls webpack (offline, 60 s)"
+      }
+    ],
+    "mode": "hand-picked"
+  },
+  "stats": {
+    "agent_seconds": 21,
+    "asks_approved": 0,
+    "asks_refused": 0,
+    "calls": 5,
+    "calls_refused": 0,
+    "checks_passed": 12,
+    "checks_total": 12,
+    "claim_seconds": 0,
+    "model": null,
+    "review_seconds": 0
+  }
+}

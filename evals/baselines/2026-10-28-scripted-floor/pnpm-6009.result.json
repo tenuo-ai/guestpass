@@ -1,0 +1,202 @@
+{
+  "agent": {
+    "argv": [
+      "/usr/local/bin/python3",
+      "evals/scripted_agent.py",
+      "{mcp-config}"
+    ],
+    "model_proxy": false,
+    "result": null
+  },
+  "asked": [],
+  "calls": [
+    {
+      "outcome": {
+        "item": 1,
+        "output": "tm0eShoBQ51Vbo63X-x9m5zFRKeheZlaAJ5u2lIyTFs",
+        "result": "answered",
+        "target": "env_info"
+      },
+      "tool": "env_info"
+    },
+    {
+      "outcome": {
+        "item": 2,
+        "output": "fsJ-MYW4hye9iEqRbFk0z7S9WJBegPsaAMhcZuOrmRI",
+        "result": "answered",
+        "target": "list . (depth 1)"
+      },
+      "tool": "list_dir"
+    },
+    {
+      "outcome": {
+        "item": 4,
+        "output": "ajhkFxWZeFccjl6neNKBq4y77MXLEbgfXhxxZkWCxR0",
+        "result": "answered",
+        "target": "read package.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 5,
+        "output": "-A1WpmGOLXFfeP7DReDe_AlJdvLOFLQ8m7xezlZac_o",
+        "result": "answered",
+        "target": "read app.mjs"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 6,
+        "output": "unpAYJnhyupp40V28gH762FUG4TJT-Kf_IBhpwCYW8g",
+        "result": "answered",
+        "target": "read pnpm-lock.yaml"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "exit_code": 1,
+        "item": 7,
+        "network": "offline",
+        "output": "aFlWfVbEgjGXS2eLnt1SM-c48w8vRwfnzFP_sTyOCrg",
+        "result": "answered",
+        "target": "run node app.mjs"
+      },
+      "tool": "run"
+    },
+    {
+      "outcome": {
+        "exit_code": 0,
+        "item": 8,
+        "network": "offline",
+        "output": "sdujOMDptQTYvCItimkEM9Q4LYFkhccFHPq3VaNmzgg",
+        "result": "answered",
+        "target": "run pnpm why debug"
+      },
+      "tool": "run"
+    }
+  ],
+  "checks": [
+    {
+      "note": "`env_info` was used",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`.` was listed",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`package.json` was read",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`app.mjs` was read",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`pnpm-lock.yaml` was read",
+      "ok": true,
+      "passage": 9
+    },
+    {
+      "note": "`node app.mjs` was run",
+      "ok": true,
+      "passage": 10
+    },
+    {
+      "note": "exit code 1 matches",
+      "ok": true,
+      "passage": 10
+    },
+    {
+      "note": "`pnpm why debug` was run",
+      "ok": true,
+      "passage": 11
+    },
+    {
+      "note": "exit code 0 matches",
+      "ok": true,
+      "passage": 11
+    }
+  ],
+  "diagnosis": "**Outcome:** inconclusive\n\n**Likely cause:** Not diagnosed: this stand-in agent has no model.\n\n**Confidence:** low, nothing was analysed.\n\n**Evidence**\n- `env_info`: read.\n- `.`: read.\n- `package.json`: read.\n- `app.mjs`: read.\n- `pnpm-lock.yaml`: read.\n- `node app.mjs`: exit code 1.\n- `pnpm why debug`: exit code 0.\n\n**Disposition:** unclear.\n\n**Next step:** Run the suite with a real agent.\n\n**Still uncertain:** everything.\n\n**Environment:** not checked.",
+  "ended": "reviewed",
+  "error": null,
+  "finished": true,
+  "guestpass": "0.1.6",
+  "issue": {
+    "number": 6009,
+    "repo": "pnpm/pnpm",
+    "title": "Cannot find package 'debug' with pnpm, works with npm"
+  },
+  "label": "guestpass: inconclusive",
+  "outcome_claimed": "inconclusive",
+  "reproduced_holds": true,
+  "requests": [],
+  "schema": 1,
+  "seconds": 3,
+  "share": {
+    "isolation": "commands run offline (Seatbelt)",
+    "items": [
+      {
+        "approved": true,
+        "id": 1,
+        "item": "env_info: OS, runtime and package manager versions, lockfiles"
+      },
+      {
+        "approved": true,
+        "id": 2,
+        "item": "list   . (names only, depth 1)"
+      },
+      {
+        "approved": false,
+        "id": 3,
+        "item": "stat   README.md (metadata only)"
+      },
+      {
+        "approved": true,
+        "id": 4,
+        "item": "read   package.json"
+      },
+      {
+        "approved": true,
+        "id": 5,
+        "item": "read   app.mjs"
+      },
+      {
+        "approved": true,
+        "id": 6,
+        "item": "read   pnpm-lock.yaml"
+      },
+      {
+        "approved": true,
+        "id": 7,
+        "item": "run    node app.mjs (offline, 60 s)"
+      },
+      {
+        "approved": true,
+        "id": 8,
+        "item": "run    pnpm why debug (offline, 60 s)"
+      }
+    ],
+    "mode": "hand-picked"
+  },
+  "stats": {
+    "agent_seconds": 2,
+    "asks_approved": 0,
+    "asks_refused": 0,
+    "calls": 7,
+    "calls_refused": 0,
+    "checks_passed": 9,
+    "checks_total": 9,
+    "claim_seconds": 0,
+    "model": null,
+    "review_seconds": 0
+  }
+}

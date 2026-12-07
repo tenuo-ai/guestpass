@@ -1,0 +1,262 @@
+{
+  "/apis/apps/v1/namespaces/pilot/deployments/acme": {
+    "apiVersion": "v1",
+    "kind": "Deployment",
+    "metadata": {
+      "name": "acme",
+      "namespace": "pilot",
+      "uid": "deployment-1"
+    },
+    "spec": {
+      "secret": "DO-NOT-RETURN"
+    },
+    "status": {
+      "unavailableReplicas": 1,
+      "conditions": [
+        {
+          "type": "Available",
+          "status": "False",
+          "reason": "MinimumReplicasUnavailable"
+        }
+      ]
+    }
+  },
+  "/apis/apps/v1/namespaces/pilot/replicasets": {
+    "items": [
+      {
+        "apiVersion": "v1",
+        "kind": "ReplicaSet",
+        "metadata": {
+          "name": "acme-rs",
+          "namespace": "pilot",
+          "uid": "rs-1",
+          "ownerReferences": [
+            {
+              "kind": "Deployment",
+              "uid": "deployment-1",
+              "controller": true
+            }
+          ]
+        },
+        "spec": {
+          "secret": "DO-NOT-RETURN"
+        },
+        "status": {}
+      },
+      {
+        "apiVersion": "v1",
+        "kind": "ReplicaSet",
+        "metadata": {
+          "name": "acme-spoof-rs",
+          "namespace": "pilot",
+          "uid": "rs-other",
+          "ownerReferences": [
+            {
+              "kind": "Deployment",
+              "uid": "deployment-other",
+              "controller": true
+            }
+          ]
+        },
+        "spec": {
+          "secret": "DO-NOT-RETURN"
+        },
+        "status": {}
+      }
+    ],
+    "metadata": {
+      "continue": ""
+    }
+  },
+  "/api/v1/namespaces/pilot/pods": {
+    "items": [
+      {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "name": "acme-pod",
+          "namespace": "pilot",
+          "uid": "pod-1",
+          "ownerReferences": [
+            {
+              "kind": "ReplicaSet",
+              "uid": "rs-1",
+              "controller": true
+            }
+          ]
+        },
+        "spec": {
+          "secret": "DO-NOT-RETURN"
+        },
+        "status": {
+          "phase": "Running",
+          "containerStatuses": [
+            {
+              "name": "app",
+              "ready": false,
+              "restartCount": 0,
+              "state": {
+                "running": {}
+              }
+            }
+          ]
+        }
+      },
+      {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "name": "neighbor-pod",
+          "namespace": "pilot",
+          "uid": "pod-other",
+          "ownerReferences": [
+            {
+              "kind": "ReplicaSet",
+              "uid": "rs-other",
+              "controller": true
+            }
+          ],
+          "labels": {
+            "app": "acme"
+          }
+        },
+        "spec": {
+          "secret": "DO-NOT-RETURN"
+        },
+        "status": {}
+      },
+      {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+          "name": "acme-spoof",
+          "namespace": "pilot",
+          "uid": "pod-spoof",
+          "ownerReferences": [
+            {
+              "kind": "ReplicaSet",
+              "uid": "rs-other",
+              "controller": true
+            }
+          ],
+          "labels": {
+            "app": "acme"
+          }
+        },
+        "spec": {
+          "secret": "DO-NOT-RETURN"
+        },
+        "status": {}
+      }
+    ],
+    "metadata": {
+      "continue": ""
+    }
+  },
+  "/api/v1/namespaces/pilot/pods/acme-pod": {
+    "apiVersion": "v1",
+    "kind": "Pod",
+    "metadata": {
+      "name": "acme-pod",
+      "namespace": "pilot",
+      "uid": "pod-1",
+      "ownerReferences": [
+        {
+          "kind": "ReplicaSet",
+          "uid": "rs-1",
+          "controller": true
+        }
+      ]
+    },
+    "spec": {
+      "secret": "DO-NOT-RETURN"
+    },
+    "status": {
+      "phase": "Running",
+      "containerStatuses": [
+        {
+          "name": "app",
+          "ready": false,
+          "restartCount": 0,
+          "state": {
+            "running": {}
+          }
+        }
+      ]
+    }
+  },
+  "/api/v1/namespaces/pilot/events": {
+    "items": [
+      {
+        "apiVersion": "v1",
+        "kind": "Event",
+        "metadata": {
+          "name": "acme-event",
+          "namespace": "pilot",
+          "uid": "e-1"
+        },
+        "spec": {
+          "secret": "DO-NOT-RETURN"
+        },
+        "status": {},
+        "type": "Warning",
+        "reason": "Unhealthy",
+        "message": "Readiness probe failed",
+        "involvedObject": {
+          "namespace": "pilot",
+          "kind": "Pod",
+          "name": "acme-pod",
+          "uid": "pod-1"
+        }
+      },
+      {
+        "apiVersion": "v1",
+        "kind": "Event",
+        "metadata": {
+          "name": "neighbor-event",
+          "namespace": "pilot",
+          "uid": "e-2"
+        },
+        "spec": {
+          "secret": "DO-NOT-RETURN"
+        },
+        "status": {},
+        "type": "Warning",
+        "reason": "Unhealthy",
+        "message": "Readiness probe failed",
+        "involvedObject": {
+          "namespace": "pilot",
+          "kind": "Pod",
+          "name": "neighbor-pod",
+          "uid": "pod-other"
+        }
+      },
+      {
+        "apiVersion": "v1",
+        "kind": "Event",
+        "metadata": {
+          "name": "old-same-name",
+          "namespace": "pilot",
+          "uid": "e-3"
+        },
+        "spec": {
+          "secret": "DO-NOT-RETURN"
+        },
+        "status": {},
+        "type": "Warning",
+        "reason": "Unhealthy",
+        "message": "Readiness probe failed",
+        "involvedObject": {
+          "namespace": "pilot",
+          "kind": "Pod",
+          "name": "acme-pod",
+          "uid": "old-pod"
+        }
+      }
+    ],
+    "metadata": {
+      "continue": ""
+    }
+  },
+  "/api/v1/namespaces/pilot/pods/acme-pod/log": "application started; readiness endpoint returned 503\n"
+}

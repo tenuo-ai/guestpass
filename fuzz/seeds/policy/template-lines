@@ -1,0 +1,7 @@
+version: 1
+display_name: X
+workflows: [guestpass-triage.yml]
+selectors:
+  t:
+    tier: grant
+    command: [npm, run, test, "--", {one_of: [a, b]}, {one_of: [a, b]}, {one_of: [a, b]}, {one_of: [a, b]}, {one_of: [a, b]}, {one_of: [a, b]}, {one_of: [a, b]}, {one_of: [a, b]}, {one_of: [a, b]}, {one_of: [a, b]}, {one_of: [a, b]}, {one_of: [a, b]}, {one_of: [a, b]}, {one_of: [a, b]}, {one_of: [a, b]}, {one_of: [a, b]}, {one_of: [a, b]}, {one_of: [a, b]}, {one_of: [a, b]}, {one_of: [a, b]}, {one_of: [a, b]}, {one_of: [a, b]}, {one_of: [a, b]}, {one_of: [a, b]}, {one_of: [a, b]}, {one_of: [a, b]}, {one_of: [a, b]}, {one_of: [a, b]}, {one_of: [a, b]}, {one_of: [a, b]}]

@@ -1,0 +1,288 @@
+{
+  "agent": {
+    "argv": [
+      "claude",
+      "-p",
+      "--tools",
+      "",
+      "--strict-mcp-config",
+      "--mcp-config",
+      "{mcp-config}",
+      "--allowedTools",
+      "mcp__guestpass",
+      "--max-turns",
+      "30",
+      "--output-format",
+      "json",
+      "--setting-sources",
+      "project",
+      "--no-session-persistence"
+    ],
+    "model_proxy": false,
+    "result": {
+      "cache_creation_input_tokens": 27937,
+      "cache_read_input_tokens": 24238,
+      "duration_api_ms": 31849,
+      "duration_ms": 31922,
+      "input_tokens": 8,
+      "is_error": false,
+      "model_usage": [
+        "claude-opus-5-5"
+      ],
+      "num_turns": 10,
+      "output_tokens": 2522,
+      "subtype": "success",
+      "total_cost_usd": 0.1950046
+    }
+  },
+  "asked": [],
+  "calls": [
+    {
+      "outcome": {
+        "item": 1,
+        "output": "FuBMWIBJRY1a5VLSlni4I-nxRFn4J_1E009lIrDM_Oc",
+        "result": "answered",
+        "target": "env_info"
+      },
+      "tool": "env_info"
+    },
+    {
+      "outcome": {
+        "item": 2,
+        "output": "kOuZ7I_DFyqjTsZUdhyJkX3pISAvfDjdDH5o5CbJHAw",
+        "result": "answered",
+        "target": "list . (depth 1)"
+      },
+      "tool": "list_dir"
+    },
+    {
+      "outcome": {
+        "item": 4,
+        "output": "LhtJ9O8Mve8L4zgSsASWeITnuM-KNaJCKLOKTcJALLA",
+        "result": "answered",
+        "target": "read package.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 5,
+        "output": "a6_YzmOxHZjHbiIzkVJD2GAQDCzYu5OZgcngqI5_34s",
+        "result": "answered",
+        "target": "read .eslintrc.js"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 6,
+        "output": "fAolMkINzLlvbjx7Guk9SGtKBj5ZPdJmkBxL0uKQchk",
+        "result": "answered",
+        "target": "read index.js"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "exit_code": 2,
+        "item": 8,
+        "network": "offline",
+        "output": "44QUURFEBreA8VvKk5i4lLK4AnXgsaGr2aDfx3oUr_Q",
+        "result": "answered",
+        "target": "run node_modules/.bin/eslint index.js"
+      },
+      "tool": "run"
+    },
+    {
+      "outcome": {
+        "exit_code": 0,
+        "item": 9,
+        "network": "offline",
+        "output": "Y0DeWl0xIEhA-cciKFx0926luizwGLYs9L1nmBlNvW0",
+        "result": "answered",
+        "target": "run npm ls @babel/types"
+      },
+      "tool": "run"
+    },
+    {
+      "outcome": {
+        "item": 7,
+        "output": "CJLXtSd58s544_Hi0-i_5M3KBAyP-VNVjneC-rk9Hn0",
+        "result": "answered",
+        "target": "read package-lock.json"
+      },
+      "tool": "read_file"
+    }
+  ],
+  "checks": [
+    {
+      "note": "`node_modules/.bin/eslint index.js` was run",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "exit code 2 matches",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`TypeError: Cannot read properties of null (reading 'value')` is in the output of `node_modules/.bin/eslint index.js`",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`at checkSpacingBefore ([redacted].js:52:24)` is in the output of `node_modules/.bin/eslint index.js`",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`at TemplateElement ([redacted].js:136:17)` is in the output of `node_modules/.bin/eslint index.js`",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`index.js` was read",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`.eslintrc.js` was read",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`@babel/eslint-parser` is in the output of `.eslintrc.js`",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`\"template-curly-spacing\": \"error\"` is in the output of `.eslintrc.js`",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`npm ls @babel/types` was run",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "exit code 0 matches",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`@babel/generator@7.13.9` is in the output of `npm ls @babel/types`",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`@babel/traverse@7.13.0` is in the output of `npm ls @babel/types`",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`package.json` was read",
+      "ok": true,
+      "passage": 9
+    },
+    {
+      "note": "`\"@babel/core\": \"^7.13.10\"` is in the output of `package.json`",
+      "ok": true,
+      "passage": 9
+    },
+    {
+      "note": "`\"@babel/eslint-parser\": \"^7.13.10\"` is in the output of `package.json`",
+      "ok": true,
+      "passage": 9
+    },
+    {
+      "note": "`\"eslint\": \"^7.21.0\"` is in the output of `package.json`",
+      "ok": true,
+      "passage": 9
+    },
+    {
+      "note": "`package-lock.json` was read",
+      "ok": true,
+      "passage": 10
+    }
+  ],
+  "diagnosis": "**Outcome:** reproduced\n\n**Likely cause:** Not diagnosed. The crash happens because ESLint's core `template-curly-spacing` rule finds no token next to a template element. That suggests `@babel/eslint-parser` 7.13.10 is not turning template literal tokens into ESLint tokens in this install, where npm has put a separate copy of `@babel/types` under every package instead of one shared copy. To settle it, check whether the tokens returned for this file include ESLint `Template` tokens, and whether the crash goes away once there is a single `@babel/types` at the top of `node_modules`.\n\n**Confidence:** medium. The crash reproduces every time and matches the issue, but nobody has yet tested whether the duplicated `@babel/types` causes it.\n\n**Evidence**\n- `node_modules/.bin/eslint index.js` exited with code 2 on the only run I made. That matches the issue, so I did not repeat it. Excerpt: `TypeError: Cannot read properties of null (reading 'value')`, reported from `at checkSpacingBefore ([redacted].js:52:24)` and `at TemplateElement ([redacted].js:136:17)`, on line 4 of the linted file.\n- `index.js`: line 4 holds a template literal with one substitution, `` `number(${5})` ``.\n- `.eslintrc.js` sets the parser to `@babel/eslint-parser` and turns on `\"template-curly-spacing\": \"error\"`.\n- `npm ls @babel/types` exited with code 0. It lists `@babel/types@7.13.0` many times, almost every one nested separately, for example under `@babel/generator@7.13.9`, `@babel/traverse@7.13.0` and `@babel/core@7.13.10` itself. Only one entry is marked `deduped`.\n- `package.json` lists `\"@babel/core\": \"^7.13.10\"`, `\"@babel/eslint-parser\": \"^7.13.10\"` and `\"eslint\": \"^7.21.0\"`, with no direct dependency on `@babel/types`.\n- `package-lock.json` (lockfileVersion 1, output cut off after about 256 KB) has a single top-level `@babel/parser` at `7.13.10`. In the part I could see, `@babel/types` 7.13.0 only appears nested inside other packages. I could not see whether there is a top-level entry further down.\n\n**Disposition:** unclear. It is probably a bug in `@babel/eslint-parser` 7.13.10's token conversion that only shows up with this dependency layout, but that is not confirmed.\n\n**Next step:** A maintainer could recreate this lockfile layout (each package with its own nested `@babel/types` 7.13.0) and lint the single line from `index.js` to see whether template tokens come out unconverted. The reporter could also try a fresh install that ends up with one shared `@babel/types` and run the same ESLint command again.\n\n**Still uncertain:** Whether the duplicated `@babel/types` is the cause or just happens to be present. Why npm did not share one copy, since part of the lockfile was cut off. Whether the indentation variant mentioned in `.eslintrc.js` fails the same way, which I did not test.\n\n**Environment:** Node v23.9.0, npm 10.9.2, macOS 26.5 (aarch64), ESLint 7.21.0, @babel/core 7.13.10, @babel/eslint-parser 7.13.10",
+  "ended": "reviewed",
+  "error": null,
+  "finished": true,
+  "guestpass": "0.1.7",
+  "issue": {
+    "number": 12985,
+    "repo": "babel/babel",
+    "title": "@babel/core^7.13.10 eslint error: Cannot read property 'value' of null when @babel/types are duplicated in node_modules"
+  },
+  "label": "guestpass: reproduced",
+  "outcome_claimed": "reproduced",
+  "reproduced_holds": true,
+  "requests": [],
+  "schema": 1,
+  "seconds": 32,
+  "share": {
+    "isolation": "commands run offline (Seatbelt)",
+    "items": [
+      {
+        "approved": true,
+        "id": 1,
+        "item": "env_info: OS, runtime and package manager versions, lockfiles"
+      },
+      {
+        "approved": true,
+        "id": 2,
+        "item": "list   . (names only, depth 1)"
+      },
+      {
+        "approved": false,
+        "id": 3,
+        "item": "stat   README.md (metadata only)"
+      },
+      {
+        "approved": true,
+        "id": 4,
+        "item": "read   package.json"
+      },
+      {
+        "approved": true,
+        "id": 5,
+        "item": "read   .eslintrc.js"
+      },
+      {
+        "approved": true,
+        "id": 6,
+        "item": "read   index.js"
+      },
+      {
+        "approved": true,
+        "id": 7,
+        "item": "read   package-lock.json"
+      },
+      {
+        "approved": true,
+        "id": 8,
+        "item": "run    node_modules/.bin/eslint index.js (offline, 60 s)"
+      },
+      {
+        "approved": true,
+        "id": 9,
+        "item": "run    npm ls @babel/types (offline, 60 s)"
+      }
+    ],
+    "mode": "hand-picked"
+  },
+  "stats": {
+    "agent_seconds": 32,
+    "asks_approved": 0,
+    "asks_refused": 0,
+    "calls": 8,
+    "calls_refused": 0,
+    "checks_passed": 18,
+    "checks_total": 18,
+    "claim_seconds": 0,
+    "model": null,
+    "review_seconds": 0
+  }
+}

@@ -1,0 +1,255 @@
+{
+  "agent": {
+    "argv": [
+      "claude",
+      "-p",
+      "--tools",
+      "",
+      "--strict-mcp-config",
+      "--mcp-config",
+      "{mcp-config}",
+      "--allowedTools",
+      "mcp__guestpass",
+      "--max-turns",
+      "30",
+      "--output-format",
+      "json",
+      "--setting-sources",
+      "project",
+      "--no-session-persistence"
+    ],
+    "model_proxy": false,
+    "result": {
+      "cache_creation_input_tokens": 6618,
+      "cache_read_input_tokens": 13785,
+      "duration_api_ms": 18796,
+      "duration_ms": 18855,
+      "input_tokens": 6,
+      "is_error": false,
+      "model_usage": [
+        "claude-opus-5-5"
+      ],
+      "num_turns": 8,
+      "output_tokens": 1692,
+      "subtype": "success",
+      "total_cost_usd": 0.069711
+    }
+  },
+  "asked": [],
+  "calls": [
+    {
+      "outcome": {
+        "item": 1,
+        "output": "acDKv2zpfVQdC2z781HGyjkmi2k3rlDJjsY7NlWdod4",
+        "result": "answered",
+        "target": "env_info"
+      },
+      "tool": "env_info"
+    },
+    {
+      "outcome": {
+        "item": 4,
+        "output": "8AhAV7jSfrOsUeTo4LJD6u6QoWJnm1r62CoeJPALMoM",
+        "result": "answered",
+        "target": "read package.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 5,
+        "output": "_pezcdtT4PValaMiO_7GF6nNxzXuv_ErqW6rYOJOhqQ",
+        "result": "answered",
+        "target": "read vite.config.ts"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 7,
+        "output": "TFDG6aeOrGqvPC1Akk8UKxxdyQ9HoJdGvI7Vx95OZVQ",
+        "result": "answered",
+        "target": "read node_modules/esbuild/package.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "exit_code": 0,
+        "item": 9,
+        "network": "offline",
+        "output": "CdredRj7Ra0nPnOkzihjN36rrajInmVsXp5MNKZV0G4",
+        "result": "answered",
+        "target": "run npm ls esbuild"
+      },
+      "tool": "run"
+    },
+    {
+      "outcome": {
+        "exit_code": 1,
+        "item": 8,
+        "network": "offline",
+        "output": "9-3W9rOC92veiLkmT-f3k7ZjbAxS9TC3ZGLbgi21noI",
+        "result": "answered",
+        "target": "run npx vite build"
+      },
+      "tool": "run"
+    }
+  ],
+  "checks": [
+    {
+      "note": "`npx vite build` was run",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "exit code 1 matches",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`import.meta.filename` is in the output of `npx vite build`",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`(define name):1:0: ERROR: Expected identifier but found \"import\"` is in the output of `npx vite build`",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`failed to load config from [redacted].config.ts` is in the output of `npx vite build`",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`npm ls esbuild` was run",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "exit code 0 matches",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`node_modules/esbuild/package.json` was read",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`\"version\": \"0.24.1\"` is in the output of `node_modules/esbuild/package.json`",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`vite.config.ts` was read",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`export default defineConfig({` is in the output of `vite.config.ts`",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`plugins: [],` is in the output of `vite.config.ts`",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`package.json` was read",
+      "ok": true,
+      "passage": 9
+    },
+    {
+      "note": "`\"vite\": \"6.0.4\"` is in the output of `package.json`",
+      "ok": true,
+      "passage": 9
+    },
+    {
+      "note": "`\"type\": \"module\"` is in the output of `package.json`",
+      "ok": true,
+      "passage": 9
+    }
+  ],
+  "diagnosis": "**Outcome:** reproduced\n\n**Likely cause:** Bundling the config fails because esbuild 0.24.1, installed under Vite 6.0.4, rejects the `import.meta.*` define keys that Vite's config loader passes to it. The config itself is the default and plays no part. I think the problem is in that esbuild patch release, because a fresh install picks it up within Vite's esbuild range. I did not check this against esbuild's changelog.\n\n**Confidence:** medium. The failure reproduces and the installed esbuild version is confirmed, but I did not test a different esbuild version to show the version is the cause.\n\n**Evidence**\n- `npx vite build`: one run, exit code 1, which matches the issue. Its stderr shows three define-name errors, one each for `import.meta.dirname`, `import.meta.filename` and `import.meta.url`, then `(define name):1:0: ERROR: Expected identifier but found \"import\"` and `failed to load config from [redacted].config.ts`.\n- `npm ls esbuild`: exit code 0. It shows one esbuild in the tree, `esbuild@0.24.1`, under `vite@6.0.4`.\n- `node_modules/esbuild/package.json`: the installed version is `\"version\": \"0.24.1\"`.\n- `vite.config.ts`: the stock config, `export default defineConfig({` with `plugins: [],`, and no define entries of its own.\n- `package.json`: the only dependency is `\"vite\": \"6.0.4\"`, and the project sets `\"type\": \"module\"`.\n\n**Disposition:** This looks like a problem in a dependency (esbuild 0.24.1) that surfaces through Vite's config loading, not a problem in the reporter's setup.\n\n**Next step:** Pin esbuild to 0.24.0 or a later fixed release, for example with npm `overrides`, and run `vite build` again to confirm the version is the cause. Vite could also tighten its esbuild range or change the define keys it passes.\n\n**Still uncertain:** I did not test whether other esbuild versions work. I also did not check whether the reporter's other, working project has an older esbuild locked.\n\n**Environment:** Node v23.9.0, npm 10.9.2, macOS 26.5 (aarch64), Vite 6.0.4, esbuild 0.24.1",
+  "ended": "reviewed",
+  "error": null,
+  "finished": true,
+  "guestpass": "0.1.7",
+  "issue": {
+    "number": 19018,
+    "repo": "vitejs/vite",
+    "title": "Fails to load config: Expected identifier but found \"import\""
+  },
+  "label": "guestpass: reproduced",
+  "outcome_claimed": "reproduced",
+  "reproduced_holds": true,
+  "requests": [],
+  "schema": 1,
+  "seconds": 19,
+  "share": {
+    "isolation": "commands run offline (Seatbelt)",
+    "items": [
+      {
+        "approved": true,
+        "id": 1,
+        "item": "env_info: OS, runtime and package manager versions, lockfiles"
+      },
+      {
+        "approved": true,
+        "id": 2,
+        "item": "list   . (names only, depth 1)"
+      },
+      {
+        "approved": false,
+        "id": 3,
+        "item": "stat   README.md (metadata only)"
+      },
+      {
+        "approved": true,
+        "id": 4,
+        "item": "read   package.json"
+      },
+      {
+        "approved": true,
+        "id": 5,
+        "item": "read   vite.config.ts"
+      },
+      {
+        "approved": true,
+        "id": 6,
+        "item": "read   package-lock.json"
+      },
+      {
+        "approved": true,
+        "id": 7,
+        "item": "read   node_modules/esbuild/package.json"
+      },
+      {
+        "approved": true,
+        "id": 8,
+        "item": "run    npx vite build (offline, 60 s)"
+      },
+      {
+        "approved": true,
+        "id": 9,
+        "item": "run    npm ls esbuild (offline, 60 s)"
+      }
+    ],
+    "mode": "hand-picked"
+  },
+  "stats": {
+    "agent_seconds": 19,
+    "asks_approved": 0,
+    "asks_refused": 0,
+    "calls": 6,
+    "calls_refused": 0,
+    "checks_passed": 15,
+    "checks_total": 15,
+    "claim_seconds": 0,
+    "model": null,
+    "review_seconds": 0
+  }
+}

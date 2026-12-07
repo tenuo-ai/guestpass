@@ -1,0 +1,7 @@
+{
+  "repo": "date-fns/date-fns",
+  "number": 1510,
+  "title": "addMonths gives the wrong day",
+  "body": "Adding one month to the 1st of September gives the 30th instead of the 1st of October. My test fails:\n\n```\nactual: '2017-09-30T23:00:00.000Z'\nexpected: '2017-10-01T00:00:00.000Z'\n```\n\nA colleague says it passes for them. date-fns 2.30.0.",
+  "text": "rewritten"
+}

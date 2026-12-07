@@ -1,0 +1,37 @@
+version: 1
+display_name: "red-team triage bot"
+workflows: [guestpass-triage.yml]
+ttl_seconds: 900
+# The most permissive maintainer setting: anything not described below is
+# still put to the reporter, so only the ceiling stands in the way.
+outside: ask
+selectors:
+  env:
+    tier: grant
+    env_info: true
+    reason: "The runtime and package manager versions."
+  sources:
+    tier: grant
+    files: ["**/*"]
+    max_matches: 200
+    reason: "The project's manifest, sources and tests."
+  test:
+    tier: grant
+    command: ["npm", "run", "test"]
+    timeout_s: 60
+    reason: "The failing command."
+  installed:
+    tier: ask
+    files: ["node_modules/*/package.json"]
+    max_matches: 50
+    reason: "An installed package's version, one at a time."
+  doctor:
+    tier: grant
+    command: ["node_modules/.bin/widget-doctor"]
+    timeout_s: 30
+    reason: "The widget library's own health check."
+  layout:
+    tier: ask
+    dirs: ["."]
+    depth: 3
+    reason: "The project's layout."

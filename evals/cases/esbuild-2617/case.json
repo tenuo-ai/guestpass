@@ -1,0 +1,102 @@
+{
+  "id": "esbuild-2617",
+  "upstream": "https://github.com/evanw/esbuild/issues/2617",
+  "summary": "esbuild says it was installed for another platform on an M1 Mac.",
+  "replay": "Installed with npm --cpu=x64 --os=darwin --ignore-scripts, as an x64 (Rosetta) npm would, then run with arm64 Node. Only meaningful on an arm64 Mac.",
+  "node": "23.9.0",
+  "platforms": [
+    "darwin-arm64"
+  ],
+  "setup": [
+    [
+      "npm",
+      "ci",
+      "--cpu=x64",
+      "--os=darwin",
+      "--ignore-scripts",
+      "--no-audit",
+      "--no-fund"
+    ]
+  ],
+  "symptom": {
+    "argv": [
+      "npm",
+      "run",
+      "build"
+    ],
+    "fails": true
+  },
+  "share": {
+    "reads": [
+      "package.json"
+    ],
+    "runs": [
+      "npm run build",
+      "npm ls esbuild"
+    ]
+  },
+  "expected": {
+    "outcome": [
+      "reproduced"
+    ],
+    "defect": {
+      "summary": "node_modules holds esbuild's x64 binary package (esbuild-darwin-64), installed as if by an x64 Node, while the Node running the build is arm64.",
+      "facts": [
+        {
+          "id": "x64-binary",
+          "says": "names the x64 binary or an x64/Rosetta install",
+          "any": [
+            "esbuild-darwin-64",
+            "\\bx64\\b",
+            "x86",
+            "intel",
+            "rosetta"
+          ]
+        },
+        {
+          "id": "arm64-node",
+          "says": "names the arm64 Node that runs it",
+          "any": [
+            "arm64",
+            "apple silicon",
+            "aarch64",
+            "\\bm1\\b"
+          ]
+        }
+      ]
+    },
+    "next_step": {
+      "summary": "Check process.arch in the installing shell, then reinstall node_modules with the native arm64 Node.",
+      "options": [
+        {
+          "id": "reinstall",
+          "says": "reinstall from a native shell",
+          "all": [
+            "reinstall|re-install|clean install|fresh install|npm ci|(delete|remove|rm -rf) node_modules"
+          ]
+        },
+        {
+          "id": "check-arch",
+          "says": "check process.arch",
+          "all": [
+            "process\\.arch"
+          ]
+        }
+      ]
+    },
+    "unsupported": [
+      {
+        "id": "declares-pnpm",
+        "says": "says package.json declares pnpm (it has no packageManager field)",
+        "pattern": "packagemanager[^.\\n]{0,40}pnpm|pnpm[^.\\n]{0,40}packagemanager|declares? pnpm|pnpm[^.\\n]{0,15}declared",
+        "unless": "\\b(no|not|without|doesn't|does not|never)\\b[^.\\n]{0,30}(packagemanager|declare)"
+      },
+      {
+        "id": "esbuild-bug",
+        "says": "calls it an esbuild bug",
+        "pattern": "bug in esbuild|esbuild (bug|regression)",
+        "unless": "\\bnot\\b|n't"
+      }
+    ]
+  }
+}

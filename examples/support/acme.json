@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "application": "Acme operator troubleshooting",
+  "namespace": "acme",
+  "deployment": "acme-operator",
+  "seconds": 1800,
+  "allow_logs": false
+}

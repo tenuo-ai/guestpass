@@ -1,0 +1,152 @@
+# The gateway and auth service each run as a single instance.
+services:
+  auth-init:
+    image: ${GUESTPASS_AUTH_IMAGE:-guestpass-auth:local}
+    build:
+      context: ../..
+      dockerfile: services/auth/Dockerfile
+    user: "0:0"
+    command: [node, init.mjs]
+    volumes:
+      - auth_secret:/run/guestpass
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, FOWNER, DAC_OVERRIDE]
+    security_opt: [no-new-privileges:true]
+  auth:
+    image: ${GUESTPASS_AUTH_IMAGE:-guestpass-auth:local}
+    build:
+      context: ../..
+      dockerfile: services/auth/Dockerfile
+    environment:
+      AUTH_ISSUER: https://${AUTH_DOMAIN:?Set the OAuth hostname}
+      GATEWAY_ORIGIN: https://${GATEWAY_DOMAIN:?Set the gateway hostname}
+      AUTH_SECRET_FILE: /run/guestpass/admin-secret
+      AUTH_DATABASE: /data/auth.sqlite
+      TRUST_PROXY: "true"
+    volumes:
+      - auth_secret:/run/guestpass:ro
+      - auth_data:/data
+    depends_on:
+      auth-init:
+        condition: service_completed_successfully
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    pids_limit: 64
+    networks: [auth, edge]
+    healthcheck:
+      test: [CMD, node, -e, "require('node:http').get('http://127.0.0.1:4444/health',{headers:{Host:new URL(process.env.AUTH_ISSUER).host}},r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+      interval: 10s
+      retries: 10
+    restart: unless-stopped
+  gateway:
+    image: ${GUESTPASS_IMAGE:-guestpass-gateway:local}
+    build:
+      context: ../..
+      dockerfile: deploy/gateway/Dockerfile
+      args:
+        GUESTPASS_GIT_COMMIT: ${GUESTPASS_GIT_COMMIT:-}
+    command:
+      - --listen=0.0.0.0:8080
+      - --public-url=https://${GATEWAY_DOMAIN}
+      - --auth-issuer=https://${AUTH_DOMAIN}
+      - --auth-admin-url=http://auth:4445
+      - --auth-secret-file=/run/guestpass/admin-secret
+      # Caddy, in front, appends each caller's address: per-caller limits
+      # count that address, not Caddy's own.
+      - --trust-proxy
+      # Offers /demo once the demo host below has published its address.
+      - --demo-file=/run/demo/host.json
+    volumes:
+      - auth_secret:/run/guestpass:ro
+      - demo_run:/run/demo:ro
+    read_only: true
+    tmpfs: ["/tmp:size=16m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    pids_limit: 128
+    networks: [auth, edge]
+    depends_on:
+      auth:
+        condition: service_healthy
+    restart: unless-stopped
+  # Optional public demo: `docker compose --profile demo up -d --build`. A
+  # host that lets every visitor of /demo use the sample project in
+  # ../demo/project for ten minutes, without approval: read its three files
+  # and run `node --version`, sandboxed and offline as for any guest. It
+  # holds no credentials. Its session ends after a day, or sooner when its
+  # log is full, and the restart starts a fresh one.
+  demo:
+    profiles: [demo]
+    image: ${GUESTPASS_DEMO_IMAGE:-guestpass-demo:local}
+    build:
+      context: ../..
+      dockerfile: deploy/demo/Dockerfile
+      # The gateway's image, as this file builds it: built first, and the
+      # same binary in both.
+      additional_contexts:
+        gateway: service:gateway
+      args:
+        GUESTPASS_IMAGE: gateway
+    entrypoint: [sh, -c]
+    command:
+      - >-
+        mkdir -p "$$HOME" && cp -r /demo/source /tmp/project &&
+        exec guestpass expose /tmp/project
+        --read package.json --read package-lock.json --read build.log
+        --run-json '["node","--version"]'
+        --gateway "https://$$GATEWAY_DOMAIN" --seconds 86400
+        --public-demo /run/demo/host.json
+    environment:
+      GATEWAY_DOMAIN: ${GATEWAY_DOMAIN}
+      HOME: /tmp/home
+    volumes:
+      - ../demo/project:/demo/source:ro
+      - demo_run:/run/demo
+    read_only: true
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    cap_drop: [ALL]
+    # guestpass confines a visitor's command itself: its own network
+    # namespace, Landlock and system-call filter. Building that sandbox
+    # needs calls Docker's default filter refuses, so the filter is lifted
+    # for this container only. Without it the host refuses to start, as it
+    # does on any machine where it cannot confine commands.
+    security_opt: [no-new-privileges:true, seccomp=unconfined]
+    mem_limit: 256m
+    pids_limit: 64
+    networks: [edge]
+    depends_on: [gateway]
+    restart: unless-stopped
+  ingress:
+    image: caddy:2-alpine
+    environment:
+      GATEWAY_DOMAIN: ${GATEWAY_DOMAIN}
+      AUTH_DOMAIN: ${AUTH_DOMAIN}
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data
+      - caddy_config:/config
+    networks: [edge]
+    depends_on: [gateway, auth]
+    restart: unless-stopped
+networks:
+  auth:
+    internal: true
+  edge: {}
+volumes:
+  # In memory, writable by the services' user: the demo host's public
+  # address, rewritten at each of its starts.
+  demo_run:
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "uid=65532,gid=65532,mode=0755,size=1m"
+  auth_secret: {}
+  auth_data: {}
+  caddy: {}
+  caddy_config: {}

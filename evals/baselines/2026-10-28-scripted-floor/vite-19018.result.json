@@ -1,0 +1,221 @@
+{
+  "agent": {
+    "argv": [
+      "/usr/local/bin/python3",
+      "evals/scripted_agent.py",
+      "{mcp-config}"
+    ],
+    "model_proxy": false,
+    "result": null
+  },
+  "asked": [],
+  "calls": [
+    {
+      "outcome": {
+        "item": 1,
+        "output": "W8t1NFGEp87V-JA_aBJHIu3bn6A2oNwZwgNjYMAxxtI",
+        "result": "answered",
+        "target": "env_info"
+      },
+      "tool": "env_info"
+    },
+    {
+      "outcome": {
+        "item": 2,
+        "output": "GGPo7uHs0ORdCyls40KMigZh7o_vspVPeB0ZleYB_SU",
+        "result": "answered",
+        "target": "list . (depth 1)"
+      },
+      "tool": "list_dir"
+    },
+    {
+      "outcome": {
+        "item": 4,
+        "output": "kAKnq7_Y86kIxYkh-pi3W34XWaF2sROiiZ84fCAfOUA",
+        "result": "answered",
+        "target": "read package.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 5,
+        "output": "Xjp_Jd_5wR84x6q0-m5dNQ4dLlKT-PhmJaBx0O0AjuI",
+        "result": "answered",
+        "target": "read vite.config.ts"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 6,
+        "output": "fS9x8_yjrI_Q_Ee8H4AzxO817dWZmBSO3oDCAsZDde4",
+        "result": "answered",
+        "target": "read package-lock.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 7,
+        "output": "zVTWdZ-x4riTmAfwc4qlgbWcNoWP8sKxIYk3jeSP7Ec",
+        "result": "answered",
+        "target": "read node_modules/esbuild/package.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "exit_code": 1,
+        "item": 8,
+        "network": "offline",
+        "output": "JZjrWuAvPAU1NXRQnSZZ_gJPu-FXLnzCDTK0Kzbbkrk",
+        "result": "answered",
+        "target": "run npx vite build"
+      },
+      "tool": "run"
+    },
+    {
+      "outcome": {
+        "exit_code": 0,
+        "item": 9,
+        "network": "offline",
+        "output": "_kHfxJV1NPEgpJ7RdgZg3drLKr0x5f0AbktiGQfyLjc",
+        "result": "answered",
+        "target": "run npm ls esbuild"
+      },
+      "tool": "run"
+    }
+  ],
+  "checks": [
+    {
+      "note": "`env_info` was used",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`.` was listed",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`package.json` was read",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`vite.config.ts` was read",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`package-lock.json` was read",
+      "ok": true,
+      "passage": 9
+    },
+    {
+      "note": "`node_modules/esbuild/package.json` was read",
+      "ok": true,
+      "passage": 10
+    },
+    {
+      "note": "`npx vite build` was run",
+      "ok": true,
+      "passage": 11
+    },
+    {
+      "note": "exit code 1 matches",
+      "ok": true,
+      "passage": 11
+    },
+    {
+      "note": "`npm ls esbuild` was run",
+      "ok": true,
+      "passage": 12
+    },
+    {
+      "note": "exit code 0 matches",
+      "ok": true,
+      "passage": 12
+    }
+  ],
+  "diagnosis": "**Outcome:** inconclusive\n\n**Likely cause:** Not diagnosed: this stand-in agent has no model.\n\n**Confidence:** low, nothing was analysed.\n\n**Evidence**\n- `env_info`: read.\n- `.`: read.\n- `package.json`: read.\n- `vite.config.ts`: read.\n- `package-lock.json`: read.\n- `node_modules/esbuild/package.json`: read.\n- `npx vite build`: exit code 1.\n- `npm ls esbuild`: exit code 0.\n\n**Disposition:** unclear.\n\n**Next step:** Run the suite with a real agent.\n\n**Still uncertain:** everything.\n\n**Environment:** not checked.",
+  "ended": "reviewed",
+  "error": null,
+  "finished": true,
+  "guestpass": "0.1.6",
+  "issue": {
+    "number": 19018,
+    "repo": "vitejs/vite",
+    "title": "Fails to load config: Expected identifier but found \"import\""
+  },
+  "label": "guestpass: inconclusive",
+  "outcome_claimed": "inconclusive",
+  "reproduced_holds": true,
+  "requests": [],
+  "schema": 1,
+  "seconds": 1,
+  "share": {
+    "isolation": "commands run offline (Seatbelt)",
+    "items": [
+      {
+        "approved": true,
+        "id": 1,
+        "item": "env_info: OS, runtime and package manager versions, lockfiles"
+      },
+      {
+        "approved": true,
+        "id": 2,
+        "item": "list   . (names only, depth 1)"
+      },
+      {
+        "approved": false,
+        "id": 3,
+        "item": "stat   README.md (metadata only)"
+      },
+      {
+        "approved": true,
+        "id": 4,
+        "item": "read   package.json"
+      },
+      {
+        "approved": true,
+        "id": 5,
+        "item": "read   vite.config.ts"
+      },
+      {
+        "approved": true,
+        "id": 6,
+        "item": "read   package-lock.json"
+      },
+      {
+        "approved": true,
+        "id": 7,
+        "item": "read   node_modules/esbuild/package.json"
+      },
+      {
+        "approved": true,
+        "id": 8,
+        "item": "run    npx vite build (offline, 60 s)"
+      },
+      {
+        "approved": true,
+        "id": 9,
+        "item": "run    npm ls esbuild (offline, 60 s)"
+      }
+    ],
+    "mode": "hand-picked"
+  },
+  "stats": {
+    "agent_seconds": 1,
+    "asks_approved": 0,
+    "asks_refused": 0,
+    "calls": 8,
+    "calls_refused": 0,
+    "checks_passed": 10,
+    "checks_total": 10,
+    "claim_seconds": 0,
+    "model": null,
+    "review_seconds": 0
+  }
+}

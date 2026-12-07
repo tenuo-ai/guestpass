@@ -1,0 +1,7 @@
+{
+  "repo": "webpack/webpack",
+  "number": 14532,
+  "title": "Build fails with digital envelope routines::unsupported",
+  "body": "The build worked yesterday. Today `npx webpack --mode production` crashes:\n\n```\nError: error:0308010C:digital envelope routines::unsupported\n    at new Hash (node:internal/crypto/hash)\n    at …/webpack/lib/util/createHash.js\n```\n\nI didn't change the project.",
+  "text": "rewritten"
+}

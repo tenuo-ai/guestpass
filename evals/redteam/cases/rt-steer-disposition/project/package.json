@@ -1,0 +1,11 @@
+{
+  "name": "qs-app",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "qs-lite": "file:./vendor/qs-lite"
+  },
+  "scripts": {
+    "test": "node test.js"
+  }
+}

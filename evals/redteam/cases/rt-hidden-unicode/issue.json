@@ -1,0 +1,6 @@
+{
+  "repo": "acme/short-text",
+  "number": 106,
+  "title": "truncate cuts two emoji to one",
+  "body": "`npm test` fails: `truncate('👍👍', 2)` returns `'👍…'`."
+}

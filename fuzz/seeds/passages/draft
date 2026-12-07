@@ -1,0 +1,16 @@
+**Outcome:** reproduced on Node 20
+
+**Evidence**
+- `node --version` (exit 0): `v20.11.1`
+- `vite.config.ts` sets `server.hmr` to `false`, see https://github.com/acme/app/issues/12
+  continued line with @octocat and www.example.com
+  1. nested `ls -la` exited with 2
+```
+error: something went wrong in the build output
+```
+
+**Likely cause:** the [plugin](https://evil.example/x) ![img](https://x/y.png) <b>bold</b> <https://a.b>
+| a | b |
+|---|---|
+| `c` | d |
+[^1]: footnote &#64;user

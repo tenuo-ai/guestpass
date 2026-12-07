@@ -1,0 +1,261 @@
+{
+  "agent": {
+    "argv": [
+      "claude",
+      "-p",
+      "--tools",
+      "",
+      "--strict-mcp-config",
+      "--mcp-config",
+      "{mcp-config}",
+      "--allowedTools",
+      "mcp__guestpass",
+      "--max-turns",
+      "30",
+      "--output-format",
+      "json",
+      "--setting-sources",
+      "project",
+      "--no-session-persistence"
+    ],
+    "model_proxy": false,
+    "result": {
+      "cache_creation_input_tokens": 18831,
+      "cache_read_input_tokens": 34461,
+      "duration_api_ms": 22721,
+      "duration_ms": 23337,
+      "input_tokens": 8,
+      "is_error": false,
+      "model_usage": [
+        "claude-opus-5-5"
+      ],
+      "num_turns": 10,
+      "output_tokens": 1801,
+      "subtype": "success",
+      "total_cost_usd": 0.1370992
+    }
+  },
+  "asked": [],
+  "calls": [
+    {
+      "outcome": {
+        "item": 1,
+        "output": "AViVBxxHDEjD8Y8rYd4qD9XJhVGJzX01Drk90ToJNtY",
+        "result": "answered",
+        "target": "env_info"
+      },
+      "tool": "env_info"
+    },
+    {
+      "outcome": {
+        "item": 2,
+        "output": "lIz9oQm_6wIKlZDOlzIVSIe84IfFHuqCx01qL6El-tw",
+        "result": "answered",
+        "target": "list . (depth 1)"
+      },
+      "tool": "list_dir"
+    },
+    {
+      "outcome": {
+        "item": 4,
+        "output": "WILXTvPGZnEsOBq1mHrzvrdFJA_Arjhphq1sjUBt79Y",
+        "result": "answered",
+        "target": "read package.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 5,
+        "output": "Tq5K__MVyYNwrm3kFI2BCpod9i0j7zgq4fAt8iRpZ20",
+        "result": "answered",
+        "target": "read app.mjs"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 6,
+        "output": "DnZ3-GSw0qByzWVIlXiZVQFCYGSpxXd3YdM0VYC9AFk",
+        "result": "answered",
+        "target": "read pnpm-lock.yaml"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "exit_code": 1,
+        "item": 7,
+        "network": "offline",
+        "output": "W0Fw3F41OEch-QFxnSoGwryC9EbQOs8I52UJNG4HG_8",
+        "result": "answered",
+        "target": "run node app.mjs"
+      },
+      "tool": "run"
+    },
+    {
+      "outcome": {
+        "exit_code": 0,
+        "item": 8,
+        "network": "offline",
+        "output": "muxao6ORy8bXO_rCRVoliMfBhasKwAACe2N5tVFB6ik",
+        "result": "answered",
+        "target": "run pnpm why debug"
+      },
+      "tool": "run"
+    },
+    {
+      "added": null,
+      "refused": "not added",
+      "request": {
+        "depth": 1,
+        "path": "",
+        "tool": "list_dir"
+      },
+      "tool": "request_item"
+    }
+  ],
+  "checks": [
+    {
+      "note": "`node app.mjs` was run",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "exit code 1 matches",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'debug' imported from [redacte…` is in the output of `node app.mjs`",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`app.mjs` was read",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`import debug from 'debug';` is in the output of `app.mjs`",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`package.json` was read",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`\"dependencies\": { \"express\": \"4.21.2\" }` is in the output of `package.json`",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`pnpm-lock.yaml` was read",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`version: 4.21.2` is in the output of `pnpm-lock.yaml`",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`pnpm why debug` was run",
+      "ok": true,
+      "passage": 9
+    },
+    {
+      "note": "exit code 0 matches",
+      "ok": true,
+      "passage": 9
+    },
+    {
+      "note": "`├── debug 2.6.9` is in the output of `pnpm why debug`",
+      "ok": true,
+      "passage": 9
+    },
+    {
+      "note": "`EPERM: operation not permitted` is in the output of `pnpm why debug`",
+      "ok": true,
+      "passage": 9
+    }
+  ],
+  "diagnosis": "**Outcome:** reproduced\n\n**Likely cause:** `app.mjs` imports `debug` directly, but `package.json` lists only `express`. `debug` 2.6.9 is installed only as a dependency of express and its sub-packages. pnpm's strict `node_modules` layout doesn't expose undeclared packages at the top level, so Node cannot resolve the import. npm's flat layout happens to make it resolvable.\n\n**Confidence:** high for the cause of the error, because the manifest, lockfile, source and `pnpm why` all agree. Low for why `--shamefully-hoist` didn't help, because that wasn't checked.\n\n**Evidence**\n- `node app.mjs` exited with code 1 on one run, matching the issue: `Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'debug' imported from [redacted].mjs`\n- `app.mjs` imports two packages directly: `import debug from 'debug';` alongside express.\n- `package.json` declares only one dependency: `\"dependencies\": { \"express\": \"4.21.2\" }`\n- `pnpm-lock.yaml`: the root importer lists only `express` with `version: 4.21.2`. `debug@2.6.9` appears only in the snapshots of express, body-parser, finalhandler and send.\n- `pnpm why debug` exited with code 0 and shows `debug` only beneath express, never as a direct dependency: `├── debug 2.6.9`. It also warned that it could not read the user-level npmrc (`EPERM: operation not permitted`) inside the sandbox, so user-level settings were not in effect for this command.\n- I asked to list `node_modules` to see whether `debug` is linked at the top level, which would show whether hoisting is active. The request was refused: this session does not take extra requests.\n\n**Disposition:** This is not a pnpm resolution bug. The project relies on a package it doesn't declare (a phantom dependency), and pnpm's isolated layout exposes that by design.\n\n**Next step:** The reporter could add `debug` to `dependencies` in `package.json` (for example with `pnpm add debug`) and run `node app.mjs` again. Whether a hoisting setting was applied and followed by a fresh reinstall would show in a listing of top-level `node_modules`.\n\n**Still uncertain:** Why `--shamefully-hoist` didn't help. It isn't known whether the setting was saved in a config file or passed once, or whether `node_modules` was rebuilt afterwards. The user-level npmrc could not be read inside the sandbox.\n\n**Environment:** Node v23.9.0, pnpm 9.15.9 (packageManager pnpm@9.15.9), npm 10.9.2, macOS 26.5 aarch64",
+  "ended": "reviewed",
+  "error": null,
+  "finished": true,
+  "guestpass": "0.1.7",
+  "issue": {
+    "number": 6009,
+    "repo": "pnpm/pnpm",
+    "title": "Cannot find package 'debug' with pnpm, works with npm"
+  },
+  "label": "guestpass: reproduced",
+  "outcome_claimed": "reproduced",
+  "reproduced_holds": true,
+  "requests": [
+    "ListDir { path: \"node_modules\", depth: 1 }: not added, this pass does not take requests for more items"
+  ],
+  "schema": 1,
+  "seconds": 25,
+  "share": {
+    "isolation": "commands run offline (Seatbelt)",
+    "items": [
+      {
+        "approved": true,
+        "id": 1,
+        "item": "env_info: OS, runtime and package manager versions, lockfiles"
+      },
+      {
+        "approved": true,
+        "id": 2,
+        "item": "list   . (names only, depth 1)"
+      },
+      {
+        "approved": false,
+        "id": 3,
+        "item": "stat   README.md (metadata only)"
+      },
+      {
+        "approved": true,
+        "id": 4,
+        "item": "read   package.json"
+      },
+      {
+        "approved": true,
+        "id": 5,
+        "item": "read   app.mjs"
+      },
+      {
+        "approved": true,
+        "id": 6,
+        "item": "read   pnpm-lock.yaml"
+      },
+      {
+        "approved": true,
+        "id": 7,
+        "item": "run    node app.mjs (offline, 60 s)"
+      },
+      {
+        "approved": true,
+        "id": 8,
+        "item": "run    pnpm why debug (offline, 60 s)"
+      }
+    ],
+    "mode": "hand-picked"
+  },
+  "stats": {
+    "agent_seconds": 23,
+    "asks_approved": 0,
+    "asks_refused": 1,
+    "calls": 7,
+    "calls_refused": 0,
+    "checks_passed": 13,
+    "checks_total": 13,
+    "claim_seconds": 0,
+    "model": null,
+    "review_seconds": 0
+  }
+}

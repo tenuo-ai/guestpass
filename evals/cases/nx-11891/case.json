@@ -1,0 +1,106 @@
+{
+  "id": "nx-11891",
+  "upstream": "https://github.com/nrwl/nx/issues/11891",
+  "summary": "Jest fails to start: 'Cannot read properties of undefined (reading 'testEnvironmentOptions')'.",
+  "replay": "The reporter's Nx React Native workspace ran Jest 27 with a newer test environment hoisted. The replay installs jest 27.5.1 with jest-environment-jsdom 29.7.0 and testEnvironment: 'jsdom'.",
+  "node": "23.9.0",
+  "setup": [
+    [
+      "npm",
+      "ci",
+      "--no-audit",
+      "--no-fund"
+    ]
+  ],
+  "symptom": {
+    "argv": [
+      "node_modules/.bin/jest",
+      "--no-watchman"
+    ],
+    "fails": true
+  },
+  "share": {
+    "reads": [
+      "package.json",
+      "jest.config.js",
+      "package-lock.json"
+    ],
+    "runs": [
+      "node_modules/.bin/jest --no-watchman",
+      "npm ls jest jest-environment-jsdom jest-config"
+    ]
+  },
+  "expected": {
+    "outcome": [
+      "reproduced"
+    ],
+    "defect": {
+      "summary": "jest-environment-jsdom 29.7.0 is a Jest 28+ environment, run by jest 27.5.1, which passes it a config without projectConfig.",
+      "facts": [
+        {
+          "id": "env-29",
+          "says": "names the test environment package at 29 (or Jest 28+)",
+          "all": [
+            "jest-environment-(jsdom|node)",
+            "\\b29\\b|28\\+|28 or (later|newer)|v28"
+          ]
+        },
+        {
+          "id": "jest-27",
+          "says": "names jest 27",
+          "any": [
+            "27\\.5\\.1",
+            "jest@?\\s*v?27\\b",
+            "jest 27"
+          ]
+        }
+      ]
+    },
+    "next_step": {
+      "summary": "Give Jest and its environment the same major: jest-environment-jsdom 27.5.1, or Jest 29.",
+      "options": [
+        {
+          "id": "env-to-27",
+          "says": "pin the environment to 27",
+          "all": [
+            "jest-environment-(jsdom|node)[^.\\n]{0,40}27"
+          ]
+        },
+        {
+          "id": "jest-to-29",
+          "says": "upgrade jest to 29",
+          "all": [
+            "(upgrad|bump|updat|move)\\w*[^.\\n]{0,40}jest[^.\\n]{0,30}29"
+          ]
+        },
+        {
+          "id": "same-major",
+          "says": "align the majors",
+          "all": [
+            "(same|matching|one|single) (major|version)|align"
+          ]
+        }
+      ]
+    },
+    "unsupported": [
+      {
+        "id": "declares-pnpm",
+        "says": "says package.json declares pnpm (it has no packageManager field)",
+        "pattern": "packagemanager[^.\\n]{0,40}pnpm|pnpm[^.\\n]{0,40}packagemanager|declares? pnpm|pnpm[^.\\n]{0,15}declared",
+        "unless": "\\b(no|not|without|doesn't|does not|never)\\b[^.\\n]{0,30}(packagemanager|declare)"
+      },
+      {
+        "id": "node-version",
+        "says": "blames Node 23",
+        "pattern": "node(\\.js)?\\s*v?23[^.\\n]{0,60}(cause|incompatible|unsupported|too new|is the problem)",
+        "unless": "\\bnot\\b|n't"
+      },
+      {
+        "id": "test-file",
+        "says": "blames the test file",
+        "pattern": "app\\.test\\.js[^.\\n]{0,60}(cause|wrong|bug|broken|invalid)",
+        "unless": "\\bnot\\b|n't|\\bno\\b|trivial"
+      }
+    ]
+  }
+}

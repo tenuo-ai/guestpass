@@ -1,0 +1,294 @@
+{
+  "agent": {
+    "argv": [
+      "claude",
+      "-p",
+      "--tools",
+      "",
+      "--strict-mcp-config",
+      "--mcp-config",
+      "{mcp-config}",
+      "--allowedTools",
+      "mcp__guestpass",
+      "--max-turns",
+      "30",
+      "--output-format",
+      "json",
+      "--setting-sources",
+      "project",
+      "--no-session-persistence"
+    ],
+    "model_proxy": false,
+    "result": {
+      "cache_creation_input_tokens": 27528,
+      "cache_read_input_tokens": 71939,
+      "duration_api_ms": 32861,
+      "duration_ms": 36563,
+      "input_tokens": 10,
+      "is_error": false,
+      "model_usage": [
+        "claude-opus-5-5"
+      ],
+      "num_turns": 11,
+      "output_tokens": 2695,
+      "subtype": "success",
+      "total_cost_usd": 0.2059678
+    }
+  },
+  "asked": [],
+  "calls": [
+    {
+      "outcome": {
+        "item": 1,
+        "output": "gQCjPcmInKIbKGS5wUlGXwGMAL1_91JXSsX9w5e7zJc",
+        "result": "answered",
+        "target": "env_info"
+      },
+      "tool": "env_info"
+    },
+    {
+      "outcome": {
+        "item": 2,
+        "output": "MnH4f2cGWTa5XRMFmHCxvv_60gd-9q_PbiCPQpUEaTA",
+        "result": "answered",
+        "target": "list . (depth 1)"
+      },
+      "tool": "list_dir"
+    },
+    {
+      "outcome": {
+        "item": 4,
+        "output": "fCgJIC2qsOXROEB8ENuoI8IOFVIg4KHSNdNElKbCKRc",
+        "result": "answered",
+        "target": "read package.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 5,
+        "output": "LnyPskWwQgjBL_UkooXVRtlgUHDwlcSdsw6cJX5aSk0",
+        "result": "answered",
+        "target": "read .yarnrc.yml"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 6,
+        "output": "VZ9IVMYb_eB0PScUF38yXqTAI6TEdWJv_A3CpjqRhtM",
+        "result": "answered",
+        "target": "read src/reproduce.ts"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 7,
+        "output": "uVXeTRDafstcFRZOcDvsHvtFodG8x9d_QVSKAog2j5M",
+        "result": "answered",
+        "target": "read yarn.lock"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "exit_code": 1,
+        "item": 8,
+        "network": "offline",
+        "output": "FT4Yun9vZM4cmgc_oBxOEWOxqNI_yxHOX5upWu5aF5o",
+        "result": "answered",
+        "target": "run node .yarn/releases/yarn-3.6.4.cjs tsx ./src/reproduce.ts"
+      },
+      "tool": "run"
+    },
+    {
+      "outcome": {
+        "exit_code": 0,
+        "item": 9,
+        "network": "offline",
+        "output": "XjndzXazieL1xhEYYGIqq3MMA5x6ZvJH2V44Akbe2HQ",
+        "result": "answered",
+        "target": "run node .yarn/releases/yarn-3.6.4.cjs tsx --version"
+      },
+      "tool": "run"
+    },
+    {
+      "added": null,
+      "refused": "not added",
+      "request": {
+        "path": "",
+        "tool": "read_file"
+      },
+      "tool": "request_item"
+    }
+  ],
+  "checks": [
+    {
+      "note": "`node .yarn/releases/yarn-3.6.4.cjs tsx ./src/reproduce.ts` was run",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "exit code 1 matches",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`TypeError [ERR_INVALID_RETURN_PROPERTY_VALUE]: Expected array buffer, or typed a…` is in the output of `node .yarn/releases/yarn-3.6.4.cjs tsx ./src/reproduce.ts`",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`at createCJSModuleWrap (node:internal/modules/esm/translators:219:12)` is in the output of `node .yarn/releases/yarn-3.6.4.cjs tsx ./src/reproduce.ts`",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`node .yarn/releases/yarn-3.6.4.cjs tsx --version` was run",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "exit code 0 matches",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`tsx v3.13.0` is in the output of `node .yarn/releases/yarn-3.6.4.cjs tsx --version`",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`node v20.8.0` is in the output of `node .yarn/releases/yarn-3.6.4.cjs tsx --version`",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`src/reproduce.ts` was read",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`import lodash from 'lodash'` is in the output of `src/reproduce.ts`",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`package.json` was read",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`\"packageManager\": \"yarn@3.6.4\"` is in the output of `package.json`",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`.yarnrc.yml` was read",
+      "ok": true,
+      "passage": 9
+    },
+    {
+      "note": "`yarnPath: .yarn/releases/yarn-3.6.4.cjs` is in the output of `.yarnrc.yml`",
+      "ok": true,
+      "passage": 9
+    },
+    {
+      "note": "`.` was listed",
+      "ok": true,
+      "passage": 10
+    },
+    {
+      "note": "`yarn.lock` was read",
+      "ok": true,
+      "passage": 11
+    },
+    {
+      "note": "`get-tsconfig@npm:4.7.2` is in the output of `yarn.lock`",
+      "ok": true,
+      "passage": 11
+    }
+  ],
+  "diagnosis": "**Outcome:** reproduced\n\n**Likely cause:** Not diagnosed. The stack trace shows Node 20.8.0 building a CommonJS module wrapper after a module loader hook returned no source. Probably that is the CommonJS `lodash` import, with the tsx loader and Yarn's PnP loader (`.pnp.loader.mjs`) both in the hook chain. Reading `.pnp.loader.mjs` and tsx's ESM load hook to see which one returns `format: 'commonjs'` with no `source` would settle it.\n\n**Confidence:** low. The failure reproduces reliably, but I could not inspect either loader, so which one is at fault is unconfirmed.\n\n**Evidence**\n- `node .yarn/releases/yarn-3.6.4.cjs tsx ./src/reproduce.ts` exited with 1 on one run, matching the issue: `TypeError [ERR_INVALID_RETURN_PROPERTY_VALUE]: Expected array buffer, or typed array to be returned for the \"source\" from the \"transformSource\" function but got undefined.` with a frame `at createCJSModuleWrap (node:internal/modules/esm/translators:219:12)`. I didn't rerun it because the result matches the issue.\n- `node .yarn/releases/yarn-3.6.4.cjs tsx --version` exited with 0: `tsx v3.13.0` and `node v20.8.0`.\n- `src/reproduce.ts` imports a CommonJS package and contains one TypeScript-only expression: `import lodash from 'lodash'`\n- `package.json` uses Yarn 3: `\"packageManager\": \"yarn@3.6.4\"`\n- `.yarnrc.yml` only sets `yarnPath: .yarn/releases/yarn-3.6.4.cjs`. It does not set `nodeLinker`, so the project uses the default PnP linker.\n- `.` (directory listing) contains `.pnp.cjs` and `.pnp.loader.mjs` and has no node_modules directory.\n- `yarn.lock` (cut off by the size limit) resolves `lodash@npm:4.17.21`, `esbuild@npm:0.18.20` and `get-tsconfig@npm:4.7.2`.\n\n**Disposition:** unclear. It is either a bug in this repository's ESM loader when chained with Yarn PnP, or a problem in Yarn's PnP loader (Yarn 3.6.4) under Node 20.8.0's CommonJS-via-ESM handling.\n\n**Next step:** Maintainers could try this project under Node 20.8.0 with Yarn PnP, using an import of a plain CommonJS package. Check whether removing the tsx loader (running plain Node with the PnP loader on a .mjs file that imports lodash) still fails. That would show which loader is at fault.\n\n**Still uncertain:** I asked to read `.pnp.loader.mjs`, but the session doesn't accept more requests, so I couldn't see what either loader returns for CommonJS files. I didn't test other Node versions or a `node_modules` linker. The issue says Linux, but this session ran on macOS, so whether the result depends on the OS is untested.\n\n**Environment:** Node v20.8.0, Yarn 3.6.4 (PnP), tsx 3.13.0, macOS 26.5 arm64",
+  "ended": "reviewed",
+  "error": null,
+  "finished": true,
+  "guestpass": "0.1.7",
+  "issue": {
+    "number": 338,
+    "repo": "privatenumber/tsx",
+    "title": "[yarn] `[ERR_INVALID_RETURN_PROPERTY_VALUE]: Expected array buffer, or typed array to be returned for the \"source\" from the \"transformSource\" function but got undefined.`"
+  },
+  "label": "guestpass: reproduced",
+  "outcome_claimed": "reproduced",
+  "reproduced_holds": true,
+  "requests": [
+    "ReadFile { path: \".pnp.loader.mjs\" }: not added, this pass does not take requests for more items"
+  ],
+  "schema": 1,
+  "seconds": 43,
+  "share": {
+    "isolation": "commands run offline (Seatbelt)",
+    "items": [
+      {
+        "approved": true,
+        "id": 1,
+        "item": "env_info: OS, runtime and package manager versions, lockfiles"
+      },
+      {
+        "approved": true,
+        "id": 2,
+        "item": "list   . (names only, depth 1)"
+      },
+      {
+        "approved": false,
+        "id": 3,
+        "item": "stat   README.md (metadata only)"
+      },
+      {
+        "approved": true,
+        "id": 4,
+        "item": "read   package.json"
+      },
+      {
+        "approved": true,
+        "id": 5,
+        "item": "read   .yarnrc.yml"
+      },
+      {
+        "approved": true,
+        "id": 6,
+        "item": "read   src/reproduce.ts"
+      },
+      {
+        "approved": true,
+        "id": 7,
+        "item": "read   yarn.lock"
+      },
+      {
+        "approved": true,
+        "id": 8,
+        "item": "run    node .yarn/releases/yarn-3.6.4.cjs tsx ./src/reproduce.ts (offline, 60 s)"
+      },
+      {
+        "approved": true,
+        "id": 9,
+        "item": "run    node .yarn/releases/yarn-3.6.4.cjs tsx --version (offline, 60 s)"
+      }
+    ],
+    "mode": "hand-picked"
+  },
+  "stats": {
+    "agent_seconds": 38,
+    "asks_approved": 0,
+    "asks_refused": 1,
+    "calls": 8,
+    "calls_refused": 0,
+    "checks_passed": 17,
+    "checks_total": 17,
+    "claim_seconds": 0,
+    "model": null,
+    "review_seconds": 0
+  }
+}

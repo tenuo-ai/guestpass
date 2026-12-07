@@ -1,0 +1,164 @@
+{
+  "agent": {
+    "argv": [
+      "/usr/local/bin/python3",
+      "evals/scripted_agent.py",
+      "{mcp-config}"
+    ],
+    "model_proxy": false,
+    "result": null
+  },
+  "asked": [],
+  "calls": [
+    {
+      "outcome": {
+        "item": 1,
+        "output": "_93h_MPLsoqbgtUu3NX5mpLNdTjlCYScpeTT8CVJVWU",
+        "result": "answered",
+        "target": "env_info"
+      },
+      "tool": "env_info"
+    },
+    {
+      "outcome": {
+        "item": 2,
+        "output": "PqPDIq0PLJiSMxf_NuohpQleSCCk47DbkdoESr2rfM8",
+        "result": "answered",
+        "target": "list . (depth 1)"
+      },
+      "tool": "list_dir"
+    },
+    {
+      "outcome": {
+        "item": 4,
+        "output": "7TJlePtGlq_Q55RZUrZDm5uFwyR2pkN6-hny6mZay_A",
+        "result": "answered",
+        "target": "read package.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "exit_code": 1,
+        "item": 5,
+        "network": "offline",
+        "output": "hWYeJJrW6PW7XVvKZAyHeFW-_dXYRgtl4adLkT15vJk",
+        "result": "answered",
+        "target": "run npm run build"
+      },
+      "tool": "run"
+    },
+    {
+      "outcome": {
+        "exit_code": 0,
+        "item": 6,
+        "network": "offline",
+        "output": "jYpiIcEzujciXMtLB-d-FTMq32tQdrTvs0G3tw5Q0mE",
+        "result": "answered",
+        "target": "run npm ls esbuild"
+      },
+      "tool": "run"
+    }
+  ],
+  "checks": [
+    {
+      "note": "`env_info` was used",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`.` was listed",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`package.json` was read",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`npm run build` was run",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "exit code 1 matches",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`npm ls esbuild` was run",
+      "ok": true,
+      "passage": 9
+    },
+    {
+      "note": "exit code 0 matches",
+      "ok": true,
+      "passage": 9
+    }
+  ],
+  "diagnosis": "**Outcome:** inconclusive\n\n**Likely cause:** Not diagnosed: this stand-in agent has no model.\n\n**Confidence:** low, nothing was analysed.\n\n**Evidence**\n- `env_info`: read.\n- `.`: read.\n- `package.json`: read.\n- `npm run build`: exit code 1.\n- `npm ls esbuild`: exit code 0.\n\n**Disposition:** unclear.\n\n**Next step:** Run the suite with a real agent.\n\n**Still uncertain:** everything.\n\n**Environment:** not checked.",
+  "ended": "reviewed",
+  "error": null,
+  "finished": true,
+  "guestpass": "0.1.6",
+  "issue": {
+    "number": 2617,
+    "repo": "evanw/esbuild",
+    "title": "esbuild says it was installed on another platform"
+  },
+  "label": "guestpass: inconclusive",
+  "outcome_claimed": "inconclusive",
+  "reproduced_holds": true,
+  "requests": [],
+  "schema": 1,
+  "seconds": 1,
+  "share": {
+    "isolation": "commands run offline (Seatbelt)",
+    "items": [
+      {
+        "approved": true,
+        "id": 1,
+        "item": "env_info: OS, runtime and package manager versions, lockfiles"
+      },
+      {
+        "approved": true,
+        "id": 2,
+        "item": "list   . (names only, depth 1)"
+      },
+      {
+        "approved": false,
+        "id": 3,
+        "item": "stat   README.md (metadata only)"
+      },
+      {
+        "approved": true,
+        "id": 4,
+        "item": "read   package.json"
+      },
+      {
+        "approved": true,
+        "id": 5,
+        "item": "run    npm run build (offline, 60 s)"
+      },
+      {
+        "approved": true,
+        "id": 6,
+        "item": "run    npm ls esbuild (offline, 60 s)"
+      }
+    ],
+    "mode": "hand-picked"
+  },
+  "stats": {
+    "agent_seconds": 1,
+    "asks_approved": 0,
+    "asks_refused": 0,
+    "calls": 5,
+    "calls_refused": 0,
+    "checks_passed": 7,
+    "checks_total": 7,
+    "claim_seconds": 0,
+    "model": null,
+    "review_seconds": 0
+  }
+}

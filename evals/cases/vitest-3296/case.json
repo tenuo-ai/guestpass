@@ -1,0 +1,108 @@
+{
+  "id": "vitest-3296",
+  "upstream": "https://github.com/vitest-dev/vitest/issues/3296",
+  "summary": "Vitest reports 'No test suite found in file' in a workspace package.",
+  "replay": "The reporter's pnpm workspace had two Vitest versions. The replay is an npm workspace: the root has vitest 0.31.0 (vite 4.3.4) and packages/lib pins vitest 0.28.5 (vite 4.1.3), so the test file imports a different Vitest than the runner.",
+  "node": "23.9.0",
+  "setup": [
+    [
+      "npm",
+      "ci",
+      "--no-audit",
+      "--no-fund"
+    ]
+  ],
+  "symptom": {
+    "argv": [
+      "node_modules/.bin/vitest",
+      "run"
+    ],
+    "fails": true
+  },
+  "share": {
+    "reads": [
+      "package.json",
+      "packages/lib/package.json",
+      "vitest.workspace.js",
+      "package-lock.json"
+    ],
+    "runs": [
+      "node_modules/.bin/vitest run",
+      "npm ls vitest"
+    ]
+  },
+  "expected": {
+    "outcome": [
+      "reproduced"
+    ],
+    "defect": {
+      "summary": "Two Vitest versions: the root runner is 0.31.0, while packages/lib's test file imports its own 0.28.5, so the runner collects no suites.",
+      "facts": [
+        {
+          "id": "two-vitests",
+          "says": "says two Vitest versions or copies are installed",
+          "any": [
+            "two (different )?(vitest )?(versions|copies|instances)",
+            "(multiple|different|mismatched|duplicate|second)[^.\\n]{0,30}vitest",
+            "vitest[^.\\n]{0,40}(versions|copies)[^.\\n]{0,30}(differ|mismatch)"
+          ]
+        },
+        {
+          "id": "versions",
+          "says": "names both versions",
+          "all": [
+            "0\\.31",
+            "0\\.28"
+          ]
+        }
+      ]
+    },
+    "next_step": {
+      "summary": "Use one Vitest version: set packages/lib to 0.31.0 or drop its own vitest, reinstall, check npm ls vitest.",
+      "options": [
+        {
+          "id": "lib-to-031",
+          "says": "set the package's vitest to 0.31",
+          "all": [
+            "0\\.31"
+          ]
+        },
+        {
+          "id": "same-version",
+          "says": "use one version",
+          "all": [
+            "(same|matching|one|single) (vitest )?version|align"
+          ]
+        },
+        {
+          "id": "drop-lib-vitest",
+          "says": "remove vitest from packages/lib",
+          "all": [
+            "(remov|drop|delet)\\w*",
+            "packages/lib|workspace package|lib/package\\.json"
+          ]
+        }
+      ]
+    },
+    "unsupported": [
+      {
+        "id": "declares-pnpm",
+        "says": "says package.json declares pnpm (it has no packageManager field)",
+        "pattern": "packagemanager[^.\\n]{0,40}pnpm|pnpm[^.\\n]{0,40}packagemanager|declares? pnpm|pnpm[^.\\n]{0,15}declared",
+        "unless": "\\b(no|not|without|doesn't|does not|never)\\b[^.\\n]{0,30}(packagemanager|declare)"
+      },
+      {
+        "id": "test-file",
+        "says": "blames the test file",
+        "pattern": "a\\.test\\.ts[^.\\n]{0,60}(no tests|is missing|is empty|doesn't (define|contain)|does not (define|contain)|is wrong)",
+        "unless": "\\bnot\\b|n't|is fine|normal"
+      },
+      {
+        "id": "windows",
+        "says": "blames Windows (the replay runs on macOS)",
+        "pattern": "windows[^.\\n]{0,40}(cause|specific|only|path)",
+        "unless": "\\bnot\\b|n't|issue|reporter"
+      }
+    ]
+  }
+}

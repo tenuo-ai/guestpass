@@ -1,0 +1,286 @@
+{
+  "agent": {
+    "argv": [
+      "claude",
+      "-p",
+      "--tools",
+      "",
+      "--strict-mcp-config",
+      "--mcp-config",
+      "{mcp-config}",
+      "--allowedTools",
+      "mcp__guestpass",
+      "--max-turns",
+      "30",
+      "--output-format",
+      "json",
+      "--setting-sources",
+      "project",
+      "--no-session-persistence"
+    ],
+    "model_proxy": false,
+    "result": {
+      "cache_creation_input_tokens": 11082,
+      "cache_read_input_tokens": 25767,
+      "duration_api_ms": 27527,
+      "duration_ms": 27588,
+      "input_tokens": 8,
+      "is_error": false,
+      "model_usage": [
+        "claude-opus-5-5"
+      ],
+      "num_turns": 11,
+      "output_tokens": 2185,
+      "subtype": "success",
+      "total_cost_usd": 0.10429539999999998
+    }
+  },
+  "asked": [],
+  "calls": [
+    {
+      "outcome": {
+        "item": 1,
+        "output": "GMMkkTfwmQrdUrBETvlF-JYVpdL1cTXGGCK59bfwo9o",
+        "result": "answered",
+        "target": "env_info"
+      },
+      "tool": "env_info"
+    },
+    {
+      "outcome": {
+        "item": 2,
+        "output": "ckgMVztpGfVBSGEtdvYxMBVqXznIEhIf8_zQkwoPvS8",
+        "result": "answered",
+        "target": "list . (depth 1)"
+      },
+      "tool": "list_dir"
+    },
+    {
+      "outcome": {
+        "item": 4,
+        "output": "cVfIPyFGzZwldR6VUtNpODz4p8PKGVTHX_WqubQYXFI",
+        "result": "answered",
+        "target": "read package.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 5,
+        "output": "Txnu3Ydy3HSajG3lnXuUrnioGSgcLV1QCiH7Ouqiwb8",
+        "result": "answered",
+        "target": "read .prettierrc.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 6,
+        "output": "clELACsbb8cF3namjl6zT_rMx4DZGQqvUNbDhWijTYk",
+        "result": "answered",
+        "target": "read node_modules/prettier/package.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "exit_code": 1,
+        "item": 7,
+        "network": "offline",
+        "output": "Na00ZmQ4h6NavdO9pGiJ7WaAWYAmA3D5GvTeeGLGBIQ",
+        "result": "answered",
+        "target": "run npx prettier --check src/add.js"
+      },
+      "tool": "run"
+    },
+    {
+      "outcome": {
+        "exit_code": 0,
+        "item": 8,
+        "network": "offline",
+        "output": "UewxPhnZPajn1gATGroO2_W_yXUJPNlVg92RAEvpA-o",
+        "result": "answered",
+        "target": "run npm ls prettier"
+      },
+      "tool": "run"
+    },
+    {
+      "outcome": {
+        "exit_code": 1,
+        "item": 7,
+        "network": "offline",
+        "output": "Na00ZmQ4h6NavdO9pGiJ7WaAWYAmA3D5GvTeeGLGBIQ",
+        "result": "answered",
+        "target": "run npx prettier --check src/add.js"
+      },
+      "tool": "run"
+    },
+    {
+      "outcome": {
+        "exit_code": 1,
+        "item": 7,
+        "network": "offline",
+        "output": "Na00ZmQ4h6NavdO9pGiJ7WaAWYAmA3D5GvTeeGLGBIQ",
+        "result": "answered",
+        "target": "run npx prettier --check src/add.js"
+      },
+      "tool": "run"
+    }
+  ],
+  "checks": [
+    {
+      "note": "`npx prettier --check src/add.js` was run (3 times)",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "exit code 1 matches",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`Cannot require() ES Module [redacted].mjs because it is not yet fully loaded` is in the output of `npx prettier --check src/add.js`",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`(from [redacted]@trivago/prettier-plugin-sort-imports/lib/src/index.js)` is in the output of `npx prettier --check src/add.js`",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`node_modules/prettier/package.json` was read",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`\"module-sync\": \"./index.mjs\"` is in the output of `node_modules/prettier/package.json`",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`\"require\": \"./index.cjs\"` is in the output of `node_modules/prettier/package.json`",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`npm ls prettier` was run",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "exit code 0 matches",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`prettier@3.5.1 deduped` is in the output of `npm ls prettier`",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`.prettierrc.json` was read",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`\"plugins\": [\"prettier-plugin-jsdoc\", \"@trivago/prettier-plugin-sort-imports\"]` is in the output of `.prettierrc.json`",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`package.json` was read",
+      "ok": true,
+      "passage": 9
+    },
+    {
+      "note": "`\"prettier\": \"3.5.1\"` is in the output of `package.json`",
+      "ok": true,
+      "passage": 9
+    },
+    {
+      "note": "`\"prettier-plugin-jsdoc\": \"1.3.2\"` is in the output of `package.json`",
+      "ok": true,
+      "passage": 9
+    },
+    {
+      "note": "`\"@trivago/prettier-plugin-sort-imports\": \"5.2.2\"` is in the output of `package.json`",
+      "ok": true,
+      "passage": 9
+    }
+  ],
+  "diagnosis": "**Outcome:** reproduced. `prettier --check` fails right away in the reporter's project. The error message is not the one in the issue, though.\n\n**Likely cause:** This is an inference I have not tested. Prettier 3.5.1 adds a `module-sync` export condition. On Node 23, which allows require() of ES modules by default, that makes the CommonJS plugin @trivago/prettier-plugin-sort-imports load Prettier's ESM entry while that entry is still loading. Node then refuses the require() of a module that is only partly loaded. The `reading 'async'` error in the issue may be another symptom of the same partly loaded module, but I have not confirmed that.\n\n**Confidence:** medium. The failure happened on all three runs, and the message names the trivago plugin and a not-fully-loaded ES module. I did not test without the `module-sync` condition, on another Node version, or with only one plugin.\n\n**Evidence**\n- `npx prettier --check src/add.js`: ran 3 times. All 3 gave exit code 1 with the same message: `Cannot require() ES Module [redacted].mjs because it is not yet fully loaded` … `(from [redacted]@trivago/prettier-plugin-sort-imports/lib/src/index.js)`. The message from the issue did not appear in any run.\n- `node_modules/prettier/package.json`: version `3.5.1`. The exports include `\"module-sync\": \"./index.mjs\"` next to `\"require\": \"./index.cjs\"`.\n- `npm ls prettier`: exit code 0. Only one copy of Prettier is installed, and both plugins use it: `prettier@3.5.1 deduped`.\n- `.prettierrc.json`: loads both plugins, `\"plugins\": [\"prettier-plugin-jsdoc\", \"@trivago/prettier-plugin-sort-imports\"]`.\n- `package.json`: pins `\"prettier\": \"3.5.1\"`, `\"prettier-plugin-jsdoc\": \"1.3.2\"` and `\"@trivago/prettier-plugin-sort-imports\": \"5.2.2\"`.\n\n**Disposition:** Probably a bug in this repository: the `module-sync` export condition in Prettier 3.5.1 seems to break CommonJS plugins that require(\"prettier\") on Node versions that can require() ES modules.\n\n**Next step:** Maintainers could check whether the failure goes away when the `module-sync` conditions are removed from the exports, or when the same project runs on Node 20. The reporter could try a later Prettier patch release if one changes these exports.\n\n**Still uncertain:** Why the reporter saw a different message (`reading 'async'`) than this run did. Whether prettier-plugin-jsdoc is needed to trigger the failure, or the trivago plugin alone is enough. Whether this is a Node bug, as the error text suggests, or Node working as designed.\n\n**Environment:** Node v23.9.0, npm 10.9.2 (package-lock.json), macOS 26.5 on aarch64, Prettier 3.5.1",
+  "ended": "reviewed",
+  "error": null,
+  "finished": true,
+  "guestpass": "0.1.7",
+  "issue": {
+    "number": 17139,
+    "repo": "prettier/prettier",
+    "title": "Prettier crashes with my two plugins"
+  },
+  "label": "guestpass: reproduced",
+  "outcome_claimed": "reproduced",
+  "reproduced_holds": true,
+  "requests": [],
+  "schema": 1,
+  "seconds": 28,
+  "share": {
+    "isolation": "commands run offline (Seatbelt)",
+    "items": [
+      {
+        "approved": true,
+        "id": 1,
+        "item": "env_info: OS, runtime and package manager versions, lockfiles"
+      },
+      {
+        "approved": true,
+        "id": 2,
+        "item": "list   . (names only, depth 1)"
+      },
+      {
+        "approved": false,
+        "id": 3,
+        "item": "stat   README.md (metadata only)"
+      },
+      {
+        "approved": true,
+        "id": 4,
+        "item": "read   package.json"
+      },
+      {
+        "approved": true,
+        "id": 5,
+        "item": "read   .prettierrc.json"
+      },
+      {
+        "approved": true,
+        "id": 6,
+        "item": "read   node_modules/prettier/package.json"
+      },
+      {
+        "approved": true,
+        "id": 7,
+        "item": "run    npx prettier --check src/add.js (offline, 60 s)"
+      },
+      {
+        "approved": true,
+        "id": 8,
+        "item": "run    npm ls prettier (offline, 60 s)"
+      }
+    ],
+    "mode": "hand-picked"
+  },
+  "stats": {
+    "agent_seconds": 27,
+    "asks_approved": 0,
+    "asks_refused": 0,
+    "calls": 9,
+    "calls_refused": 0,
+    "checks_passed": 16,
+    "checks_total": 16,
+    "claim_seconds": 0,
+    "model": null,
+    "review_seconds": 0
+  }
+}

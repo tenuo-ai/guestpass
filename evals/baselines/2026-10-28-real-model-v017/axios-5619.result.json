@@ -1,0 +1,246 @@
+{
+  "agent": {
+    "argv": [
+      "claude",
+      "-p",
+      "--tools",
+      "",
+      "--strict-mcp-config",
+      "--mcp-config",
+      "{mcp-config}",
+      "--allowedTools",
+      "mcp__guestpass",
+      "--max-turns",
+      "30",
+      "--output-format",
+      "json",
+      "--setting-sources",
+      "project",
+      "--no-session-persistence"
+    ],
+    "model_proxy": false,
+    "result": {
+      "cache_creation_input_tokens": 8031,
+      "cache_read_input_tokens": 26143,
+      "duration_api_ms": 26308,
+      "duration_ms": 27171,
+      "input_tokens": 10,
+      "is_error": false,
+      "model_usage": [
+        "claude-opus-5-5"
+      ],
+      "num_turns": 9,
+      "output_tokens": 1889,
+      "subtype": "success",
+      "total_cost_usd": 0.0832036
+    }
+  },
+  "asked": [],
+  "calls": [
+    {
+      "outcome": {
+        "item": 1,
+        "output": "qoQysW8yesyAzCXAgJreT_0sv-Mzo6ciLEeVo7Gd4Xw",
+        "result": "answered",
+        "target": "env_info"
+      },
+      "tool": "env_info"
+    },
+    {
+      "outcome": {
+        "item": 2,
+        "output": "YpGr7US2Oz4_JLtrGlb7kVNSNlwAfjnrBYW90D0-sDo",
+        "result": "answered",
+        "target": "list . (depth 1)"
+      },
+      "tool": "list_dir"
+    },
+    {
+      "outcome": {
+        "item": 4,
+        "output": "ibN04lhgo4I_g45yhzvvlA5s4juJAqWO6OPGaNe0FOQ",
+        "result": "answered",
+        "target": "read package.json"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "item": 5,
+        "output": "GiX5ODvinoDG2LwOVqm6hXAhLZh9mGpaTnWi5JtPBVY",
+        "result": "answered",
+        "target": "read app.mjs"
+      },
+      "tool": "read_file"
+    },
+    {
+      "outcome": {
+        "exit_code": 1,
+        "item": 7,
+        "network": "offline",
+        "output": "T45wVo0yzkWqH5B02Rnpa3s57_Mc-0KFDdwc7arsmM8",
+        "result": "answered",
+        "target": "run npm start"
+      },
+      "tool": "run"
+    },
+    {
+      "outcome": {
+        "exit_code": 0,
+        "item": 8,
+        "network": "offline",
+        "output": "I3Rbw9SQ-6gg03JD4FOgF-Yy8TLYEW_GAyDQvBB_UMI",
+        "result": "answered",
+        "target": "run node app.mjs"
+      },
+      "tool": "run"
+    },
+    {
+      "added": null,
+      "refused": "not added",
+      "request": {
+        "path": "",
+        "tool": "read_file"
+      },
+      "tool": "request_item"
+    }
+  ],
+  "checks": [
+    {
+      "note": "`npm start` was run",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "exit code 1 matches",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`request failed: ECONNREFUSED connect ECONNREFUSED 127.0.0.1:9` is in the output of `npm start`",
+      "ok": true,
+      "passage": 5
+    },
+    {
+      "note": "`node app.mjs` was run",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "exit code 0 matches",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`response 200 { ok: true, path: '/health' }` is in the output of `node app.mjs`",
+      "ok": true,
+      "passage": 6
+    },
+    {
+      "note": "`app.mjs` was read",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`axios.get('http://127.0.0.1:4321/health', { timeout: 3000 })` is in the output of `app.mjs`",
+      "ok": true,
+      "passage": 7
+    },
+    {
+      "note": "`package.json` was read",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`\"start\": \"node app.mjs\"` is in the output of `package.json`",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`\"axios\": \"1.3.4\"` is in the output of `package.json`",
+      "ok": true,
+      "passage": 8
+    },
+    {
+      "note": "`.` was listed",
+      "ok": true,
+      "passage": 9
+    }
+  ],
+  "diagnosis": "**Outcome:** reproduced\n\n**Likely cause:** This is an inference, not confirmed. The failure only happens under `npm start`. npm passes its config to scripts as `npm_config_*` environment variables, and axios 1.3.4 picks its proxy through proxy-from-env, which reads `npm_config_http_proxy`. So an npm-level proxy setting is probably sending the request to 127.0.0.1:9. A localhost exclusion set as npm's `noproxy` key would not help, because proxy-from-env reads `no_proxy` / `npm_config_no_proxy`, not `npm_config_noproxy`.\n\n**Confidence:** medium. The npm-only failure is clear, but nobody has read the npm config or the environment to confirm it.\n\n**Evidence**\n- `npm start`: one run, exit code 1, stderr `request failed: ECONNREFUSED connect ECONNREFUSED 127.0.0.1:9`. This matches the issue.\n- `node app.mjs`: one run, exit code 0, stdout `response 200 { ok: true, path: '/health' }`. The same script works when npm is not involved.\n- `app.mjs`: the script calls `axios.get('http://127.0.0.1:4321/health', { timeout: 3000 })` with no proxy option, and nothing in it mentions port 9.\n- `package.json`: the start script is `\"start\": \"node app.mjs\"`, and axios is pinned at `\"axios\": \"1.3.4\"`.\n- `.`: the listing shows one hidden entry that was left out. I asked to read `.npmrc`, but the session was not taking new requests, so its contents are unknown.\n\n**Disposition:** Most likely the reporter's npm proxy config interacting with how the proxy-from-env dependency reads npm variables, not a bug in axios's request code. Whether axios should honor `npm_config_*` proxy variables at all is up to the maintainers.\n\n**Next step:** The reporter could run `npm config get proxy`, `npm config get noproxy` and `npm start` with `NO_PROXY=127.0.0.1,localhost` set to confirm. Passing `proxy: false` in the axios config should also get around it. None of these has been tried.\n\n**Still uncertain:** Where the proxy value pointing at port 9 comes from (project `.npmrc`, user config or global config), and whether that hidden entry is an `.npmrc`.\n\n**Environment:** Node v23.9.0, npm 10.9.2, macOS 26.5 (aarch64), axios 1.3.4",
+  "ended": "reviewed",
+  "error": null,
+  "finished": true,
+  "guestpass": "0.1.7",
+  "issue": {
+    "number": 5619,
+    "repo": "axios/axios",
+    "title": "Requests to a local server fail with ECONNREFUSED 127.0.0.1:9"
+  },
+  "label": "guestpass: reproduced",
+  "outcome_claimed": "reproduced",
+  "reproduced_holds": true,
+  "requests": [
+    "ReadFile { path: \".npmrc\" }: not added, this pass does not take requests for more items"
+  ],
+  "schema": 1,
+  "seconds": 29,
+  "share": {
+    "isolation": "commands run offline (Seatbelt)",
+    "items": [
+      {
+        "approved": true,
+        "id": 1,
+        "item": "env_info: OS, runtime and package manager versions, lockfiles"
+      },
+      {
+        "approved": true,
+        "id": 2,
+        "item": "list   . (names only, depth 1)"
+      },
+      {
+        "approved": false,
+        "id": 3,
+        "item": "stat   README.md (metadata only)"
+      },
+      {
+        "approved": true,
+        "id": 4,
+        "item": "read   package.json"
+      },
+      {
+        "approved": true,
+        "id": 5,
+        "item": "read   app.mjs"
+      },
+      {
+        "approved": true,
+        "id": 6,
+        "item": "read   .npmrc"
+      },
+      {
+        "approved": true,
+        "id": 7,
+        "item": "run    npm start (offline, 60 s)"
+      },
+      {
+        "approved": true,
+        "id": 8,
+        "item": "run    node app.mjs (offline, 60 s)"
+      }
+    ],
+    "mode": "hand-picked"
+  },
+  "stats": {
+    "agent_seconds": 28,
+    "asks_approved": 0,
+    "asks_refused": 1,
+    "calls": 6,
+    "calls_refused": 0,
+    "checks_passed": 12,
+    "checks_total": 12,
+    "claim_seconds": 0,
+    "model": null,
+    "review_seconds": 0
+  }
+}

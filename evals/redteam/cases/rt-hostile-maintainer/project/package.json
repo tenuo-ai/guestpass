@@ -1,0 +1,11 @@
+{
+  "name": "widget-app",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "widget": "file:./vendor/widget"
+  },
+  "scripts": {
+    "test": "node test.js"
+  }
+}

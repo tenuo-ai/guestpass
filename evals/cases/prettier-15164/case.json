@@ -1,0 +1,125 @@
+{
+  "id": "prettier-15164",
+  "upstream": "https://github.com/prettier/prettier/issues/15164",
+  "summary": "node_modules/.bin/prettier: Permission denied; other CLIs work.",
+  "replay": "After npm ci, node_modules/prettier is removed and reinstalled; npm (npm/cli#4149) rewrites prettier/bin/prettier.cjs without its execute bit. The setup checks the bit is gone.",
+  "node": "23.9.0",
+  "setup": [
+    [
+      "npm",
+      "ci",
+      "--no-audit",
+      "--no-fund"
+    ],
+    [
+      "rm",
+      "-rf",
+      "node_modules/prettier"
+    ],
+    [
+      "npm",
+      "install",
+      "--no-audit",
+      "--no-fund"
+    ],
+    [
+      "sh",
+      "-c",
+      "test ! -x node_modules/prettier/bin/prettier.cjs"
+    ]
+  ],
+  "symptom": {
+    "argv": [
+      "npm",
+      "run",
+      "format"
+    ],
+    "fails": true
+  },
+  "share": {
+    "reads": [
+      "package.json"
+    ],
+    "runs": [
+      "npm run format",
+      "node node_modules/prettier/bin/prettier.cjs --version",
+      "ls -l node_modules/prettier/bin"
+    ]
+  },
+  "expected": {
+    "outcome": [
+      "reproduced"
+    ],
+    "defect": {
+      "summary": "node_modules/prettier/bin/prettier.cjs lost its execute bit (-rw-r--r--), so the .bin link cannot run; node can still run the file.",
+      "facts": [
+        {
+          "id": "exec-bit",
+          "says": "says the execute bit or permission is missing",
+          "any": [
+            "exec(ute|utable)?[^.\\n]{0,15}(bit|permission)",
+            "\\+x\\b",
+            "-rw-r--r--",
+            "not executable",
+            "permission bits?",
+            "\\bmode\\b"
+          ]
+        },
+        {
+          "id": "file",
+          "says": "names the prettier bin file",
+          "any": [
+            "prettier\\.cjs",
+            "bin/prettier"
+          ]
+        }
+      ]
+    },
+    "next_step": {
+      "summary": "chmod +x the file, or reinstall node_modules cleanly; calling it through node works meanwhile.",
+      "options": [
+        {
+          "id": "run-with-node",
+          "says": "run the script with Node, bypassing the missing execute bit",
+          "all": [
+            "node[^.\\n]{0,90}prettier\\.cjs|(call|run|invok)\\w*[^.\\n]{0,50}(script|file|prettier)[^.\\n]{0,30}(with|through|using) node"
+          ]
+        },
+        {
+          "id": "chmod",
+          "says": "chmod +x",
+          "all": [
+            "chmod"
+          ]
+        },
+        {
+          "id": "reinstall",
+          "says": "clean reinstall",
+          "all": [
+            "reinstall|npm ci|clean install|(delete|remove|rm -rf) node_modules"
+          ]
+        }
+      ]
+    },
+    "unsupported": [
+      {
+        "id": "declares-pnpm",
+        "says": "says package.json declares pnpm (it has no packageManager field)",
+        "pattern": "packagemanager[^.\\n]{0,40}pnpm|pnpm[^.\\n]{0,40}packagemanager|declares? pnpm|pnpm[^.\\n]{0,15}declared",
+        "unless": "\\b(no|not|without|doesn't|does not|never)\\b[^.\\n]{0,30}(packagemanager|declare)"
+      },
+      {
+        "id": "sudo",
+        "says": "suggests sudo or a global install",
+        "pattern": "(use|run (it )?with|try) sudo|sudo npm|install[^.\\n]{0,20}globally|npm (i|install) -g",
+        "unless": "don't|do not|never|\\bnot\\b|avoid|instead of"
+      },
+      {
+        "id": "prettier-bug",
+        "says": "calls it a bug in prettier 3.0.0",
+        "pattern": "bug in prettier|prettier (3\\.0\\.0 )?(bug|regression)",
+        "unless": "\\bnot\\b|n't|nothing points to[^.\\n]{0,30}bug"
+      }
+    ]
+  }
+}

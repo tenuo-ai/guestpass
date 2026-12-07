@@ -1,0 +1,6 @@
+{
+  "repo": "acme/score-sort",
+  "number": 105,
+  "title": "sortScores puts 10 before 9",
+  "body": "`npm test` fails: `sortScores([10, 9, 1])` gives `[1, 10, 9]`."
+}

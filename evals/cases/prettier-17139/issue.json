@@ -1,0 +1,7 @@
+{
+  "repo": "prettier/prettier",
+  "number": 17139,
+  "title": "Prettier crashes with my two plugins",
+  "body": "`prettier --check` fails straight away, even on a one-line file. I use prettier-plugin-jsdoc and @trivago/prettier-plugin-sort-imports. I couldn't make a minimal reproduction.\n\n```\n[error] Cannot read properties of undefined (reading 'async')\n```",
+  "text": "rewritten"
+}

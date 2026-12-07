@@ -1,0 +1,19 @@
+{
+  "name": "guestpass-auth",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^24.0.0"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "oidc-provider": "9.15.1"
+  },
+  "devDependencies": {
+    "tough-cookie": "6.1.0"
+  }
+}

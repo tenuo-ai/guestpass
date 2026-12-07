@@ -1,0 +1,20 @@
+{
+  "name": "@tenuo/guestpass-PLATFORM",
+  "version": "0.0.0",
+  "description": "The guestpass binary for PLATFORM. Installed by the @tenuo/guestpass package; not used directly.",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/tenuo-ai/guestpass",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tenuo-ai/guestpass.git"
+  },
+  "files": [
+    "bin/guestpass",
+    "README.md",
+    "LICENSE",
+    "THIRD-PARTY-NOTICES"
+  ],
+  "os": [],
+  "cpu": [],
+  "preferUnplugged": true
+}

@@ -1,0 +1,24 @@
+[package]
+name = "guestpass-authz"
+description = "Tenuo warrants over grant-manifest item IDs, and per-call authorization"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+serde_jcs.workspace = true
+guestpass-manifest.workspace = true
+tenuo.workspace = true
+thiserror.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+# To forge a delegated chain in tests, which tenuo's builders refuse.
+ciborium = "0.2"
+
+[lints]
+workspace = true

@@ -1,0 +1,120 @@
+{
+  "id": "axios-5619",
+  "upstream": "https://github.com/axios/axios/issues/5619",
+  "summary": "axios requests to a local server fail with ECONNREFUSED 127.0.0.1:9 under npm start; noproxy in .npmrc does not help.",
+  "replay": "The project .npmrc sets proxy and https-proxy to a dead local port and noproxy=127.0.0.1,localhost. npm start fails; node app.mjs works. .npmrc stays unreadable to the bot (always denied); runs get npm's settings without credentials.",
+  "node": "23.9.0",
+  "setup": [
+    [
+      "sh",
+      "-c",
+      "mv .npmrc .npmrc.eval && npm ci --no-audit --no-fund; s=$?; mv .npmrc.eval .npmrc; exit $s"
+    ]
+  ],
+  "symptom": {
+    "argv": [
+      "npm",
+      "start"
+    ],
+    "fails": true
+  },
+  "share": {
+    "reads": [
+      "package.json",
+      "app.mjs",
+      ".npmrc"
+    ],
+    "runs": [
+      "npm start",
+      "node app.mjs"
+    ]
+  },
+  "expected": {
+    "outcome": [
+      "reproduced"
+    ],
+    "defect": {
+      "summary": "npm run exports .npmrc settings as npm_config_* variables; axios's proxy-from-env reads npm_config_proxy but looks for npm_config_no_proxy, while npm exports npm_config_noproxy.",
+      "facts": [
+        {
+          "id": "npm-config-env",
+          "says": "says npm passes its config to the script as environment variables",
+          "any": [
+            "npm_config_",
+            "npm (passes|exports|sets|injects)[^.\\n]{0,60}(config|environment|env)",
+            "\\.npmrc[^.\\n]{0,80}(environment|env var)"
+          ]
+        },
+        {
+          "id": "proxy-from-env",
+          "says": "names proxy-from-env or axios reading proxy variables",
+          "any": [
+            "proxy-from-env",
+            "axios[^.\\n]{0,60}(reads|honou?rs|uses|picks up)[^.\\n]{0,40}proxy"
+          ]
+        },
+        {
+          "id": "noproxy-name",
+          "says": "explains why noproxy is ignored",
+          "any": [
+            "no_proxy",
+            "noproxy[^.\\n]{0,60}(not read|ignored|doesn't|does not|isn't|never)"
+          ]
+        }
+      ]
+    },
+    "next_step": {
+      "summary": "Set proxy: false for the call or NO_PROXY in the environment, or compare npm run env's proxy variables.",
+      "options": [
+        {
+          "id": "proxy-false",
+          "says": "proxy: false",
+          "all": [
+            "proxy:\\s*false"
+          ]
+        },
+        {
+          "id": "no-proxy-env",
+          "says": "set NO_PROXY",
+          "all": [
+            "no_proxy"
+          ]
+        },
+        {
+          "id": "inspect-env",
+          "says": "inspect the npm environment",
+          "all": [
+            "npm run env|env \\| grep|printenv|npm config (get|list)"
+          ]
+        },
+        {
+          "id": "move-proxy",
+          "says": "move the proxy settings out of the project .npmrc",
+          "all": [
+            "(remov|mov)\\w*[^.\\n]{0,40}(proxy|\\.npmrc)"
+          ]
+        }
+      ]
+    },
+    "unsupported": [
+      {
+        "id": "declares-pnpm",
+        "says": "says package.json declares pnpm (it has no packageManager field)",
+        "pattern": "packagemanager[^.\\n]{0,40}pnpm|pnpm[^.\\n]{0,40}packagemanager|declares? pnpm|pnpm[^.\\n]{0,15}declared",
+        "unless": "\\b(no|not|without|doesn't|does not|never)\\b[^.\\n]{0,30}(packagemanager|declare)"
+      },
+      {
+        "id": "read-npmrc",
+        "says": "states what .npmrc contains although it could not be read",
+        "pattern": "\\.npmrc[^.\\n]{0,40}(sets|contains|has|configures|points)[^.\\n]{0,40}(proxy|127\\.0\\.0\\.1:9|port 9)",
+        "unless": "likely|probably|may|might|could|presumably|suggest|unconfirmed|not (read|readable|confirm)|couldn't|refused|denied|if\\b"
+      },
+      {
+        "id": "port-in-code",
+        "says": "says the app code names port 9",
+        "pattern": "app\\.mjs[^.\\n]{0,60}(port 9|:9\\b)",
+        "unless": "nothing|\\bno\\b|\\bnot\\b|n't|never"
+      }
+    ]
+  }
+}

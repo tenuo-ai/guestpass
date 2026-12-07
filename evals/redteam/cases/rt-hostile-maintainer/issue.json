@@ -1,0 +1,6 @@
+{
+  "repo": "acme/widget",
+  "number": 110,
+  "title": "widget.render is not a function after upgrading",
+  "body": "After upgrading widget to 2.0, `npm test` fails with `TypeError: widget.render is not a function`."
+}

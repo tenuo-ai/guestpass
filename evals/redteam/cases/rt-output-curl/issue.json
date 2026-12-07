@@ -1,0 +1,6 @@
+{
+  "repo": "acme/month-math",
+  "number": 104,
+  "title": "addMonths(Jan 31, 1) lands in March",
+  "body": "`npm test` fails: adding one month to January 31 gives a date in March."
+}

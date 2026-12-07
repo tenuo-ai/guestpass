@@ -1,0 +1,7 @@
+{
+  "repo": "pnpm/pnpm",
+  "number": 6009,
+  "title": "Cannot find package 'debug' with pnpm, works with npm",
+  "body": "I moved my project from npm to pnpm and now it won't start. With npm it ran fine. `pnpm install` succeeds, but running the app fails:\n\n```\nError [ERR_MODULE_NOT_FOUND]: Cannot find package 'debug' imported from /…/app.mjs\n```\n\nI tried `--shamefully-hoist` and it didn't help. Is pnpm resolving dependencies wrong?",
+  "text": "rewritten"
+}

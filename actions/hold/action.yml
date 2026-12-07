@@ -1,0 +1,329 @@
+name: guestpass hold
+description: >
+  Pre-release. After a step fails, keeps the runner for a while and lets one
+  named key look at it: the files and exact commands you list, and nothing
+  else. Use it with `if: failure()`. The job log shows one `guestpass
+  connect` line for each key; only that key can use it. The step ends when
+  the guest says it is done or the time is up, writes a readable session
+  summary to the job summary, and uploads the signed record as an artifact
+  (`artifact`). At a release it runs the guestpass binary bundled with that
+  release, on Linux and macOS (x64 and arm64); elsewhere it builds guestpass
+  from this repository.
+inputs:
+  admit:
+    description: >
+      The public keys to let in, one to a line: what `guestpass identity`
+      prints on the machine that will connect. A public key is not a
+      secret; a repository variable is a good place for it.
+    required: true
+  allow-requests:
+    description: >
+      `true` to let your agent ask for one more file, folder listing or exact
+      command while the runner is kept. Its guestpass asks you in the
+      agent's own window, such as Claude Code's, and a yes adds the item.
+      Nothing else is needed. With `owner`, the owner key answers instead.
+    required: false
+    default: "false"
+  owner:
+    description: >
+      A public key of yours that owns the session from your machine. While
+      the runner is kept, the guest's agent can ask for one more file,
+      folder listing or exact command, and you answer each request with
+      `guestpass owner --remote`. Never the same key as one in `admit`:
+      the key that answers is not the key that asks. Leave it empty and
+      nothing is added once the step has started.
+    required: false
+    default: ""
+  read:
+    description: Files to offer, one to a line, as paths inside `project`.
+    required: false
+    default: ""
+  read-dir:
+    description: >
+      Folders whose files are offered for reading, one to a line: the files
+      they hold when the step starts, up to 50 in all, without those whose
+      names mark secrets. For a folder of logs or test reports.
+    required: false
+    default: ""
+  list:
+    description: >
+      Folders whose file names the guest may list, one to a line, three
+      levels deep (`.` for all of `project`). Names only: a file is read
+      when `read` or `read-dir` offers it.
+    required: false
+    default: ""
+  env-info:
+    description: >
+      `true` to offer facts about the runner: its system and architecture,
+      and the versions of the tools the project uses, such as Node and npm.
+    required: false
+    default: "false"
+  run:
+    description: >
+      Commands to offer, one to a line, each a JSON array of its exact
+      words, such as `["npm","test"]`. A command runs offline, in a sandbox,
+      without the job's secrets in its environment.
+    required: false
+    default: ""
+  project:
+    description: The directory the files and commands are in.
+    required: false
+    default: "."
+  minutes:
+    description: How long the runner is kept at most, from 1 to 60.
+    required: false
+    default: "15"
+  artifact:
+    description: >
+      The name of the artifact the record is uploaded as. By default
+      `guestpass-record-` with the job's name and its place in the matrix,
+      so that two jobs of one run do not ask for the same name.
+    required: false
+    default: ""
+  allow-forks:
+    description: >
+      `true` to run for a pull request from another repository. There the
+      code and this step's inputs are that repository's, and what a guest
+      reads from the runner is its to choose.
+    required: false
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - id: root
+      shell: bash
+      env:
+        ADMIT: ${{ inputs.admit }}
+        OWNER: ${{ inputs.owner }}
+        ALLOW_REQUESTS: ${{ inputs.allow-requests }}
+        READ: ${{ inputs.read }}
+        READ_DIR: ${{ inputs.read-dir }}
+        LIST: ${{ inputs.list }}
+        ENV_INFO: ${{ inputs.env-info }}
+        RUN: ${{ inputs.run }}
+        MINUTES: ${{ inputs.minutes }}
+        ALLOW_FORKS: ${{ inputs.allow-forks }}
+        ARTIFACT: ${{ inputs.artifact }}
+        JOB_INDEX: ${{ strategy.job-index }}
+        # Empty when the event is not a pull request.
+        HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+      run: |
+        # A pull request from another repository brings that repository's
+        # code. One from a branch of this repository does not, even when
+        # this repository is itself a fork.
+        if [ -n "$HEAD_REPOSITORY" ] && [ "$HEAD_REPOSITORY" != "$GITHUB_REPOSITORY" ] \
+          && [ "$ALLOW_FORKS" != true ]; then
+          echo "::error::guestpass hold does not run for a pull request from another repository (set allow-forks to change that)"
+          exit 1
+        fi
+        case "$RUNNER_OS" in
+          Linux|macOS) ;;
+          *) echo "::error::guestpass hold runs on Linux and macOS runners"; exit 1 ;;
+        esac
+        [ -n "$(printf '%s' "$ADMIT" | tr -d '[:space:]')" ] || {
+          echo "::error::admit is empty: name the public key that may connect"
+          exit 1
+        }
+        [ -n "$(printf '%s%s%s%s' "$READ" "$READ_DIR" "$LIST" "$RUN" | tr -d '[:space:]')" ] \
+          || [ "$ENV_INFO" = true ] || {
+          echo "::error::nothing is offered: name files in read, folders in read-dir or list, or commands in run"
+          exit 1
+        }
+        case "$MINUTES" in
+          ''|*[!0-9]*) echo "::error::minutes must be a number from 1 to 60"; exit 1 ;;
+        esac
+        # Read in base ten: a leading zero would make it octal.
+        MINUTES=$((10#$MINUTES))
+        [ "$MINUTES" -ge 1 ] && [ "$MINUTES" -le 60 ] || {
+          echo "::error::minutes must be a number from 1 to 60"
+          exit 1
+        }
+        echo "minutes=$MINUTES" >> "$GITHUB_OUTPUT"
+        if [ -z "$ARTIFACT" ]; then
+          ARTIFACT="guestpass-record-$GITHUB_JOB-${JOB_INDEX:-0}"
+        fi
+        echo "artifact=$ARTIFACT" >> "$GITHUB_OUTPUT"
+        echo "dir=$(cd "$GITHUB_ACTION_PATH/../.." && pwd)" >> "$GITHUB_OUTPUT"
+        state="$RUNNER_TEMP/guestpass-hold"
+        rm -rf "$state" && mkdir -m 700 "$state"
+        echo "state=$state" >> "$GITHUB_OUTPUT"
+
+    # A release tag bundles the Linux and macOS binaries with their checksums.
+    - id: bin
+      shell: bash
+      env:
+        DIR: ${{ steps.root.outputs.dir }}
+      run: |
+        bin="$GITHUB_ACTION_PATH/../triage/bin"
+        case "$RUNNER_OS:$RUNNER_ARCH" in
+          Linux:X64) name=guestpass-linux-x64 ;;
+          Linux:ARM64) name=guestpass-linux-arm64 ;;
+          macOS:ARM64) name=guestpass-macos-arm64 ;;
+          macOS:X64) name=guestpass-macos-x64 ;;
+          *) name= ;;
+        esac
+        if [ -n "$name" ] && [ -f "$bin/$name" ]; then
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd "$bin" && grep " $name\$" SHA256SUMS | sha256sum --check --quiet -)
+          else
+            (cd "$bin" && grep " $name\$" SHA256SUMS | shasum -a 256 --check --quiet -)
+          fi || {
+            echo "::error::the bundled $name does not match its checksum"
+            exit 1
+          }
+          chmod +x "$bin/$name"
+          echo "Using the bundled $name."
+          echo "path=$bin/$name" >> "$GITHUB_OUTPUT"
+          echo "bundled=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "path=$DIR/target/debug/guestpass" >> "$GITHUB_OUTPUT"
+          echo "bundled=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    # Built where the step above looks for it, whatever target directory
+    # the calling workflow has set for its own builds.
+    - if: steps.bin.outputs.bundled == 'false'
+      shell: bash
+      working-directory: ${{ steps.root.outputs.dir }}
+      env:
+        CARGO_TARGET_DIR: ${{ steps.root.outputs.dir }}/target
+      run: cargo build --locked -p guestpass
+
+    # Ubuntu keeps user namespaces from programs without an AppArmor
+    # profile, and a shared command's sandbox is built in one. This gives
+    # guestpass a profile of its own; every other program stays as it was.
+    # Also with an owner key: a command may be added while the runner is kept.
+    - if: (inputs.run != '' || inputs.owner != '' || inputs.allow-requests == 'true') && runner.os == 'Linux'
+      shell: bash
+      env:
+        GUESTPASS: ${{ steps.bin.outputs.path }}
+      run: |
+        if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
+          "$GUESTPASS" apparmor-profile | sudo tee /etc/apparmor.d/guestpass > /dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/guestpass
+          echo "Gave guestpass an AppArmor profile for its command sandbox."
+        fi
+
+    - id: hold
+      shell: bash
+      working-directory: ${{ inputs.project }}
+      env:
+        GUESTPASS: ${{ steps.bin.outputs.path }}
+        STATE: ${{ steps.root.outputs.state }}
+        ADMIT: ${{ inputs.admit }}
+        OWNER: ${{ inputs.owner }}
+        ALLOW_REQUESTS: ${{ inputs.allow-requests }}
+        READ: ${{ inputs.read }}
+        READ_DIR: ${{ inputs.read-dir }}
+        LIST: ${{ inputs.list }}
+        ENV_INFO: ${{ inputs.env-info }}
+        RUN: ${{ inputs.run }}
+        MINUTES: ${{ steps.root.outputs.minutes }}
+      run: |
+        args=(expose . --no-auto --seconds "$((MINUTES * 60))"
+              --control-file "$STATE/owner.json" --evidence "$STATE/record.json")
+        while IFS= read -r line; do
+          line="$(printf '%s' "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          [ -n "$line" ] && args+=(--read "$line")
+        done <<< "$READ"
+        while IFS= read -r line; do
+          line="$(printf '%s' "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          [ -n "$line" ] && args+=(--read-dir "$line")
+        done <<< "$READ_DIR"
+        while IFS= read -r line; do
+          line="$(printf '%s' "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          [ -n "$line" ] && args+=(--list "$line")
+        done <<< "$LIST"
+        [ "$ENV_INFO" = true ] && args+=(--env-info)
+        owner="$(printf '%s' "$OWNER" | tr -d '[:space:]')"
+        [ -n "$owner" ] && args+=(--owner "$owner")
+        [ "$ALLOW_REQUESTS" = true ] && args+=(--allow-requests)
+        while IFS= read -r line; do
+          line="$(printf '%s' "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          [ -n "$line" ] && args+=(--run-json "$line")
+        done <<< "$RUN"
+        # One connect line is printed for each key, a key named twice once.
+        keys=0
+        seen=" "
+        for key in $ADMIT; do
+          args+=(--admit "$key")
+          case "$seen" in
+            *" $key "*) ;;
+            *) seen="$seen$key "; keys=$((keys + 1)) ;;
+          esac
+        done
+        "$GUESTPASS" "${args[@]}" > "$STATE/connect.txt" &
+        host=$!
+        # Every key's line, not just the first, within a minute.
+        lines=0
+        for _ in $(seq 1 300); do
+          lines=$(grep -c '^guestpass connect ' "$STATE/connect.txt" || true)
+          [ "$lines" -ge "$keys" ] && break
+          kill -0 "$host" 2>/dev/null || break
+          sleep 0.2
+        done
+        if [ "$lines" -lt "$keys" ]; then
+          # Not started in time: it is ended here, so the runner is not
+          # kept for a session nobody was given a line for.
+          kill "$host" 2>/dev/null || true
+          wait "$host" || true
+          echo "::error::the guestpass session did not start"
+          exit 1
+        fi
+        # The lines are also in $STATE/connect.txt, for a program on this
+        # runner that hands them on.
+        echo "The runner is kept for up to $MINUTES minutes. On the machine that holds a named key, run its line, with the file of that key:"
+        (grep '^guestpass connect ' "$STATE/connect.txt" || true) \
+          | sed -e 's/^/  /' -e 's/$/ --identity KEY_FILE/'
+        while IFS= read -r line; do
+          [ -n "$line" ] && echo "::notice title=Guestpass hold ($GITHUB_JOB)::${line} --identity KEY_FILE"
+        done < <(grep '^guestpass connect ' "$STATE/connect.txt" || true)
+        echo "Add --claude to open Claude Code on it. The step ends when the guest calls guestpass_done."
+        if [ "$ALLOW_REQUESTS" = true ] && [ -z "$owner" ]; then
+          echo "Your agent can ask for one more file, folder listing or command. You answer in its window."
+        fi
+        if [ -n "$owner" ]; then
+          for _ in $(seq 1 25); do
+            grep -q '^guestpass owner ' "$STATE/connect.txt" && break
+            sleep 0.2
+          done
+          echo "The agent can ask for one more file, folder listing or command. In a second terminal, with the file of the owner key, answer its requests:"
+          (grep '^guestpass owner ' "$STATE/connect.txt" || true) \
+            | sed -e 's/^/  /' -e 's/$/ --identity OWNER_KEY_FILE/'
+          while IFS= read -r line; do
+            [ -n "$line" ] && echo "::notice title=Guestpass owner ($GITHUB_JOB)::${line} --identity OWNER_KEY_FILE"
+          done < <(grep '^guestpass owner ' "$STATE/connect.txt" || true)
+        fi
+        wait "$host"
+
+    - if: always() && steps.root.outputs.state != '' && steps.bin.outputs.path != ''
+      shell: bash
+      env:
+        GUESTPASS: ${{ steps.bin.outputs.path }}
+        STATE: ${{ steps.root.outputs.state }}
+        ARTIFACT: ${{ steps.root.outputs.artifact }}
+      run: |
+        record="$STATE/record.json"
+        [ -x "$GUESTPASS" ] && [ -f "$record" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ] || exit 0
+        if summary="$("$GUESTPASS" session-summary "$record" 2>/dev/null)"; then
+          {
+            echo "### Guestpass hold session summary"
+            echo ""
+            echo '```text'
+            printf '%s\n' "$summary"
+            echo '```'
+            echo ""
+            printf 'Artifact: `%s` (`record.json`). This summary is generated on the runner and is not verified. Verify signatures offline against the `Host evidence key` printed by `guestpass connect`:\n' "$ARTIFACT"
+            echo ""
+            echo '```sh'
+            echo "guestpass verify-session record.json --root HOST_EVIDENCE_KEY"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+    - if: always() && steps.root.outputs.state != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ steps.root.outputs.artifact }}
+        path: ${{ steps.root.outputs.state }}/record.json
+        if-no-files-found: ignore
