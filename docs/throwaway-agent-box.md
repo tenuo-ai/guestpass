@@ -50,7 +50,7 @@ guestpass join 482-913 --claude
 What `pair` + `join` does:
 
 1. On the throwaway box, creates `~/.guestpass/agent.key` (`0600`) automatically if it does not exist yet.
-2. Connects directly over iroh QUIC (`guestpass/pair/1`) and displays a 2-word confirmation code on both terminals (bound to the pairing code, host address, and agent public key so a compromised bridge cannot MITM the exchange).
+2. Connects directly over iroh QUIC (`guestpass/pair/1`) with a commit-reveal handshake and displays a 3-word confirmation code on both terminals (bound to the pairing code, host address, agent public key, and both nonces so a compromised bridge cannot MITM or grind the exchange).
 3. Once you confirm on your laptop, saves the agent's public key in `~/.guestpass/known-guests`, saves your laptop's persistent address in `~/.guestpass/hosts.json` on the box, and atomically merges the `mcpServers.guestpass` entry into `~/.claude.json` (`--claude`), `~/.cursor/mcp.json` (`--cursor`), or `./.mcp.json` (`--mcp-json`). Restart Claude Code or Cursor to load the server.
 
 *(For automated or scripted provisioning without interactive pairing, you can still run `guestpass identity --out ~/.guestpass/agent.key` on the box, `guestpass trust add throwaway-agent AGENT_PUBLIC_KEY` on your laptop, and `guestpass standby --name throwaway-agent --identity ~/.guestpass/agent.key --to HOST_ADDRESS --claude` or `--print-config` on the box.)*

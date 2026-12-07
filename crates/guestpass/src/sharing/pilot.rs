@@ -133,7 +133,7 @@ pub async fn run(args: Support) -> Result<()> {
             no_auto: true,
             upstreams: Some(config),
             gateway: args.gateway,
-            seconds: profile.seconds,
+            seconds: Some(profile.seconds),
             evidence: args.evidence,
             control_file: args.control_file,
             open: false,

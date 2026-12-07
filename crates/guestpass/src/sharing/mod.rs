@@ -79,18 +79,18 @@ pub struct Expose {
     github: Option<String>,
     /// With --github: hold the tools to one pull request, its diff, its
     /// comments and the logs of its checks.
-    #[arg(long, value_name = "NUMBER", requires = "github")]
+    #[arg(long, value_name = "NUMBER")]
     pr: Option<u64>,
     /// With --github: also offer posting a comment on a pull request or
     /// an issue. Each comment waits for your approval, and nothing else
     /// is written: no merge, push or close.
-    #[arg(long, requires = "github")]
+    #[arg(long)]
     allow_comments: bool,
     /// With --github: a private file that holds the GitHub token to use,
     /// instead of GITHUB_TOKEN or the one `gh` has.
-    #[arg(long, value_name = "FILE", requires = "github")]
+    #[arg(long, value_name = "FILE")]
     github_token_file: Option<PathBuf>,
-    #[arg(long, value_name = "URL", requires = "github", hide = true)]
+    #[arg(long, value_name = "URL", hide = true)]
     github_api_url: Option<String>,
     /// The bridge that gives your guests a link to open and a remote MCP
     /// address, such as https://guest.tenuo.ai. The GUESTPASS_BRIDGE
@@ -99,9 +99,9 @@ pub struct Expose {
     /// earlier names, and still work.
     #[arg(long = "via", alias = "bridge", alias = "gateway", value_name = "URL")]
     gateway: Option<String>,
-    /// How long the session lasts, in seconds.
-    #[arg(long, default_value_t = 1800)]
-    seconds: u64,
+    /// How long the session lasts, in seconds (default 1800).
+    #[arg(long)]
+    seconds: Option<u64>,
     /// Where to write the session's record. An existing file is never
     /// overwritten.
     #[arg(long, value_name = "FILE")]
@@ -997,12 +997,24 @@ fn extend_unique(target: &mut Vec<String>, items: Vec<String>) {
     *target = merged;
 }
 
+fn resolve_preset_path(path: &std::path::Path) -> Result<PathBuf> {
+    if let Ok(canon) = path.canonicalize() {
+        return Ok(canon);
+    }
+    if path.is_absolute() {
+        Ok(path.to_path_buf())
+    } else {
+        Ok(std::env::current_dir()?.join(path))
+    }
+}
+
 fn apply_preset(args: &mut Expose, spec: presets::PresetSpec) {
     extend_unique(&mut args.reads, spec.reads);
     extend_unique(&mut args.read_dirs, spec.read_dirs);
     extend_unique(&mut args.lists, spec.lists);
     extend_unique(&mut args.runs, spec.runs);
     args.env_info |= spec.env_info;
+    args.no_auto |= spec.no_auto;
     args.listen |= spec.listen;
     args.telegram |= spec.telegram;
     args.allow_comments |= spec.allow_comments;
@@ -1012,35 +1024,48 @@ fn apply_preset(args: &mut Expose, spec: presets::PresetSpec) {
     if args.upstreams.is_none() {
         args.upstreams = spec.upstreams;
     }
+    if args.control_file.is_none() {
+        args.control_file = spec.control_file;
+    }
     if args.github.is_none() {
         args.github = spec.github;
     }
     if args.pr.is_none() {
         args.pr = spec.pr;
     }
-    if args.seconds == 1800
-        && let Some(seconds) = spec.seconds
-    {
-        args.seconds = seconds;
+    if args.seconds.is_none() {
+        args.seconds = spec.seconds;
     }
 }
 
-fn capture_preset(args: &Expose) -> presets::PresetSpec {
-    presets::PresetSpec {
+fn capture_preset(args: &Expose) -> Result<presets::PresetSpec> {
+    let upstreams = args
+        .upstreams
+        .as_deref()
+        .map(resolve_preset_path)
+        .transpose()?;
+    let control_file = args
+        .control_file
+        .as_deref()
+        .map(resolve_preset_path)
+        .transpose()?;
+    Ok(presets::PresetSpec {
         reads: args.reads.clone(),
         read_dirs: args.read_dirs.clone(),
         lists: args.lists.clone(),
         env_info: args.env_info,
         runs: args.runs.clone(),
         command: args.command.clone(),
-        upstreams: args.upstreams.clone(),
+        no_auto: args.no_auto,
+        upstreams,
+        control_file,
         github: args.github.clone(),
         pr: args.pr,
         allow_comments: args.allow_comments,
         listen: args.listen,
         telegram: args.telegram,
-        seconds: (args.seconds != 1800).then_some(args.seconds),
-    }
+        seconds: args.seconds,
+    })
 }
 
 pub async fn expose(args: Expose) -> Result<()> {
@@ -1054,10 +1079,26 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
         eprintln!("Using saved preset {label}: {}", spec.describe());
         apply_preset(&mut args, spec);
     }
-    let preset_to_save = args.save.clone().map(|save_arg| {
-        let name = (!save_arg.is_empty() && save_arg != ".").then_some(save_arg);
-        (name, capture_preset(&args))
-    });
+    ensure!(
+        args.github.is_some()
+            || (args.pr.is_none()
+                && !args.allow_comments
+                && args.github_token_file.is_none()
+                && args.github_api_url.is_none()),
+        "--pr, --allow-comments, and --github-token-file require --github (or a saved preset with --github)"
+    );
+    ensure!(
+        !(args.open && args.control_file.is_some()),
+        "--open cannot be combined with --control-file"
+    );
+    let session_seconds = args.seconds.unwrap_or(1800);
+    let preset_to_save = match args.save.clone() {
+        Some(save_arg) => {
+            let name = (!save_arg.is_empty() && save_arg != ".").then_some(save_arg);
+            Some((name, capture_preset(&args)?))
+        }
+        None => None,
+    };
     // A request names its own gateway: the one its requester is waiting at.
     let request = args.request.as_deref().map(request_link).transpose()?;
     let gateway = match &request {
@@ -1288,7 +1329,7 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
             presets::store_path(&tools.home).display()
         );
     }
-    let mut room = Room::new(manifest, args.seconds)?;
+    let mut room = Room::new(manifest, session_seconds)?;
     // Tools the owner approves call by call, in every guestpass.
     let asks: std::collections::BTreeSet<u32> = room
         .manifest()
@@ -1422,7 +1463,7 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
             let invitation = room.invite_for(
                 format!("named key {}", holder.0.get(..8).unwrap_or(&holder.0)),
                 items.clone(),
-                args.seconds,
+                session_seconds,
                 holder.clone(),
             )?;
             admitted.push((
@@ -3992,7 +4033,12 @@ mod result_tests {
             "--list",
             ".",
             "--env-info",
+            "--no-auto",
+            "--github",
+            "tenuo-ai/guestpass",
             "--listen",
+            "--seconds",
+            "28800",
             "--save",
             "--",
             "cargo",
@@ -4001,14 +4047,16 @@ mod result_tests {
         .unwrap()
         .expose;
         assert_eq!(initial.save.as_deref(), Some(""));
-        let captured = super::capture_preset(&initial);
+        let captured = super::capture_preset(&initial).unwrap();
         assert_eq!(captured.reads, vec!["Cargo.toml"]);
         assert_eq!(captured.lists, vec!["."]);
         assert!(captured.env_info);
+        assert!(captured.no_auto);
         assert!(captured.listen);
         assert_eq!(captured.command, vec!["cargo", "test"]);
-        assert_eq!(captured.seconds, None);
+        assert_eq!(captured.seconds, Some(28800));
 
+        // Explicit --seconds 1800 and --pr 74 without repeating --github both work with --preset.
         let mut loaded = Wrapper::try_parse_from([
             "expose",
             ".",
@@ -4017,6 +4065,10 @@ mod result_tests {
             "README.md",
             "--read",
             "Cargo.toml",
+            "--pr",
+            "74",
+            "--seconds",
+            "1800",
             "--telegram",
         ])
         .unwrap()
@@ -4026,8 +4078,12 @@ mod result_tests {
         assert_eq!(loaded.reads, vec!["Cargo.toml", "README.md"]);
         assert_eq!(loaded.lists, vec!["."]);
         assert!(loaded.env_info);
+        assert!(loaded.no_auto);
         assert!(loaded.listen);
         assert!(loaded.telegram);
+        assert_eq!(loaded.github.as_deref(), Some("tenuo-ai/guestpass"));
+        assert_eq!(loaded.pr, Some(74));
+        assert_eq!(loaded.seconds, Some(1800));
         assert_eq!(loaded.command, vec!["cargo", "test"]);
 
         let named = Wrapper::try_parse_from(["expose", "--preset", "backend"])

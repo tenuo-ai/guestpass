@@ -593,12 +593,16 @@ impl State {
         let now_ts = now();
         {
             let mut lookups = self.pair_lookups.lock().unwrap_or_else(|e| e.into_inner());
-            // Keep the rate-limit table bounded.
-            if lookups.len() > 4096 {
+            const MAX_PAIR_LOOKUP_CALLERS: usize = 4096;
+            // Keep the rate-limit table strictly bounded even under spoofed/distributed load.
+            if !lookups.contains_key(&caller) && lookups.len() >= MAX_PAIR_LOOKUP_CALLERS {
                 lookups.retain(|_, times| {
                     times.retain(|&t| now_ts.saturating_sub(t) < 60);
                     !times.is_empty()
                 });
+                if lookups.len() >= MAX_PAIR_LOOKUP_CALLERS {
+                    return Err("rate_limited");
+                }
             }
             let entry = lookups.entry(caller).or_default();
             entry.retain(|&t| now_ts.saturating_sub(t) < 60);

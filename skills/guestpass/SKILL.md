@@ -31,7 +31,7 @@ guestpass pair
 guestpass join 482-913 --claude    # or --cursor / --mcp-json / --print-config
 ```
 
-Both terminals display a 2-word confirmation code bound to `(code, host_address, guest_pubkey)` before the host trusts the key.
+Both terminals display a 3-word confirmation code bound to `(code, host_address, guest_pubkey, host_nonce, guest_nonce)` with commit-reveal before the host trusts the key.
 
 For manual or CI provisioning, Guestpass requires private key files to be `chmod 600` regular files under 128 bytes. Create the parent directory with `0700` permissions first:
 

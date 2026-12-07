@@ -9,9 +9,9 @@
 //! which resolves the host's iroh address, connects directly over iroh QUIC
 //! (`guestpass/pair/1`), proves possession of both the 6-digit code and its
 //! own Ed25519 identity key (`~/.guestpass/agent.key`, created automatically
-//! if absent), and displays a 2-word confirmation code bound to
-//! `(code, host_address, guest_pubkey)` so a compromised bridge cannot MITM
-//! the exchange.
+//! if absent), and displays a 3-word confirmation code (with commit-reveal
+//! nonces) bound to `(code, host_address, guest_pubkey, host_nonce, guest_nonce)`
+//! so a compromised bridge cannot MITM or adaptively grind the exchange.
 //!
 //! Once the owner confirms on the host, the host saves the guest's Ed25519
 //! public key into `~/.guestpass/known-guests`, and the agent saves the
@@ -47,15 +47,23 @@ const DELIVERY_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_HOSTS_BYTES: u64 = 128 * 1024;
 const MAX_HOSTS: usize = 256;
 
-/// 64 short, distinct English words for the 2-word MITM confirmation code.
-const WORDS: [&str; 64] = [
+/// 128 short, distinct English words for the 3-word MITM confirmation code
+/// (128^3 = 2,097,152 values, 21 bits, combined with commit-reveal nonces so
+/// neither party can adaptively grind keys after seeing the other's nonce).
+const WORDS: [&str; 128] = [
     "acorn", "amber", "anchor", "apple", "aspen", "atlas", "badge", "basil", "birch", "bison",
     "bloom", "brisk", "brook", "cabin", "cedar", "chalk", "cider", "cliff", "cloud", "clover",
     "cobalt", "coral", "crane", "creek", "crown", "daisy", "delta", "drift", "eagle", "ember",
     "fable", "fern", "finch", "fjord", "flame", "flint", "frost", "glade", "grain", "grove",
     "harbor", "hazel", "heron", "ivory", "jasper", "kelp", "larch", "lemon", "lilac", "linden",
     "lotus", "maple", "marsh", "meadow", "mint", "moss", "olive", "opal", "orchid", "otter",
-    "pebble", "pine", "quartz", "river",
+    "pebble", "pine", "quartz", "river", "agate", "alder", "anvil", "arbor", "arrow", "azure",
+    "barley", "bayou", "beech", "berry", "blaze", "bluff", "bough", "breeze", "briar", "brine",
+    "cairn", "canyon", "cargo", "carve", "cavern", "chime", "citron", "comet", "copper", "cove",
+    "crest", "crisp", "cypress", "dapple", "dawn", "dune", "echo", "elm", "estuary", "falcon",
+    "fennel", "ferry", "field", "fig", "fir", "flare", "flax", "flora", "flute", "forge", "gale",
+    "garnet", "gecko", "geyser", "ginger", "glacier", "gleam", "gorge", "granite", "gull", "heath",
+    "hemlock", "holly", "honey", "horizon", "indigo", "inlet", "island",
 ];
 
 #[derive(Args)]
@@ -117,6 +125,12 @@ pub struct Join {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+struct PairInit {
+    version: u32,
+    commit: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct PairChallenge {
     nonce: String,
     address: String,
@@ -127,6 +141,7 @@ struct PairChallenge {
 struct PairHello {
     holder: B64,
     name: String,
+    guest_nonce: String,
     proof: String,
     signature: B64,
 }
@@ -246,9 +261,26 @@ pub(super) fn direct_token(address: &str, digits: &str) -> String {
     format!("pair:{address}:{}", format_code(digits))
 }
 
-/// Computes the 2-word short authentication string bound to the pairing code,
-/// the host's authenticated iroh address, and the guest's Ed25519 public key.
-pub(super) fn confirm_words(code_digits: &str, host_address: &str, guest_pubkey: &str) -> String {
+fn guest_commitment(guest_pubkey: &str, guest_nonce: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"guestpass/pair/1/commit\0");
+    hasher.update(guest_pubkey.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(guest_nonce.as_bytes());
+    data_encoding::HEXLOWER.encode(&hasher.finalize())
+}
+
+/// Computes the 3-word short authentication string (21 bits) bound to the
+/// pairing code, host's authenticated iroh address, guest's Ed25519 public key,
+/// and both parties' nonces (with the guest committed before seeing the host's
+/// nonce, preventing adaptive key grinding).
+pub(super) fn confirm_words(
+    code_digits: &str,
+    host_address: &str,
+    guest_pubkey: &str,
+    host_nonce: &str,
+    guest_nonce: &str,
+) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"guestpass/pair/1/confirm\0");
     hasher.update(code_digits.as_bytes());
@@ -256,18 +288,31 @@ pub(super) fn confirm_words(code_digits: &str, host_address: &str, guest_pubkey:
     hasher.update(host_address.as_bytes());
     hasher.update(b"\0");
     hasher.update(guest_pubkey.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(host_nonce.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(guest_nonce.as_bytes());
     let digest = hasher.finalize();
-    let first = WORDS[(digest[0] as usize) % WORDS.len()];
-    let second = WORDS[(digest[1] as usize) % WORDS.len()];
-    format!("{first}-{second}")
+    let w1 = WORDS[(digest[0] as usize) % WORDS.len()];
+    let w2 = WORDS[(digest[1] as usize) % WORDS.len()];
+    let w3 = WORDS[(digest[2] as usize) % WORDS.len()];
+    format!("{w1}-{w2}-{w3}")
 }
 
-fn pair_proof(code_digits: &str, nonce: &str, host_address: &str, guest_pubkey: &str) -> String {
+fn pair_proof(
+    code_digits: &str,
+    host_nonce: &str,
+    guest_nonce: &str,
+    host_address: &str,
+    guest_pubkey: &str,
+) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"guestpass/pair/1/proof\0");
     hasher.update(code_digits.as_bytes());
     hasher.update(b"\0");
-    hasher.update(nonce.as_bytes());
+    hasher.update(host_nonce.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(guest_nonce.as_bytes());
     hasher.update(b"\0");
     hasher.update(host_address.as_bytes());
     hasher.update(b"\0");
@@ -288,16 +333,20 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 
 fn hello_binding(
     challenge: &PairChallenge,
+    commit: &str,
     holder: &B64,
     name: &str,
+    guest_nonce: &str,
     proof: &str,
 ) -> Result<Vec<u8>> {
     Ok(serde_json::to_vec(&json!({
         "domain": "guestpass/pair/1/hello",
         "nonce": challenge.nonce,
+        "commit": commit,
         "address": challenge.address,
         "holder": holder,
         "name": name,
+        "guest_nonce": guest_nonce,
         "proof": proof,
     }))?)
 }
@@ -421,6 +470,20 @@ fn hosts_path(home: &Path) -> PathBuf {
 }
 
 fn load_hosts(home: &Path) -> Result<HostStore> {
+    let dir = home.join(".guestpass");
+    match std::fs::symlink_metadata(&dir) {
+        Ok(meta) => ensure!(
+            meta.is_dir() && !meta.file_type().is_symlink(),
+            ".guestpass directory must not be a symlink"
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(HostStore {
+                version: 1,
+                hosts: BTreeMap::new(),
+            });
+        }
+        Err(e) => return Err(e.into()),
+    }
     let path = hosts_path(home);
     let Ok(meta) = std::fs::symlink_metadata(&path) else {
         return Ok(HostStore {
@@ -487,25 +550,36 @@ fn save_host(home: &Path, name: &str, address: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn prompt_owner_confirm(guest_name: &str, guest_key: &str, confirm: &str) -> Result<bool> {
+/// Prompts on stdin from a detached OS thread so awaiting confirmation never
+/// blocks tokio's Ctrl-C cancellation or hangs runtime shutdown.
+async fn prompt_owner_confirm(guest_name: &str, guest_key: &str, confirm: &str) -> Result<bool> {
     eprintln!();
     eprintln!("Pairing request from: {guest_name}");
     eprintln!("Guest key:    {guest_key}");
     eprintln!("Confirm code: {confirm}");
     eprint!("Trust this agent on this machine? [y/N] ");
     let _ = std::io::stderr().flush();
-    let mut line = String::new();
-    let n = std::io::stdin().lock().read_line(&mut line)?;
-    if n == 0 {
-        return Ok(false);
-    }
-    let answer = line.trim().to_ascii_lowercase();
-    Ok(matches!(answer.as_str(), "y" | "yes"))
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let res = std::io::stdin().lock().read_line(&mut line).map(|n| {
+            if n == 0 {
+                false
+            } else {
+                let answer = line.trim().to_ascii_lowercase();
+                matches!(answer.as_str(), "y" | "yes")
+            }
+        });
+        let _ = tx.send(res);
+    });
+    rx.await
+        .map_err(|_| anyhow::anyhow!("confirmation prompt closed"))?
+        .map_err(Into::into)
 }
 
 /// Host side of the QUIC pairing handshake, separated so local loopback tests
 /// can drive it directly without a bridge or relay.
-pub(super) async fn pair_serve_once<F>(
+pub(super) async fn pair_serve_once<F, Fut>(
     endpoint: &Endpoint,
     code_digits: &str,
     host_name: &str,
@@ -513,7 +587,8 @@ pub(super) async fn pair_serve_once<F>(
     mut confirm_fn: F,
 ) -> Result<PairOutcome>
 where
-    F: FnMut(&str, &str, &str) -> Result<bool>,
+    F: FnMut(String, String, String) -> Fut,
+    Fut: std::future::Future<Output = Result<bool>>,
 {
     let host_address = endpoint.id().to_string();
     let deadline = tokio::time::Instant::now() + timeout;
@@ -534,10 +609,12 @@ where
         let arrived = tokio::time::timeout(ARRIVAL_TIMEOUT, async {
             let conn = incoming.await?;
             let (mut send, mut recv) = conn.accept_bi().await?;
-            let version: Option<u32> = read_msg(&mut recv).await?;
+            let init: PairInit = read_msg(&mut recv)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("agent disconnected before pairing init"))?;
             ensure!(
-                version == Some(PAIR_PROTOCOL_VERSION),
-                "unsupported pairing protocol version"
+                init.version == PAIR_PROTOCOL_VERSION && init.commit.len() == 64,
+                "unsupported pairing protocol version or commitment"
             );
             let challenge = PairChallenge {
                 nonce: random_id(),
@@ -548,11 +625,11 @@ where
             let hello: PairHello = read_msg(&mut recv).await?.ok_or_else(|| {
                 anyhow::anyhow!("agent disconnected before sending pairing hello")
             })?;
-            Ok::<_, anyhow::Error>((conn, send, challenge, hello))
+            Ok::<_, anyhow::Error>((conn, send, init, challenge, hello))
         })
         .await;
 
-        let Ok(Ok((conn, mut send, challenge, hello))) = arrived else {
+        let Ok(Ok((conn, mut send, init, challenge, hello))) = arrived else {
             failed_attempts += 1;
             ensure!(
                 failed_attempts < MAX_FAILED_ATTEMPTS,
@@ -586,13 +663,34 @@ where
         };
 
         let verified = (|| -> Result<String> {
+            ensure!(
+                (16..=128).contains(&hello.guest_nonce.len()),
+                "invalid guest nonce"
+            );
             let pk = parse_key(&hello.holder)?;
             let canonical_key = public(&pk).0;
-            let payload = hello_binding(&challenge, &hello.holder, &guest_name, &hello.proof)?;
+            let expected_commit = guest_commitment(&canonical_key, &hello.guest_nonce);
+            ensure!(
+                constant_time_eq(init.commit.as_bytes(), expected_commit.as_bytes()),
+                "pairing commitment mismatch"
+            );
+            let payload = hello_binding(
+                &challenge,
+                &init.commit,
+                &hello.holder,
+                &guest_name,
+                &hello.guest_nonce,
+                &hello.proof,
+            )?;
             let sig = Signature::from_bytes(&hello.signature.decode::<64>()?)?;
             pk.verify(&payload, &sig)?;
-            let expected_proof =
-                pair_proof(code_digits, &challenge.nonce, &host_address, &canonical_key);
+            let expected_proof = pair_proof(
+                code_digits,
+                &challenge.nonce,
+                &hello.guest_nonce,
+                &host_address,
+                &canonical_key,
+            );
             ensure!(
                 constant_time_eq(hello.proof.as_bytes(), expected_proof.as_bytes()),
                 "pairing code mismatch"
@@ -624,8 +722,14 @@ where
             }
         };
 
-        let confirm = confirm_words(code_digits, &host_address, &guest_key);
-        let approved = confirm_fn(&guest_name, &guest_key, &confirm)?;
+        let confirm = confirm_words(
+            code_digits,
+            &host_address,
+            &guest_key,
+            &challenge.nonce,
+            &hello.guest_nonce,
+        );
+        let approved = confirm_fn(guest_name.clone(), guest_key.clone(), confirm.clone()).await?;
         if !approved {
             let _ = write_msg(
                 &mut send,
@@ -681,8 +785,19 @@ where
         "connected peer identity does not match expected host address"
     );
 
+    let holder = public(&key.public_key());
+    let guest_nonce = random_id();
+    let commit = guest_commitment(&holder.0, &guest_nonce);
+
     let (mut send, mut recv) = conn.open_bi().await?;
-    write_msg(&mut send, &PAIR_PROTOCOL_VERSION).await?;
+    write_msg(
+        &mut send,
+        &PairInit {
+            version: PAIR_PROTOCOL_VERSION,
+            commit: commit.clone(),
+        },
+    )
+    .await?;
 
     let challenge: PairChallenge = tokio::time::timeout(ARRIVAL_TIMEOUT, read_msg(&mut recv))
         .await
@@ -693,17 +808,36 @@ where
         "host address mismatch during pairing handshake"
     );
 
-    let holder = public(&key.public_key());
-    let proof = pair_proof(code_digits, &challenge.nonce, &challenge.address, &holder.0);
-    let payload = hello_binding(&challenge, &holder, agent_name, &proof)?;
+    let proof = pair_proof(
+        code_digits,
+        &challenge.nonce,
+        &guest_nonce,
+        &challenge.address,
+        &holder.0,
+    );
+    let payload = hello_binding(
+        &challenge,
+        &commit,
+        &holder,
+        agent_name,
+        &guest_nonce,
+        &proof,
+    )?;
     let signature = B64::encode(&key.sign(&payload).to_bytes());
-    let confirm = confirm_words(code_digits, &challenge.address, &holder.0);
+    let confirm = confirm_words(
+        code_digits,
+        &challenge.address,
+        &holder.0,
+        &challenge.nonce,
+        &guest_nonce,
+    );
 
     write_msg(
         &mut send,
         &PairHello {
             holder,
             name: agent_name.to_string(),
+            guest_nonce,
             proof,
             signature,
         },
@@ -797,17 +931,20 @@ pub async fn run_pair(args: Pair) -> Result<()> {
             &code_digits,
             &host_name,
             Duration::from_secs(wait_seconds),
-            |guest_name, guest_key, confirm| {
-                let approved = if yes {
-                    eprintln!("Pairing request from: {guest_name} (confirm code: {confirm})");
-                    true
-                } else {
-                    prompt_owner_confirm(guest_name, guest_key, confirm)?
-                };
-                if approved {
-                    trust::add(&home_for_trust, guest_name, guest_key)?;
+            move |guest_name, guest_key, confirm| {
+                let home_for_trust = home_for_trust.clone();
+                async move {
+                    let approved = if yes {
+                        eprintln!("Pairing request from: {guest_name} (confirm code: {confirm})");
+                        true
+                    } else {
+                        prompt_owner_confirm(&guest_name, &guest_key, &confirm).await?
+                    };
+                    if approved {
+                        trust::add(&home_for_trust, &guest_name, &guest_key)?;
+                    }
+                    Ok(approved)
                 }
-                Ok(approved)
             },
         ) => res,
         _ = tokio::signal::ctrl_c() => Err(anyhow::anyhow!("pairing cancelled")),
@@ -988,14 +1125,34 @@ mod tests {
     }
 
     #[test]
-    fn confirm_words_bind_code_host_and_guest() {
-        let base = confirm_words("482913", "host-a", "guest-1");
-        assert_eq!(base, confirm_words("482913", "host-a", "guest-1"));
-        assert!(base.contains('-'));
-        // Changing either the host address (MITM) or guest key changes the confirmation code.
-        assert_ne!(base, confirm_words("482913", "host-mitm", "guest-1"));
-        assert_ne!(base, confirm_words("482913", "host-a", "guest-mitm"));
-        assert_ne!(base, confirm_words("482914", "host-a", "guest-1"));
+    fn confirm_words_bind_code_host_guest_and_nonces() {
+        let base = confirm_words("482913", "host-a", "guest-1", "hn-1", "gn-1");
+        assert_eq!(
+            base,
+            confirm_words("482913", "host-a", "guest-1", "hn-1", "gn-1")
+        );
+        assert_eq!(base.split('-').count(), 3, "expected 3-word SAS: {base}");
+        // Changing any bound input changes the confirmation code.
+        assert_ne!(
+            base,
+            confirm_words("482913", "host-mitm", "guest-1", "hn-1", "gn-1")
+        );
+        assert_ne!(
+            base,
+            confirm_words("482913", "host-a", "guest-mitm", "hn-1", "gn-1")
+        );
+        assert_ne!(
+            base,
+            confirm_words("482914", "host-a", "guest-1", "hn-1", "gn-1")
+        );
+        assert_ne!(
+            base,
+            confirm_words("482913", "host-a", "guest-1", "hn-2", "gn-1")
+        );
+        assert_ne!(
+            base,
+            confirm_words("482913", "host-a", "guest-1", "hn-1", "gn-2")
+        );
     }
 
     #[test]
@@ -1026,9 +1183,9 @@ mod tests {
                     "482913",
                     "my-mac",
                     Duration::from_secs(10),
-                    |guest_name, guest_pubkey, confirm| {
+                    |guest_name, guest_pubkey, confirm| async move {
                         assert_eq!(guest_name, "vps-box");
-                        assert!(!confirm.is_empty());
+                        assert_eq!(confirm.split('-').count(), 3);
                         assert!(!guest_pubkey.is_empty());
                         Ok(true)
                     },
@@ -1080,7 +1237,7 @@ mod tests {
                     "111222",
                     "my-mac",
                     Duration::from_secs(10),
-                    |_, _, _| Ok(false),
+                    |_, _, _| async { Ok(false) },
                 )
                 .await
             }

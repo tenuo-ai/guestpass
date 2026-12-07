@@ -59,7 +59,7 @@ guestpass expose . --read package.json --listen --save -- npm test
 guestpass expose --preset
 ```
 
-Both terminals show a 2-word confirmation code before your laptop trusts the agent's key. Presets live privately in `~/.guestpass/presets.json` (`chmod 600`), never inside the repository. [Container and VPS guide](docs/throwaway-agent-box.md), with recipes for `gh`, `k8s-tools`, `postgres-mcp` and Telegram approvals.
+Both terminals show a 3-word confirmation code before your laptop trusts the agent's key. Presets live privately in `~/.guestpass/presets.json` (`chmod 600`), never inside the repository. [Container and VPS guide](docs/throwaway-agent-box.md), with recipes for `gh`, `k8s-tools`, `postgres-mcp` and Telegram approvals.
 
 ## Try it
 

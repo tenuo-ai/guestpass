@@ -34,8 +34,12 @@ pub struct PresetSpec {
     pub runs: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub command: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub no_auto: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upstreams: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_file: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -205,7 +209,25 @@ fn project_key(project: &Path) -> Result<String> {
     Ok(canon.to_string_lossy().into_owned())
 }
 
+fn validate_store_parent(home: &Path) -> Result<bool> {
+    let dir = home.join(".guestpass");
+    match std::fs::symlink_metadata(&dir) {
+        Ok(meta) => {
+            ensure!(
+                meta.is_dir() && !meta.file_type().is_symlink(),
+                ".guestpass directory must not be a symlink"
+            );
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
 fn load(home: &Path) -> Result<PresetStore> {
+    if !validate_store_parent(home)? {
+        return Ok(PresetStore::default());
+    }
     let path = store_path(home);
     let Ok(meta) = std::fs::symlink_metadata(&path) else {
         return Ok(PresetStore::default());
@@ -232,17 +254,53 @@ fn load(home: &Path) -> Result<PresetStore> {
     Ok(store)
 }
 
+struct PresetLock(PathBuf);
+impl PresetLock {
+    fn take(path: PathBuf) -> Result<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let started = std::time::Instant::now();
+        loop {
+            match std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&path)
+            {
+                Ok(_) => return Ok(Self(path)),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    ensure!(
+                        started.elapsed() < std::time::Duration::from_secs(10),
+                        "another guestpass command is changing presets. If none is running, remove {} and try again",
+                        path.display()
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+}
+impl Drop for PresetLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 fn save_store(home: &Path, store: &PresetStore) -> Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let dir = trust::store_dir(home)?;
     let path = store_path(home);
+    let mut rendered = serde_json::to_string_pretty(store)?;
+    rendered.push('\n');
+    ensure!(
+        rendered.len() as u64 <= MAX_STORE_BYTES,
+        "saved presets exceed size limit ({MAX_STORE_BYTES} bytes); remove unused presets first"
+    );
     let tmp = dir.join(format!(
         "presets.{}.{}.tmp",
         std::process::id(),
         guestpass_session::room::random_id()
     ));
-    let mut rendered = serde_json::to_string_pretty(store)?;
-    rendered.push('\n');
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -255,34 +313,48 @@ fn save_store(home: &Path, store: &PresetStore) -> Result<()> {
     Ok(())
 }
 
+fn change_store<T>(
+    home: &Path,
+    mutate: impl FnOnce(&mut PresetStore) -> Result<(T, bool)>,
+) -> Result<T> {
+    let dir = trust::store_dir(home)?;
+    let _lock = PresetLock::take(dir.join("presets.lock"))?;
+    let mut store = load(home)?;
+    let (result, changed) = mutate(&mut store)?;
+    if changed {
+        save_store(home, &store)?;
+    }
+    Ok(result)
+}
+
 pub(super) fn save_preset(
     home: &Path,
     project: &Path,
     name: Option<&str>,
     spec: PresetSpec,
 ) -> Result<String> {
-    let mut store = load(home)?;
-    let total = store.projects.len() + store.named.len();
-    let label = match name.filter(|s| !s.trim().is_empty()) {
-        Some(n) => {
-            let key = validate_preset_name(n)?;
-            if !store.named.contains_key(&key) && total >= MAX_PRESETS {
-                bail!("too many saved presets (limit {MAX_PRESETS})");
+    change_store(home, |store| {
+        let total = store.projects.len() + store.named.len();
+        let label = match name.filter(|s| !s.trim().is_empty()) {
+            Some(n) => {
+                let key = validate_preset_name(n)?;
+                if !store.named.contains_key(&key) && total >= MAX_PRESETS {
+                    bail!("too many saved presets (limit {MAX_PRESETS})");
+                }
+                store.named.insert(key.clone(), spec);
+                format!("@{key}")
             }
-            store.named.insert(key.clone(), spec);
-            format!("@{key}")
-        }
-        None => {
-            let key = project_key(project)?;
-            if !store.projects.contains_key(&key) && total >= MAX_PRESETS {
-                bail!("too many saved presets (limit {MAX_PRESETS})");
+            None => {
+                let key = project_key(project)?;
+                if !store.projects.contains_key(&key) && total >= MAX_PRESETS {
+                    bail!("too many saved presets (limit {MAX_PRESETS})");
+                }
+                store.projects.insert(key.clone(), spec);
+                key
             }
-            store.projects.insert(key.clone(), spec);
-            key
-        }
-    };
-    save_store(home, &store)?;
-    Ok(label)
+        };
+        Ok((label, true))
+    })
 }
 
 pub(super) fn load_preset(
@@ -331,24 +403,22 @@ fn resolve_for_cli(home: &Path, cwd: &Path, arg: Option<&str>) -> Result<(String
 }
 
 fn remove_for_cli(home: &Path, cwd: &Path, arg: Option<&str>) -> Result<bool> {
-    let mut store = load(home)?;
-    let removed = if let Some(raw) = arg {
-        let trimmed = raw.trim().strip_prefix('@').unwrap_or(raw.trim());
-        if store.named.remove(trimmed).is_some() {
-            true
-        } else if let Ok(key) = project_key(Path::new(raw)) {
-            store.projects.remove(&key).is_some()
+    change_store(home, |store| {
+        let removed = if let Some(raw) = arg {
+            let trimmed = raw.trim().strip_prefix('@').unwrap_or(raw.trim());
+            if store.named.remove(trimmed).is_some() {
+                true
+            } else if let Ok(key) = project_key(Path::new(raw)) {
+                store.projects.remove(&key).is_some()
+            } else {
+                false
+            }
         } else {
-            false
-        }
-    } else {
-        let key = project_key(cwd)?;
-        store.projects.remove(&key).is_some()
-    };
-    if removed {
-        save_store(home, &store)?;
-    }
-    Ok(removed)
+            let key = project_key(cwd)?;
+            store.projects.remove(&key).is_some()
+        };
+        Ok((removed, removed))
+    })
 }
 
 #[cfg(test)]

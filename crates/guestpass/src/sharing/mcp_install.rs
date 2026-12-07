@@ -72,9 +72,75 @@ pub(super) fn standby_server_entry(
     })
 }
 
+/// File identity snapshot used to detect concurrent external edits between
+/// reading an MCP config and atomically replacing it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+}
+
+fn file_stamp(path: &Path) -> Result<Option<FileStamp>> {
+    use std::os::unix::fs::MetadataExt;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            ensure!(
+                meta.is_file() && !meta.file_type().is_symlink(),
+                "{} must be a regular file (refusing symlink)",
+                path.display()
+            );
+            Ok(Some(FileStamp {
+                dev: meta.dev(),
+                ino: meta.ino(),
+                len: meta.len(),
+                mtime: meta.mtime(),
+                mtime_nsec: meta.mtime_nsec(),
+            }))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+struct LockGuard(PathBuf);
+impl LockGuard {
+    fn acquire(path: PathBuf) -> Result<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let started = std::time::Instant::now();
+        loop {
+            match std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&path)
+            {
+                Ok(_) => return Ok(Self(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    ensure!(
+                        started.elapsed() < std::time::Duration::from_secs(10),
+                        "another guestpass command is updating this MCP config. If none is running, remove {} and try again",
+                        path.display()
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+}
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// Atomically merges `mcpServers[server_name] = entry` into `path`, preserving
 /// all existing top-level keys and other configured MCP servers. Refuses
-/// symlinks and non-object JSON files.
+/// symlinks and non-object JSON files, serializes concurrent guestpass writers
+/// with a lockfile, and retries if an external process modifies `path` mid-merge.
 pub(super) fn install_mcp_server(path: &Path, server_name: &str, entry: Value) -> Result<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 
@@ -95,65 +161,83 @@ pub(super) fn install_mcp_server(path: &Path, server_name: &str, entry: Value) -
         }
     }
 
-    let mut root: Map<String, Value> = match std::fs::symlink_metadata(path) {
-        Ok(meta) => {
-            ensure!(
-                meta.is_file() && !meta.file_type().is_symlink(),
-                "{} must be a regular file (refusing symlink)",
-                path.display()
-            );
-            let raw = std::fs::read_to_string(path)?;
-            if raw.trim().is_empty() {
-                Map::new()
-            } else {
-                match serde_json::from_str::<Value>(&raw)? {
-                    Value::Object(map) => map,
-                    _ => {
-                        anyhow::bail!("{} must contain a JSON object at top level", path.display())
-                    }
-                }
-            }
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Map::new(),
-        Err(e) => return Err(e.into()),
-    };
-
-    let servers = match root.entry("mcpServers".to_string()) {
-        serde_json::map::Entry::Occupied(entry) => {
-            entry.into_mut().as_object_mut().ok_or_else(|| {
-                anyhow::anyhow!("`mcpServers` in {} is not a JSON object", path.display())
-            })?
-        }
-        serde_json::map::Entry::Vacant(slot) => slot
-            .insert(Value::Object(Map::new()))
-            .as_object_mut()
-            .expect("inserted object"),
-    };
-    servers.insert(server_name.to_string(), entry);
-
-    let mut rendered = serde_json::to_string_pretty(&Value::Object(root))?;
-    rendered.push('\n');
-
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("mcp.json");
-    let tmp = parent.join(format!(
-        ".{file_name}.{}.{}.tmp",
-        std::process::id(),
-        guestpass_session::room::random_id()
-    ));
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)?;
-    file.write_all(rendered.as_bytes())?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&tmp, path)?;
-    Ok(path.to_path_buf())
+    let _lock = LockGuard::acquire(parent.join(format!(".{file_name}.guestpass.lock")))?;
+
+    const MAX_ATTEMPTS: usize = 5;
+    for attempt in 0..MAX_ATTEMPTS {
+        let before = file_stamp(path)?;
+        let mut root: Map<String, Value> = match before {
+            Some(_) => {
+                let raw = std::fs::read_to_string(path)?;
+                if raw.trim().is_empty() {
+                    Map::new()
+                } else {
+                    match serde_json::from_str::<Value>(&raw)? {
+                        Value::Object(map) => map,
+                        _ => {
+                            anyhow::bail!(
+                                "{} must contain a JSON object at top level",
+                                path.display()
+                            )
+                        }
+                    }
+                }
+            }
+            None => Map::new(),
+        };
+
+        let servers = match root.entry("mcpServers".to_string()) {
+            serde_json::map::Entry::Occupied(existing) => {
+                existing.into_mut().as_object_mut().ok_or_else(|| {
+                    anyhow::anyhow!("`mcpServers` in {} is not a JSON object", path.display())
+                })?
+            }
+            serde_json::map::Entry::Vacant(slot) => slot
+                .insert(Value::Object(Map::new()))
+                .as_object_mut()
+                .expect("inserted object"),
+        };
+        servers.insert(server_name.to_string(), entry.clone());
+
+        let mut rendered = serde_json::to_string_pretty(&Value::Object(root))?;
+        rendered.push('\n');
+
+        let tmp = parent.join(format!(
+            ".{file_name}.{}.{}.tmp",
+            std::process::id(),
+            guestpass_session::room::random_id()
+        ));
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        file.write_all(rendered.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+
+        // Re-check before replacing so concurrent external updates (e.g. Claude Code
+        // writing ~/.claude.json) are re-read and merged instead of clobbered.
+        if file_stamp(path)? != before {
+            let _ = std::fs::remove_file(&tmp);
+            ensure!(
+                attempt + 1 < MAX_ATTEMPTS,
+                "{} was modified concurrently; retry the command",
+                path.display()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            continue;
+        }
+
+        std::fs::rename(&tmp, path)?;
+        return Ok(path.to_path_buf());
+    }
+    unreachable!()
 }
 
 #[cfg(test)]
