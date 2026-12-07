@@ -1310,9 +1310,17 @@ struct PopoverView: View {
                         HStack {
                             Image(systemName: "envelope.badge.shield.half.filled")
                                 .foregroundColor(.orange)
-                            Text("\(req.displayName) requested a pass")
+                            Text(req.trustedLabel.map { "Trusted: \($0) requested a pass" } ?? "Unverified name: \(req.displayName) requested a pass")
                                 .font(.system(size: 12, weight: .semibold))
                             Spacer()
+                        }
+                        Text(req.holder)
+                            .font(.system(size: 10, design: .monospaced))
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if req.trustedLabel == nil {
+                            Text("Compare this full key with the requester over a trusted channel before approving.")
+                                .font(.caption)
                         }
                         if let want = req.want, !want.isEmpty {
                             Text(want)
@@ -1321,15 +1329,15 @@ struct PopoverView: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         if req.undelivered == true {
-                            Text("Key \(req.shortKey) · delivery failed, retry or check dashboard")
+                            Text("Delivery failed: retry or check the dashboard")
                                 .font(.system(size: 10, design: .monospaced))
                                 .foregroundColor(.orange)
                         } else if req.hasExplicitItems {
-                            Text("Key \(req.shortKey) · \(namedCount) named item\(namedCount == 1 ? "" : "s")")
+                            Text("\(namedCount) named item\(namedCount == 1 ? "" : "s")")
                                 .font(.system(size: 10, design: .monospaced))
                                 .foregroundColor(.secondary)
                         } else {
-                            Text("Key \(req.shortKey) · pick files in dashboard before approving")
+                            Text("Pick files in the dashboard before approving")
                                 .font(.system(size: 10, design: .monospaced))
                                 .foregroundColor(.secondary)
                         }
