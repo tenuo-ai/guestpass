@@ -19,6 +19,8 @@ cargo build --release --bin guestpass
 open apps/macos/build/Guestpass.app
 ```
 
+The app is built for this Mac's architecture; pass `--arch universal` for one that runs on Apple Silicon and Intel. A CLI supplied with `--bundle-cli` must support every requested architecture: the `cargo build` command above produces a native-only CLI, so a universal app requires a universal CLI with both `arm64` and `x86_64` slices. Its version is the workspace version in `Cargo.toml`. CI builds a universal app on every pull request and keeps the ad-hoc-signed build (not notarized for distribution) for seven days as the `Guestpass-macos-unsigned` artifact.
+
 To create a signed `.dmg` with an Apple Developer ID certificate:
 
 ```sh
