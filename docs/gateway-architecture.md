@@ -17,7 +17,11 @@ In key-based modes (`actions/hold`, `--listen` + `standby --to`, `--admit`, or `
 
 ## Pairing
 
-`guestpass pair` and `guestpass join` connect the two machines over iroh QUIC through the iroh relay. The bridge only stores the 6-digit code, so that `join` can find the host's address; `pair --direct` prints a `pair:<address>:<code>` token instead and the bridge takes no part. The handshake proves both the code and the box's key, with commitments revealed in turn, and both machines show three words derived from the code, the host's address, the box's key and both sides' nonces. A bridge that swapped an address or a key would make the words differ, and nothing is saved until each side confirms them.
+`guestpass pair` and `guestpass join` connect the two machines over iroh QUIC through the iroh relay. So that `join` can find the host, `pair` registers the 6-digit code on the bridge, which keeps it with the host's guestpass address, its name and the IP address it registered from until the code expires, after three minutes. `pair --direct` prints a `pair:<address>:<code>` token instead, and the bridge takes no part.
+
+The handshake proves both the code and the box's key, with commitments revealed in turn, and both machines show three words derived from the code, the host's address, the box's key and both sides' nonces. A bridge that swapped an address or a key would make the words differ.
+
+Each side saves only after its own confirmation: the host saves the box's key when you confirm there, and the box saves the host's address and its MCP configuration when you confirm there. Declining on the box does not remove a key the host already saved; `guestpass trust remove` does.
 
 ## The grant is a Tenuo warrant
 

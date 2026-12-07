@@ -617,7 +617,36 @@ pub(super) struct Host {
     asks_guest: bool,
     /// Where the owner answers a request made at this machine's address,
     /// for the line printed when one arrives.
-    answer_where: std::sync::OnceLock<String>,
+    answer_where: std::sync::OnceLock<AnswerWhere>,
+}
+
+/// Where a request made at this machine's address is answered.
+struct AnswerWhere {
+    /// The dashboard's address, or the descriptor `guestpass owner` reads.
+    place: AnswerPlace,
+    telegram: bool,
+}
+
+enum AnswerPlace {
+    Dashboard(String),
+    ControlFile(PathBuf),
+}
+
+impl AnswerWhere {
+    fn say(&self, id: &str, holder: &B64) -> String {
+        let place = match &self.place {
+            AnswerPlace::Dashboard(url) => format!("Answer it on the dashboard, {url}"),
+            AnswerPlace::ControlFile(path) => format!(
+                "Approve it with `guestpass owner --control-file {path:?} approve --holder {} {id}`, or refuse it with `guestpass owner --control-file {path:?} deny {id}`",
+                holder.0
+            ),
+        };
+        if self.telegram {
+            format!("{place}, or in Telegram.")
+        } else {
+            format!("{place}.")
+        }
+    }
 }
 /// Top-level manifest and configuration files offered automatically by
 /// `guestpass expose` when the owner does not pass `--read`, `--upstreams`,
@@ -1607,18 +1636,16 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
         eprintln!("Owner dashboard (keep private): {url}");
         Some(url)
     };
-    let _ = host.answer_where.set(format!(
-        "{}{}",
-        match &dashboard_url {
-            Some(url) => format!("on the dashboard, {url}"),
-            None => "with `guestpass owner`".to_string(),
-        },
-        if phone.is_some() {
-            ", or in Telegram"
-        } else {
-            ""
-        }
-    ));
+    if let Some(place) = match (&dashboard_url, &args.control_file) {
+        (Some(url), _) => Some(AnswerPlace::Dashboard(url.clone())),
+        (None, Some(path)) => Some(AnswerPlace::ControlFile(path.clone())),
+        (None, None) => None,
+    } {
+        let _ = host.answer_where.set(AnswerWhere {
+            place,
+            telegram: phone.is_some(),
+        });
+    }
     let _session_registration = if interactive_dashboard {
         let (home, project_root) = {
             let tools = host.tools();
@@ -2037,7 +2064,7 @@ impl Host {
         let name = trust::load_best_effort(&self.tools().home)
             .remove(&holder.0)
             .ok_or_else(|| anyhow::anyhow!("this key is not one the owner keeps"))?;
-        let id = self.room.lock().await.ask(
+        let (id, new) = self.room.lock().await.ask_noting_new(
             name.clone(),
             holder.clone(),
             want.to_string(),
@@ -2045,18 +2072,23 @@ impl Host {
             PASS_SECONDS,
         )?;
         self.save().await?;
-        // Quoted, so nothing in a name or a wish can act on the terminal.
-        eprintln!(
-            "\nRequest from {name:?}{}. Answer it {}.",
-            if want.is_empty() {
-                String::new()
-            } else {
-                format!(", for {want:?}")
-            },
-            self.answer_where
-                .get()
-                .map_or("on the dashboard", String::as_str)
-        );
+        // Only a request that now waits for the owner is announced: asking
+        // again, or with access already, is the same request. Quoted, so
+        // nothing in a name or a wish can act on the terminal.
+        if new {
+            eprintln!(
+                "\nRequest from {name:?}{}. {}",
+                if want.is_empty() {
+                    String::new()
+                } else {
+                    format!(", for {want:?}")
+                },
+                self.answer_where.get().map_or_else(
+                    || "Answer it on the dashboard.".to_string(),
+                    |answer| answer.say(&id, holder)
+                )
+            );
+        }
         Ok(id)
     }
     /// Answers the request without asking, for a key the owner keeps under
