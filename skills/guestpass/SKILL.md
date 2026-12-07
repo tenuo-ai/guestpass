@@ -28,7 +28,7 @@ For a laptop and container/VPS pair, prefer 6-digit pairing:
 guestpass pair
 
 # On the agent box (creates ~/.guestpass/agent.key if absent and wires the MCP config):
-guestpass join 482-913 --claude    # or --cursor / --mcp-json / --print-config
+guestpass join 605-271 --claude    # or --cursor / --mcp-json / --print-config
 ```
 
 Both terminals display a 3-word confirmation code bound to `(code, host_address, guest_pubkey, host_nonce, guest_nonce)` with commit-reveal before the host trusts the key.

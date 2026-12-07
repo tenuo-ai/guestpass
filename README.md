@@ -50,7 +50,7 @@ Run your agent without permission prompts in Docker or on a VPS, and let it use 
 guestpass pair
 
 # In the container or VPS (once): pairs and wires Claude Code (or --cursor / --mcp-json)
-guestpass join 482-913 --claude
+guestpass join 605-271 --claude
 
 # On your laptop: share a project and save it as a private preset
 guestpass expose . --read package.json --listen --save -- npm test
