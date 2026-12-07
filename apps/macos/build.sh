@@ -112,8 +112,12 @@ if [[ "$INSTALL_APP" -eq 1 ]]; then
   DEST_DIR="${HOME}/Applications"
   DEST_APP="${DEST_DIR}/Guestpass.app"
   mkdir -p "$DEST_DIR"
-  rm -rf "$DEST_APP"
-  cp -R "$APP" "$DEST_APP"
+  SRC_CANON="$(cd "$(dirname "$APP")" && pwd)/$(basename "$APP")"
+  DEST_CANON="$(cd "$DEST_DIR" && pwd)/Guestpass.app"
+  if [[ "$SRC_CANON" != "$DEST_CANON" ]]; then
+    rm -rf "$DEST_APP"
+    cp -R "$APP" "$DEST_APP"
+  fi
   if [[ -x "$LSREGISTER" ]]; then
     "$LSREGISTER" -f "$DEST_APP" >/dev/null 2>&1 || true
   fi

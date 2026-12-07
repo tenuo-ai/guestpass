@@ -1279,6 +1279,57 @@ struct PopoverView: View {
     private var approvalsSection: some View {
         if let state = controller.sessionState {
             VStack(alignment: .leading, spacing: 8) {
+                if let req = state.request, req.isWaiting {
+                    let offeredCount = (req.namedItems?.isEmpty == false)
+                        ? (req.namedItems?.count ?? 0)
+                        : (state.manifest?.items.count ?? 0)
+                    VStack(alignment: .leading, spacing: 7) {
+                        HStack {
+                            Image(systemName: "envelope.badge.shield.half.filled")
+                                .foregroundColor(.orange)
+                            Text("\(req.displayName) requested a pass")
+                                .font(.system(size: 12, weight: .semibold))
+                            Spacer()
+                        }
+                        if let want = req.want, !want.isEmpty {
+                            Text(want)
+                                .font(.system(size: 10.5))
+                                .foregroundColor(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Text("Key \(req.shortKey) · \(offeredCount) item\(offeredCount == 1 ? "" : "s") ready")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundColor(.secondary)
+                        HStack(spacing: 6) {
+                            Button("Deny") { controller.denyRequest() }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            Button("Dashboard") { controller.openLocalDashboard() }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .help("Pick specific files or commands in the local browser dashboard")
+                            Spacer()
+                            Button(action: { controller.fulfilRequest(req) }) {
+                                Label(
+                                    controller.requireTouchID ? "Touch ID" : "Approve",
+                                    systemImage: controller.requireTouchID ? "touchid" : "checkmark"
+                                )
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.green)
+                            .controlSize(.small)
+                            .disabled(offeredCount == 0)
+                        }
+                    }
+                    .padding(10)
+                    .background(Color.orange.opacity(0.11))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9)
+                            .stroke(Color.orange.opacity(0.35), lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 9))
+                }
+
                 ForEach(state.pending) { guest in
                     VStack(alignment: .leading, spacing: 7) {
                         HStack {

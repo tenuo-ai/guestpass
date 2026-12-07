@@ -158,6 +158,7 @@ struct SessionState: Decodable {
     let deadline: UInt64
     let closed: Bool
     let manifest: SessionManifest?
+    let request: IncomingRequest?
     let pending: [PendingGuest]
     let asking: [AskingCall]
     let grants: [GrantEnvelope]
@@ -165,8 +166,42 @@ struct SessionState: Decodable {
     let evidencePath: String?
 
     enum CodingKeys: String, CodingKey {
-        case session, root, deadline, closed, manifest, pending, asking, grants, events
+        case session, root, deadline, closed, manifest, request, pending, asking, grants, events
         case evidencePath = "evidence_path"
+    }
+}
+
+/// Request metadata surfaced in `/state` when a session is started with
+/// `guestpass expose --for LINK`, approved via `op: "fulfil"`.
+struct IncomingRequest: Decodable, Equatable {
+    let name: String
+    let want: String?
+    let holder: String
+    let trustedLabel: String?
+    let selfHeld: Bool?
+    let namedItems: [UInt32]?
+    let gateway: String?
+    let grant: String?
+    let undelivered: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case name, want, holder, gateway, grant, undelivered
+        case trustedLabel = "trusted_label"
+        case selfHeld = "self_held"
+        case namedItems = "named_items"
+    }
+
+    var isWaiting: Bool {
+        grant == nil && undelivered != true
+    }
+
+    var displayName: String {
+        trustedLabel ?? (name.isEmpty ? "Unknown requester" : name)
+    }
+
+    var shortKey: String {
+        if holder.count <= 14 { return holder }
+        return "\(holder.prefix(8))...\(holder.suffix(4))"
     }
 }
 
