@@ -63,6 +63,9 @@ pub struct Standby {
     /// Install `guestpass` into `./.mcp.json` in the current directory and exit.
     #[arg(long)]
     mcp_json: bool,
+    /// Confirm all clients that write this config are stopped until installation finishes.
+    #[arg(long)]
+    clients_stopped: bool,
 }
 
 /// The shortest and the longest a request may wait, in seconds.
@@ -1272,6 +1275,10 @@ fn config(
 }
 
 pub async fn run(args: Standby) -> Result<()> {
+    ensure!(
+        !(args.claude || args.cursor || args.mcp_json) || args.clients_stopped,
+        "Stop all clients that write this config, then pass --clients-stopped; keep them stopped until installation finishes. Or use --print-config."
+    );
     let name = args.name.trim().to_string();
     ensure!(
         !name.is_empty() && name.len() <= 80 && guestpass_manifest::is_one_line(&name),

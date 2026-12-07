@@ -105,9 +105,9 @@ fn file_stamp(path: &Path) -> Result<Option<FileStamp>> {
     }
 }
 
-struct LockGuard(PathBuf);
+pub(super) struct LockGuard(PathBuf);
 impl LockGuard {
-    fn acquire(path: PathBuf) -> Result<Self> {
+    pub(super) fn acquire(path: PathBuf) -> Result<Self> {
         use std::os::unix::fs::OpenOptionsExt;
         let started = std::time::Instant::now();
         loop {
@@ -121,7 +121,7 @@ impl LockGuard {
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                     ensure!(
                         started.elapsed() < std::time::Duration::from_secs(10),
-                        "another guestpass command is updating this MCP config. If none is running, remove {} and try again",
+                        "another guestpass command is updating this file. If none is running, remove {} and try again",
                         path.display()
                     );
                     std::thread::sleep(std::time::Duration::from_millis(10));
@@ -140,7 +140,8 @@ impl Drop for LockGuard {
 /// Atomically merges `mcpServers[server_name] = entry` into `path`, preserving
 /// all existing top-level keys and other configured MCP servers. Refuses
 /// symlinks and non-object JSON files, serializes concurrent guestpass writers
-/// with a lockfile, and retries if an external process modifies `path` mid-merge.
+/// with a lockfile. The caller must require external clients to be stopped:
+/// stamp checks detect some edits but cannot close the check/rename race.
 pub(super) fn install_mcp_server(path: &Path, server_name: &str, entry: Value) -> Result<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 
@@ -221,8 +222,8 @@ pub(super) fn install_mcp_server(path: &Path, server_name: &str, entry: Value) -
         file.sync_all()?;
         drop(file);
 
-        // Re-check before replacing so concurrent external updates (e.g. Claude Code
-        // writing ~/.claude.json) are re-read and merged instead of clobbered.
+        // Best-effort detection only: external clients must remain stopped
+        // throughout installation because they do not share our lock.
         if file_stamp(path)? != before {
             let _ = std::fs::remove_file(&tmp);
             ensure!(
