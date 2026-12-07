@@ -1033,6 +1033,14 @@ final class GuestpassController: ObservableObject {
         guard exposeProcess == nil, !isStartingSession, attachedExternalPid == nil else {
             return
         }
+        // While End Pass is still ending a session, it may need to restore
+        // that session: attach nothing else until the shutdown has finished.
+        if let pending = shutdownTask {
+            await pending.value
+            guard exposeProcess == nil, !isStartingSession, attachedExternalPid == nil else {
+                return
+            }
+        }
         let scanGeneration = sessionGeneration
         guard let sessions = try? PrivateSessionsDirectory(guestpassDirectory: guestpassDir) else { return }
 
