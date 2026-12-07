@@ -1203,7 +1203,7 @@ final class GuestpassController: ObservableObject {
     private func atomicPrivateWrite(_ data: Data, to url: URL) throws {
         let tmp = url.deletingLastPathComponent()
             .appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
-        FileManager.default.createFile(
+        _ = FileManager.default.createFile(
             atPath: tmp.path,
             contents: data,
             attributes: [.posixPermissions: 0o600]
