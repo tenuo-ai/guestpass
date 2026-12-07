@@ -31,6 +31,7 @@ use tenuo::SigningKey;
 use tokio::sync::Mutex;
 
 #[derive(Args)]
+#[command(group(clap::ArgGroup::new("github_source").multiple(true)))]
 pub struct Expose {
     /// The project folder to share from.
     #[arg(default_value = ".")]
@@ -74,23 +75,24 @@ pub struct Expose {
         value_name = "OWNER/REPO",
         num_args = 0..=1,
         default_missing_value = ".",
-        conflicts_with = "public_demo"
+        conflicts_with = "public_demo",
+        group = "github_source"
     )]
     github: Option<String>,
     /// With --github: hold the tools to one pull request, its diff, its
     /// comments and the logs of its checks.
-    #[arg(long, value_name = "NUMBER")]
+    #[arg(long, value_name = "NUMBER", requires = "github_source")]
     pr: Option<u64>,
     /// With --github: also offer posting a comment on a pull request or
     /// an issue. Each comment waits for your approval, and nothing else
     /// is written: no merge, push or close.
-    #[arg(long)]
+    #[arg(long, requires = "github_source")]
     allow_comments: bool,
     /// With --github: a private file that holds the GitHub token to use,
     /// instead of GITHUB_TOKEN or the one `gh` has.
-    #[arg(long, value_name = "FILE")]
+    #[arg(long, value_name = "FILE", requires = "github_source")]
     github_token_file: Option<PathBuf>,
-    #[arg(long, value_name = "URL", hide = true)]
+    #[arg(long, value_name = "URL", requires = "github_source", hide = true)]
     github_api_url: Option<String>,
     /// The bridge that gives your guests a link to open and a remote MCP
     /// address, such as https://guest.tenuo.ai. The GUESTPASS_BRIDGE
@@ -196,7 +198,8 @@ pub struct Expose {
         value_name = "NAME",
         num_args = 0..=1,
         default_missing_value = "",
-        conflicts_with = "public_demo"
+        conflicts_with = "public_demo",
+        group = "github_source"
     )]
     preset: Option<String>,
     /// A command to offer, after `--`, such as `-- npm run build`. Runs
