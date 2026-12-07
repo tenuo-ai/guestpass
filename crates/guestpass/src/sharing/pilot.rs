@@ -144,6 +144,8 @@ pub async fn run(args: Support) -> Result<()> {
             owner: None,
             allow_requests: false,
             telegram: false,
+            save: None,
+            preset: None,
             github: None,
             pr: None,
             allow_comments: false,

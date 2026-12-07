@@ -14,14 +14,26 @@ Guestpass lets an AI coding agent use another machine with only the files, folde
 | Quick help from a human or remote agent (no guest install) | `guestpass expose . --via https://guest.tenuo.ai --open -- <cmd>` | Browser link -> remote MCP URL (Claude Code, Cursor) | Yes (bridge holds guest key and sees tool traffic) |
 | Direct peer-to-peer sharing (guest holds own key) | `env -u GUESTPASS_BRIDGE -u GUESTPASS_GATEWAY guestpass expose . --read <file> -- <cmd>` | `guestpass connect guestpass2:... --claude` | No |
 | Failing GitHub Actions Linux or macOS runner (no SSH, no runner secrets) | `tenuo-ai/guestpass/actions/hold@<SHA>` with `admit: ${{ vars.GUESTPASS_KEY }}` | `guestpass connect guestpass2:... --identity ~/.guestpass/ci.key --claude` | No |
-| Autonomous agent in a container or on a VPS | `guestpass expose ... --listen --telegram` (or `--control-file`) | `guestpass standby --name <name> --identity <key> --to <HOST_ADDRESS>` | No |
+| Autonomous agent in a container or on a VPS | `guestpass pair` (once), then `guestpass expose ... --listen --save` (`--preset` later) | `guestpass join <code> --claude` (or `--cursor` / `--mcp-json`), runs `standby --to <HOST_ADDRESS>` | Pairing lookup only (skip with `--direct`); sessions are direct P2P |
 | Headless server (no browser) | `guestpass expose ... --control-file /private/owner.json` | `guestpass owner --control-file ...` manages invites, approvals, and close | Optional (`--via`) |
 
 Use `actions/hold` to debug failing Linux or macOS CI jobs directly on the runner (flaky test reruns with debug flags, inspecting logs/JUnit/dumps, platform-specific repros). Combine `list: .`, `env-info: true`, `read-dir`, and `allow-requests: true` (or a separate `owner` key) so the agent can inspect project layout and tool versions and ask you for one more file, folder listing, or exact command while the runner is kept. Do not treat it as an interactive SSH shell: commands run offline without runner secrets, and `actions/hold` cannot reach GitHub Actions service containers. When the step finishes, it writes a readable verification summary to the GitHub Actions job summary and uploads `record.json` as an artifact.
 
-## 2. Create Keys Safely
+## 2. Pair Machines or Create Keys Safely
 
-Guestpass requires private key files to be `chmod 600` regular files under 128 bytes. Create the parent directory with `0700` permissions first:
+For a laptop and container/VPS pair, prefer 6-digit pairing:
+
+```sh
+# On the host (prints a 6-digit code, or a direct token with --direct):
+guestpass pair
+
+# On the agent box (creates ~/.guestpass/agent.key if absent and wires the MCP config):
+guestpass join 482-913 --claude    # or --cursor / --mcp-json / --print-config
+```
+
+Both terminals display a 2-word confirmation code bound to `(code, host_address, guest_pubkey)` before the host trusts the key.
+
+For manual or CI provisioning, Guestpass requires private key files to be `chmod 600` regular files under 128 bytes. Create the parent directory with `0700` permissions first:
 
 ```sh
 mkdir -m 700 -p ~/.guestpass
@@ -39,6 +51,7 @@ The command prints the base64 public key on stdout. Share only that public key (
 - Pass `--list DIR` (or `list` in `actions/hold`, e.g. `.`) to let the agent list file names up to three levels deep without granting read access to their contents.
 - Pass `--env-info` (or `env-info: true` in `actions/hold`) to expose the host OS, architecture, and versions of the tools the project uses.
 - Pass `--allow-requests` (with `--admit`, or `allow-requests: true` in `actions/hold`) to let the agent ask for one more file, folder listing, or exact command via `guestpass_request_item`, answered in the agent's own window. For a stricter split, pass `--owner KEY` (or `owner:` in `actions/hold`) with a separate public key and answer requests from a second terminal with `guestpass owner --remote <TICKET> --identity <OWNER_KEY_FILE>`.
+- Pass `--save [NAME]` on `guestpass expose` to store the current flags privately in `~/.guestpass/presets.json` (`chmod 600`, never inside a repository), and `--preset [NAME]` to reload them. Manage presets with `guestpass preset list|show|remove`.
 - Pass exact command argvs after `--` (for one command) or with repeatable `--run-json '["cmd","arg1"]'`.
 - Shared commands run offline in a sandbox for at most 60 seconds and cannot read common credential filenames or alter `.claude`, `.cursor`, CI workflows, or hook configs. They can still read other non-secret files inside the shared project root, so only offer commands you would run yourself.
 - On Ubuntu 23.10+, unprivileged user namespaces require an AppArmor profile bound to a fixed binary path (do not rely on `npx` for AppArmor). Install a release binary at `/usr/local/bin/guestpass`, generate the profile with `/usr/local/bin/guestpass apparmor-profile`, and load it with `apparmor_parser -r`. On disposable runners only, `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` works until reboot.

@@ -1,0 +1,208 @@
+//! Safe atomic installation of the `guestpass` MCP server entry into
+//! Claude Code (`~/.claude.json`), Cursor (`~/.cursor/mcp.json`), or a
+//! project-local `.mcp.json`.
+
+use anyhow::{Result, ensure};
+use serde_json::{Map, Value, json};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+/// Where to install an MCP server configuration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum McpTarget {
+    /// Claude Code user-scope config (`~/.claude.json`).
+    Claude,
+    /// Cursor user-scope config (`~/.cursor/mcp.json`).
+    Cursor,
+    /// Project-local MCP config (`./.mcp.json`).
+    ProjectMcpJson,
+}
+
+impl McpTarget {
+    pub fn label(self) -> &'static str {
+        match self {
+            McpTarget::Claude => "Claude Code",
+            McpTarget::Cursor => "Cursor",
+            McpTarget::ProjectMcpJson => "project .mcp.json",
+        }
+    }
+
+    pub fn config_path(self, home: &Path, cwd: &Path) -> PathBuf {
+        match self {
+            McpTarget::Claude => home.join(".claude.json"),
+            McpTarget::Cursor => home.join(".cursor").join("mcp.json"),
+            McpTarget::ProjectMcpJson => cwd.join(".mcp.json"),
+        }
+    }
+}
+
+/// Builds the `mcpServers.guestpass` entry for `guestpass standby`.
+pub(super) fn standby_server_entry(
+    command: &str,
+    name: &str,
+    identity: &Path,
+    gateway: Option<&str>,
+    to: Option<&str>,
+    timeout: u64,
+    usual_wait: u64,
+) -> Value {
+    let mut args = vec![
+        "standby".to_string(),
+        "--name".into(),
+        name.to_string(),
+        "--identity".into(),
+        identity.to_string_lossy().into_owned(),
+    ];
+    if let Some(gateway) = gateway {
+        args.push("--via".into());
+        args.push(gateway.to_string());
+    }
+    if let Some(to) = to {
+        args.push("--to".into());
+        args.push(to.to_string());
+    }
+    if timeout != usual_wait {
+        args.push("--timeout".into());
+        args.push(timeout.to_string());
+    }
+    json!({
+        "type": "stdio",
+        "command": command,
+        "args": args,
+    })
+}
+
+/// Atomically merges `mcpServers[server_name] = entry` into `path`, preserving
+/// all existing top-level keys and other configured MCP servers. Refuses
+/// symlinks and non-object JSON files.
+pub(super) fn install_mcp_server(path: &Path, server_name: &str, entry: Value) -> Result<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        if let Ok(meta) = std::fs::symlink_metadata(parent) {
+            ensure!(
+                meta.is_dir() && !meta.file_type().is_symlink(),
+                "{} must be a regular directory",
+                parent.display()
+            );
+        } else {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)?;
+        }
+    }
+
+    let mut root: Map<String, Value> = match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            ensure!(
+                meta.is_file() && !meta.file_type().is_symlink(),
+                "{} must be a regular file (refusing symlink)",
+                path.display()
+            );
+            let raw = std::fs::read_to_string(path)?;
+            if raw.trim().is_empty() {
+                Map::new()
+            } else {
+                match serde_json::from_str::<Value>(&raw)? {
+                    Value::Object(map) => map,
+                    _ => {
+                        anyhow::bail!("{} must contain a JSON object at top level", path.display())
+                    }
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Map::new(),
+        Err(e) => return Err(e.into()),
+    };
+
+    let servers = match root.entry("mcpServers".to_string()) {
+        serde_json::map::Entry::Occupied(entry) => {
+            entry.into_mut().as_object_mut().ok_or_else(|| {
+                anyhow::anyhow!("`mcpServers` in {} is not a JSON object", path.display())
+            })?
+        }
+        serde_json::map::Entry::Vacant(slot) => slot
+            .insert(Value::Object(Map::new()))
+            .as_object_mut()
+            .expect("inserted object"),
+    };
+    servers.insert(server_name.to_string(), entry);
+
+    let mut rendered = serde_json::to_string_pretty(&Value::Object(root))?;
+    rendered.push('\n');
+
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("mcp.json");
+    let tmp = parent.join(format!(
+        ".{file_name}.{}.{}.tmp",
+        std::process::id(),
+        guestpass_session::room::random_id()
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    file.write_all(rendered.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&tmp, path)?;
+    Ok(path.to_path_buf())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn install_creates_and_merges_without_clobbering_other_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude = dir.path().join(".claude.json");
+        std::fs::write(
+            &claude,
+            r#"{"numStartups": 5, "mcpServers": {"other": {"command": "other-bin"}}}"#,
+        )
+        .unwrap();
+
+        let entry = standby_server_entry(
+            "guestpass",
+            "my-box",
+            Path::new("/home/dev/.guestpass/agent.key"),
+            None,
+            Some("a".repeat(64).as_str()),
+            900,
+            900,
+        );
+        install_mcp_server(&claude, "guestpass", entry).unwrap();
+
+        let parsed: Value =
+            serde_json::from_str(&std::fs::read_to_string(&claude).unwrap()).unwrap();
+        assert_eq!(parsed["numStartups"], 5);
+        assert_eq!(parsed["mcpServers"]["other"]["command"], "other-bin");
+        assert_eq!(parsed["mcpServers"]["guestpass"]["command"], "guestpass");
+        assert_eq!(parsed["mcpServers"]["guestpass"]["type"], "stdio");
+        assert_eq!(parsed["mcpServers"]["guestpass"]["args"][0], "standby");
+    }
+
+    #[test]
+    fn install_creates_missing_cursor_directory_and_refuses_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let cursor = dir.path().join(".cursor/mcp.json");
+        let entry = json!({"command": "guestpass", "args": ["standby"]});
+        install_mcp_server(&cursor, "guestpass", entry.clone()).unwrap();
+        assert!(cursor.is_file());
+
+        let target = dir.path().join("real.json");
+        std::fs::write(&target, "{}").unwrap();
+        let link = dir.path().join("link.json");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(install_mcp_server(&link, "guestpass", entry).is_err());
+    }
+}

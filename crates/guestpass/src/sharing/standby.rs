@@ -12,12 +12,12 @@
 //!
 //! The gateway passes the request and the answer. It does not hold the
 //! key and sees no call.
-use super::{Ticket, client, network, public, remote};
+use super::{Ticket, client, mcp_install, network, public, remote, trust};
 use anyhow::{Result, ensure};
 use clap::Args;
 use rmcp::ServiceExt;
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -54,12 +54,21 @@ pub struct Standby {
     /// Print the MCP configuration to paste into your agent, and exit.
     #[arg(long)]
     print_config: bool,
+    /// Install `guestpass` into Claude Code (`~/.claude.json`) and exit.
+    #[arg(long)]
+    claude: bool,
+    /// Install `guestpass` into Cursor (`~/.cursor/mcp.json`) and exit.
+    #[arg(long)]
+    cursor: bool,
+    /// Install `guestpass` into `./.mcp.json` in the current directory and exit.
+    #[arg(long)]
+    mcp_json: bool,
 }
 
 /// The shortest and the longest a request may wait, in seconds.
-const WAIT: std::ops::RangeInclusive<u64> = 30..=3600;
+pub(super) const WAIT: std::ops::RangeInclusive<u64> = 30..=3600;
 /// The wait a request gets when nobody says otherwise.
-const USUAL_WAIT: u64 = 900;
+pub(super) const USUAL_WAIT: u64 = 900;
 /// How long the agent's client is given to take a notice that its tools
 /// changed.
 const NOTICE: Duration = Duration::from_secs(2);
@@ -1247,35 +1256,19 @@ fn pass_tools(pass: u64, status: Option<&Value>) -> Vec<Value> {
 }
 
 /// The MCP configuration that starts this server in an agent.
+#[cfg(test)]
 fn config(
     command: &str,
     name: &str,
-    identity: &Path,
+    identity: &std::path::Path,
     gateway: Option<&str>,
     to: Option<&str>,
     timeout: u64,
 ) -> Value {
-    let mut args = vec![
-        "standby".to_string(),
-        "--name".into(),
-        name.into(),
-        "--identity".into(),
-        identity.to_string_lossy().into_owned(),
-    ];
-    if let Some(gateway) = gateway {
-        args.push("--via".into());
-        args.push(gateway.into());
-    }
-    if let Some(to) = to {
-        args.push("--to".into());
-        args.push(to.into());
-    }
-    // Written only when it is not the usual wait, like the gateway.
-    if timeout != USUAL_WAIT {
-        args.push("--timeout".into());
-        args.push(timeout.to_string());
-    }
-    json!({"mcpServers": {"guestpass": {"command": command, "args": args}}})
+    let entry = mcp_install::standby_server_entry(
+        command, name, identity, gateway, to, timeout, USUAL_WAIT,
+    );
+    json!({"mcpServers": {"guestpass": entry}})
 }
 
 pub async fn run(args: Standby) -> Result<()> {
@@ -1291,7 +1284,7 @@ pub async fn run(args: Standby) -> Result<()> {
         WAIT.end()
     );
     let to = args.to.as_deref().map(super::machine_address).transpose()?;
-    if args.print_config {
+    if args.print_config || args.claude || args.cursor || args.mcp_json {
         // The gateway is written only when one was named: the default
         // stays the default if it changes.
         let gateway = args
@@ -1300,17 +1293,42 @@ pub async fn run(args: Standby) -> Result<()> {
             .map(|given| super::request_gateway(Some(given)))
             .transpose()?;
         let identity = client::resolve_identity_path(&args.identity)?;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&config(
-                "guestpass",
-                &name,
-                &identity,
-                gateway.as_deref(),
-                to.as_deref(),
-                args.timeout,
-            ))?
+        let entry = mcp_install::standby_server_entry(
+            "guestpass",
+            &name,
+            &identity,
+            gateway.as_deref(),
+            to.as_deref(),
+            args.timeout,
+            USUAL_WAIT,
         );
+        if args.claude || args.cursor || args.mcp_json {
+            let home = trust::home_dir()?;
+            let cwd = std::env::current_dir()?;
+            for (enabled, target) in [
+                (args.claude, mcp_install::McpTarget::Claude),
+                (args.cursor, mcp_install::McpTarget::Cursor),
+                (args.mcp_json, mcp_install::McpTarget::ProjectMcpJson),
+            ] {
+                if enabled {
+                    let dest = target.config_path(&home, &cwd);
+                    let written =
+                        mcp_install::install_mcp_server(&dest, "guestpass", entry.clone())?;
+                    eprintln!(
+                        "Configured {} MCP server in {} (restart {} to load it).",
+                        target.label(),
+                        written.display(),
+                        target.label()
+                    );
+                }
+            }
+        }
+        if args.print_config {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({"mcpServers": {"guestpass": entry}}))?
+            );
+        }
         return Ok(());
     }
     let gateway = super::request_gateway(args.gateway.as_deref())?;
@@ -1465,7 +1483,7 @@ mod tests {
 
     #[test]
     fn the_configuration_starts_this_server_as_it_was_set_up() {
-        let key = Path::new("/home/a/agent.key");
+        let key = std::path::Path::new("/home/a/agent.key");
         let made = config("guestpass", "vps agent", key, None, None, USUAL_WAIT);
         assert_eq!(
             made["mcpServers"]["guestpass"]["args"],

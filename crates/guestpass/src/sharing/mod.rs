@@ -6,10 +6,13 @@ pub mod demo;
 pub mod gateway;
 mod github;
 pub mod kubernetes;
+pub mod mcp_install;
 mod network;
 mod owner;
+pub mod pair;
 mod picker;
 pub mod pilot;
+pub mod presets;
 mod qr;
 mod remote;
 pub mod standby;
@@ -175,6 +178,27 @@ pub struct Expose {
     /// approval when the --upstreams file lists them under "ask".
     #[arg(long, conflicts_with = "public_demo")]
     telegram: bool,
+    /// Save this session's flags as a private preset in ~/.guestpass/presets.json
+    /// (keyed by project directory, or under NAME if given).
+    #[arg(
+        long,
+        value_name = "NAME",
+        num_args = 0..=1,
+        default_missing_value = "",
+        conflicts_with = "public_demo"
+    )]
+    save: Option<String>,
+    /// Load a saved preset from ~/.guestpass/presets.json (for this project
+    /// directory, or under NAME if given). Extra flags on the command line merge
+    /// with the preset.
+    #[arg(
+        long,
+        value_name = "NAME",
+        num_args = 0..=1,
+        default_missing_value = "",
+        conflicts_with = "public_demo"
+    )]
+    preset: Option<String>,
     /// A command to offer, after `--`, such as `-- npm run build`. Runs
     /// offline in the sandbox, with these words and no others.
     #[arg(last = true, value_name = "COMMAND")]
@@ -963,10 +987,77 @@ pub(super) fn validate_run_target(
     )?)
 }
 
+fn extend_unique(target: &mut Vec<String>, items: Vec<String>) {
+    let mut merged = Vec::with_capacity(items.len() + target.len());
+    for item in items.into_iter().chain(std::mem::take(target)) {
+        if !merged.contains(&item) {
+            merged.push(item);
+        }
+    }
+    *target = merged;
+}
+
+fn apply_preset(args: &mut Expose, spec: presets::PresetSpec) {
+    extend_unique(&mut args.reads, spec.reads);
+    extend_unique(&mut args.read_dirs, spec.read_dirs);
+    extend_unique(&mut args.lists, spec.lists);
+    extend_unique(&mut args.runs, spec.runs);
+    args.env_info |= spec.env_info;
+    args.listen |= spec.listen;
+    args.telegram |= spec.telegram;
+    args.allow_comments |= spec.allow_comments;
+    if args.command.is_empty() {
+        args.command = spec.command;
+    }
+    if args.upstreams.is_none() {
+        args.upstreams = spec.upstreams;
+    }
+    if args.github.is_none() {
+        args.github = spec.github;
+    }
+    if args.pr.is_none() {
+        args.pr = spec.pr;
+    }
+    if args.seconds == 1800
+        && let Some(seconds) = spec.seconds
+    {
+        args.seconds = seconds;
+    }
+}
+
+fn capture_preset(args: &Expose) -> presets::PresetSpec {
+    presets::PresetSpec {
+        reads: args.reads.clone(),
+        read_dirs: args.read_dirs.clone(),
+        lists: args.lists.clone(),
+        env_info: args.env_info,
+        runs: args.runs.clone(),
+        command: args.command.clone(),
+        upstreams: args.upstreams.clone(),
+        github: args.github.clone(),
+        pr: args.pr,
+        allow_comments: args.allow_comments,
+        listen: args.listen,
+        telegram: args.telegram,
+        seconds: (args.seconds != 1800).then_some(args.seconds),
+    }
+}
+
 pub async fn expose(args: Expose) -> Result<()> {
     expose_session(args, None).await
 }
-async fn expose_session(args: Expose, profile: Option<serde_json::Value>) -> Result<()> {
+async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) -> Result<()> {
+    if let Some(preset_arg) = args.preset.clone() {
+        let home = trust::home_dir()?;
+        let name = (!preset_arg.is_empty() && preset_arg != ".").then_some(preset_arg.as_str());
+        let (label, spec) = presets::load_preset(&home, &args.project, name)?;
+        eprintln!("Using saved preset {label}: {}", spec.describe());
+        apply_preset(&mut args, spec);
+    }
+    let preset_to_save = args.save.clone().map(|save_arg| {
+        let name = (!save_arg.is_empty() && save_arg != ".").then_some(save_arg);
+        (name, capture_preset(&args))
+    });
     // A request names its own gateway: the one its requester is waiting at.
     let request = args.request.as_deref().map(request_link).transpose()?;
     let gateway = match &request {
@@ -1185,6 +1276,18 @@ async fn expose_session(args: Expose, profile: Option<serde_json::Value>) -> Res
         },
         vec![("selected".into(), targets)],
     )?;
+    if let Some((save_name, spec)) = preset_to_save {
+        let label =
+            presets::save_preset(&tools.home, &tools.project_root, save_name.as_deref(), spec)?;
+        let rerun = match save_name.as_deref() {
+            Some(name) => format!("guestpass expose --preset {name}"),
+            None => "guestpass expose --preset".into(),
+        };
+        eprintln!(
+            "Saved preset {label} in {}. Re-run anytime with: {rerun}",
+            presets::store_path(&tools.home).display()
+        );
+    }
     let mut room = Room::new(manifest, args.seconds)?;
     // Tools the owner approves call by call, in every guestpass.
     let asks: std::collections::BTreeSet<u32> = room
@@ -3870,5 +3973,66 @@ mod result_tests {
                 .is_some_and(|d| !d.trim().is_empty())
         );
         assert!(!body.trim().is_empty());
+    }
+
+    #[test]
+    fn expose_preset_save_and_merge_preserves_extra_cli_flags() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Wrapper {
+            #[command(flatten)]
+            expose: super::Expose,
+        }
+
+        let initial = Wrapper::try_parse_from([
+            "expose",
+            ".",
+            "--read",
+            "Cargo.toml",
+            "--list",
+            ".",
+            "--env-info",
+            "--listen",
+            "--save",
+            "--",
+            "cargo",
+            "test",
+        ])
+        .unwrap()
+        .expose;
+        assert_eq!(initial.save.as_deref(), Some(""));
+        let captured = super::capture_preset(&initial);
+        assert_eq!(captured.reads, vec!["Cargo.toml"]);
+        assert_eq!(captured.lists, vec!["."]);
+        assert!(captured.env_info);
+        assert!(captured.listen);
+        assert_eq!(captured.command, vec!["cargo", "test"]);
+        assert_eq!(captured.seconds, None);
+
+        let mut loaded = Wrapper::try_parse_from([
+            "expose",
+            ".",
+            "--preset",
+            "--read",
+            "README.md",
+            "--read",
+            "Cargo.toml",
+            "--telegram",
+        ])
+        .unwrap()
+        .expose;
+        assert_eq!(loaded.preset.as_deref(), Some(""));
+        super::apply_preset(&mut loaded, captured);
+        assert_eq!(loaded.reads, vec!["Cargo.toml", "README.md"]);
+        assert_eq!(loaded.lists, vec!["."]);
+        assert!(loaded.env_info);
+        assert!(loaded.listen);
+        assert!(loaded.telegram);
+        assert_eq!(loaded.command, vec!["cargo", "test"]);
+
+        let named = Wrapper::try_parse_from(["expose", "--preset", "backend"])
+            .unwrap()
+            .expose;
+        assert_eq!(named.preset.as_deref(), Some("backend"));
     }
 }

@@ -101,6 +101,17 @@ enum Command {
     /// Serves the shared tools to an agent over stdio MCP. The owner
     /// approves your key before anything is shared.
     Connect(sharing::Connect),
+    /// Pair this machine with an agent box using a 6-digit code.
+    ///
+    /// Prints a short-lived 6-digit code (or a direct token with --direct)
+    /// so your agent can run `guestpass join <code> --claude` without
+    /// manually copying keys or host addresses.
+    Pair(sharing::pair::Pair),
+    /// Join a host machine using its 6-digit pairing code and optionally
+    /// configure Claude Code, Cursor, or `./.mcp.json`.
+    Join(sharing::pair::Join),
+    /// Manage saved sharing presets in `~/.guestpass/presets.json`.
+    Preset(sharing::presets::PresetCmd),
     /// Try both sides of a session on a sample project. Nothing is sent.
     ///
     /// Makes a small project whose build fails and opens the dashboard.
@@ -350,6 +361,9 @@ async fn cli_main() -> ExitCode {
         Some(Command::Bridge(args)) => sharing::gateway::run(args).await,
         Some(Command::Expose(args)) => sharing::expose(*args).await,
         Some(Command::Connect(args)) => sharing::connect(args).await,
+        Some(Command::Pair(args)) => sharing::pair::run_pair(args).await,
+        Some(Command::Join(args)) => sharing::pair::run_join(args).await,
+        Some(Command::Preset(args)) => sharing::presets::run(args),
         Some(Command::Identity(args)) => sharing::identity(args),
         Some(Command::Request(args)) => sharing::request(args).await,
         Some(Command::Standby(args)) => sharing::standby::run(args).await,

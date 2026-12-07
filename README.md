@@ -46,19 +46,20 @@ Run your agent without permission prompts in Docker or on a VPS, and let it use 
 ![On your laptop you choose what to offer. An agent running unattended in a container asks for your laptop, you approve on your dashboard, it runs your tests and reads your file there, and your laptop keeps a signed record.](docs/media/container-demo.gif)
 
 ```sh
-# In the container or VPS: make the agent's key (prints its public key)
-mkdir -m 700 -p ~/.guestpass
-guestpass identity --out ~/.guestpass/agent.key
+# On your laptop (once): prints a 6-digit pairing code (use --direct to skip the bridge)
+guestpass pair
 
-# On your laptop: trust that key, then choose what to offer (prints your ADDRESS)
-guestpass trust add my-box AGENT_PUBLIC_KEY
-guestpass expose . --read package.json --run-json '["npm","test"]' --listen
+# In the container or VPS (once): pairs and wires Claude Code (or --cursor / --mcp-json)
+guestpass join 482-913 --claude
 
-# Back in the container or VPS: print the MCP config for your agent
-guestpass standby --name my-box --identity ~/.guestpass/agent.key --to ADDRESS --print-config
+# On your laptop: share a project and save it as a private preset
+guestpass expose . --read package.json --listen --save -- npm test
+
+# Next time in this project:
+guestpass expose --preset
 ```
 
-[Container and VPS guide](docs/throwaway-agent-box.md), with recipes for `gh`, `k8s-tools`, `postgres-mcp` and Telegram approvals.
+Both terminals show a 2-word confirmation code before your laptop trusts the agent's key. Presets live privately in `~/.guestpass/presets.json` (`chmod 600`), never inside the repository. [Container and VPS guide](docs/throwaway-agent-box.md), with recipes for `gh`, `k8s-tools`, `postgres-mcp` and Telegram approvals.
 
 ## Try it
 
