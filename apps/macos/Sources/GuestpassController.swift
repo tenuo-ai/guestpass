@@ -1134,6 +1134,31 @@ final class GuestpassController: ObservableObject {
         }
     }
 
+    private struct ExternalAttachment {
+        let pid: Int32
+        let title: String?
+        let cwd: String?
+        let evidencePath: String?
+    }
+
+    /// Puts back an attached terminal session that could not be ended.
+    private func restoreExternalSession(_ external: ExternalAttachment, desc: ControlDescriptor) {
+        guard exposeProcess == nil, !isStartingSession, attachedExternalPid == nil else { return }
+        recentlyStoppedExternalPids[external.pid] = nil
+        sessionGeneration += 1
+        let gen = sessionGeneration
+        controlDescriptor = desc
+        controlFilePath = nil
+        attachedExternalPid = external.pid
+        attachedSessionTitle = external.title
+        attachedSessionCwd = external.cwd
+        attachedEvidencePath = external.evidencePath
+        externalSessionMisses = 0
+        sessionError = "Could not end the terminal session, so it is still running. Try again, or press Ctrl-C in its terminal."
+        startPollingControlFile(path: nil, generation: gen)
+        Task { await pollOnce(controlPath: nil, generation: gen) }
+    }
+
     private func detachExternalSession(receiptPath: String?) {
         sessionGeneration += 1
         pollTimer?.invalidate()
@@ -1375,6 +1400,14 @@ final class GuestpassController: ObservableObject {
         if let extPid = attachedExternalPid, extPid > 0 {
             recentlyStoppedExternalPids[extPid] = Date()
         }
+        let external = attachedExternalPid.map {
+            ExternalAttachment(
+                pid: $0,
+                title: attachedSessionTitle,
+                cwd: attachedSessionCwd,
+                evidencePath: attachedEvidencePath
+            )
+        }
 
         activePresetId = nil
         attachedExternalPid = nil
@@ -1393,9 +1426,17 @@ final class GuestpassController: ObservableObject {
 
         shutdownTask = Task {
             await previousShutdown?.value
+            var ended = false
             if let desc {
-                _ = await sendActionReturningJSON(desc, body: ["op": "close"])
-                _ = await sendActionReturningJSON(desc, body: ["op": "stop"])
+                let closed = await sendActionSucceeded(desc, body: ["op": "close"])
+                let stopped = await sendActionSucceeded(desc, body: ["op": "stop"])
+                ended = closed || stopped
+            }
+            // A terminal session has no process of ours to stop: unless the
+            // CLI confirmed or has exited, it is still running, so show it.
+            if let external, let desc, !ended,
+               !(external.pid > 0 && isProcessGone(external.pid)) {
+                restoreExternalSession(external, desc: desc)
             }
             if let proc, proc.isRunning {
                 proc.interrupt()
@@ -1454,7 +1495,7 @@ final class GuestpassController: ObservableObject {
         await pollOnce(controlPath: controlFilePath, generation: gen)
     }
 
-    private func sendActionReturningJSON(_ desc: ControlDescriptor, body: [String: Any]) async -> [String: Any]? {
+    private func actionRequest(_ desc: ControlDescriptor, body: [String: Any]) -> URLRequest? {
         guard let url = URL(string: desc.url)?.appendingPathComponent("action"),
               let data = try? JSONSerialization.data(withJSONObject: body)
         else { return nil }
@@ -1464,6 +1505,20 @@ final class GuestpassController: ObservableObject {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = data
         req.timeoutInterval = 8
+        return req
+    }
+
+    /// Whether the session answered the action with success.
+    private func sendActionSucceeded(_ desc: ControlDescriptor, body: [String: Any]) async -> Bool {
+        guard let req = actionRequest(desc, body: body),
+              let (_, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse
+        else { return false }
+        return http.statusCode == 200
+    }
+
+    private func sendActionReturningJSON(_ desc: ControlDescriptor, body: [String: Any]) async -> [String: Any]? {
+        guard let req = actionRequest(desc, body: body) else { return nil }
         guard let (respData, _) = try? await URLSession.shared.data(for: req),
               let obj = try? JSONSerialization.jsonObject(with: respData) as? [String: Any]
         else { return nil }
