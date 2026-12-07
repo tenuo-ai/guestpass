@@ -148,3 +148,19 @@ final class LockedOutput: @unchecked Sendable {
         return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
+
+/// Only complete protocol display lines count. Peer labels and partial pipe reads
+/// must never provide (or truncate) the words the user compares.
+func pairingConfirmationWords(in text: String) -> String? {
+    let prefix = "Confirm code: "
+    let hint = "  (verify this matches on the host)"
+    for line in text.split(separator: "\n", omittingEmptySubsequences: false).dropLast() {
+        guard line.hasPrefix(prefix) else { continue }
+        var words = String(line.dropFirst(prefix.count))
+        if words.hasSuffix(hint) { words.removeLast(hint.count) }
+        let parts = words.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts.allSatisfy({ !$0.isEmpty && $0.utf8.allSatisfy { (97...122).contains($0) } }) else { continue }
+        return words
+    }
+    return nil
+}

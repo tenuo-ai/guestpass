@@ -434,11 +434,11 @@ final class GuestpassController: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self, self.pairGeneration == gen, self.dockerJoinProcess === proc else { return }
                 self.dockerJoinOutput += chunk
-                if let words = self.firstMatch(in: self.dockerJoinOutput, pattern: #"Confirm code:\s*([a-z]+(?:-[a-z]+)+)"#) {
+                if let words = pairingConfirmationWords(in: self.dockerJoinOutput) {
                     self.dockerConfirmWords = words
                 }
                 if self.dockerJoinInput != nil, self.hostDecisionSent, self.dockerJoinOutput.contains("Do they match?"),
-                   let words = self.firstMatch(in: self.dockerJoinOutput, pattern: #"Confirm code:\s*([a-z]+(?:-[a-z]+)+)"#) {
+                   let words = pairingConfirmationWords(in: self.dockerJoinOutput) {
                     self.pairState = .confirmingHost(container: containerName, words: words)
                 }
             }
@@ -710,9 +710,9 @@ final class GuestpassController: ObservableObject {
         guard !hostDecisionSent else { return }
 
         // 1. Confirmation prompt (3-word commit-reveal SAS)
-        if !hostPromptConsumed, let guestName = firstMatch(in: text, pattern: #"Pairing request from:\s*(.+)"#),
-           let guestKey = firstMatch(in: text, pattern: #"Guest key:\s*(\S+)"#),
-           let confirm = firstMatch(in: text, pattern: #"Confirm code:\s*([a-z]+(?:-[a-z]+)+)"#)
+        if !hostPromptConsumed, let guestName = firstMatch(in: text, pattern: #"(?m)^Pairing request from: ([^\r\n]+)\n"#),
+           let guestKey = firstMatch(in: text, pattern: #"(?m)^Guest key: (\S+)\n"#),
+           let confirm = pairingConfirmationWords(in: text)
         {
             hostPromptConsumed = true
             pairState = .confirming(
