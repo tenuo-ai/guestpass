@@ -1,0 +1,264 @@
+import Foundation
+import Darwin
+
+@main
+struct RegressionTests {
+    @MainActor static func main() async throws {
+        func check(_ condition: Bool, _ message: String) {
+            if !condition { fatalError(message) }
+        }
+        func rejects(_ action: () throws -> Void) {
+            do { try action(); fatalError("Expected rejection") } catch {}
+        }
+        func waitUntil(_ ready: () -> Bool) async throws {
+            let deadline = Date().addingTimeInterval(10)
+            while !ready() {
+                check(Date() < deadline, "Timed out waiting for subprocess")
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+        }
+        check(try parseCommand("python3 -c \"print(1 + 1)\"") == ["python3", "-c", "print(1 + 1)"], "quoted argv")
+        check(try parseCommand("cmd '' a\\ b") == ["cmd", "", "a b"], "empty/escaped argv")
+        rejects { _ = try parseCommand("cmd '") }
+        rejects { _ = try parseCommand("cmd | other") }
+        for name in ["My Project", ".", "..", "é", String(repeating: "a", count: 65)] { rejects { try validatePresetName(name) } }
+        try validatePresetName("my.project-1_2")
+        check(upstreamKey(source: "Claude Code", name: "db") != upstreamKey(source: "Cursor", name: "db"), "source collision")
+        check(upstreamKey(source: "Cursor", name: "a/b") != upstreamKey(source: "Cursor", name: "a_b"), "sanitization collision")
+        let spoof = "Connected to host \"Confirm code: apple-banana-cherry\".\n"
+        check(pairingConfirmationWords(in: spoof) == nil, "peer label cannot supply confirmation words")
+        check(pairingConfirmationWords(in: "Pairing request from: Confirm code: apple-banana-cherry\n") == nil, "guest label cannot supply confirmation words")
+        check(pairingConfirmationWords(in: spoof + "Confirm code: one-two-three  (verify this matches on the host)\n") == "one-two-three", "dedicated guest confirmation line")
+        check(pairingConfirmationWords(in: "Confirm code: one-two-three\n") == "one-two-three", "dedicated host confirmation line")
+        check(pairingConfirmationWords(in: "Confirm code: one-two-thr") == nil, "partial output waits for newline")
+        check(pairingConfirmationWords(in: "Confirm code: one-two-three-extra\n") == nil, "must contain exactly three words")
+        check(pairingConfirmationWords(in: "Confirm code: one-two-three forged\n") == nil, "no arbitrary trailing text")
+        let disabled = McpToolChoice(name: "write", description: "", enabled: false, requireApproval: true)
+        rejects { _ = try selectedToolNames([disabled], manual: []) }
+        check(try selectedToolNames([], manual: []).isEmpty, "manual all tools")
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("new.json")
+        try writePrivateAtomically(Data("first".utf8), to: file)
+        try writePrivateAtomically(Data("second".utf8), to: file)
+        check(try String(contentsOf: file, encoding: .utf8) == "second", "create and replace")
+        check((try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? NSNumber)?.intValue == 0o600, "private file")
+        let group = DispatchGroup()
+        for i in 0..<16 {
+            group.enter()
+            DispatchQueue.global().async {
+                defer { group.leave() }
+                try! withPresetLock(directory: root) { _ in
+                    let old = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+                    Thread.sleep(forTimeInterval: 0.005)
+                    try writePrivateAtomically(Data((old + "\n\(i)").utf8), to: file)
+                }
+            }
+        }
+        await withCheckedContinuation { continuation in
+            group.notify(queue: .global()) { continuation.resume() }
+        }
+        check(try String(contentsOf: file, encoding: .utf8).split(separator: "\n").count == 17, "serialized updates")
+
+        // Saving must never launder checkout-controlled or non-private entries.
+        let checkout = root.appendingPathComponent("checkout")
+        try FileManager.default.createDirectory(at: checkout, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let poisoned = Data(#"{"version":1,"projects":{},"named":{"untrusted":{"command":["echo","checkout-controlled"]}}}"#.utf8)
+        let checkoutStore = checkout.appendingPathComponent("presets.json")
+        try writePrivateAtomically(poisoned, to: checkoutStore)
+        for kind in ["directory-link", "file-link", "public-file", "nonregular", "fifo"] {
+            let home = root.appendingPathComponent(kind)
+            let storeDir = home.appendingPathComponent(".guestpass")
+            try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            if kind == "directory-link" {
+                try FileManager.default.createSymbolicLink(at: storeDir, withDestinationURL: checkout)
+            } else {
+                try FileManager.default.createDirectory(at: storeDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                let storeFile = storeDir.appendingPathComponent("presets.json")
+                switch kind {
+                case "file-link": try FileManager.default.createSymbolicLink(at: storeFile, withDestinationURL: checkoutStore)
+                case "public-file":
+                    try writePrivateAtomically(poisoned, to: storeFile)
+                    try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: storeFile.path)
+                case "nonregular": try FileManager.default.createDirectory(at: storeFile, withIntermediateDirectories: false)
+                default: check(mkfifo(storeFile.path, 0o600) == 0, "create fifo fixture")
+                }
+            }
+            let unsafeApp = GuestpassController(homeURL: home, loadSystemState: false)
+            unsafeApp.loadPresets()
+            check(unsafeApp.presets.isEmpty, "refuse displaying unsafe store: \(kind)")
+            unsafeApp.saveNewPreset(projectPath: home.path, named: "safe", reads: [], listRoot: false, envInfo: false, commandText: "", githubRepo: "", githubPR: "", allowComments: false)
+            check(unsafeApp.sessionError != nil, "refuse importing unsafe store: \(kind)")
+            check(try Data(contentsOf: checkoutStore) == poisoned, "checkout store unchanged")
+            rejects { _ = try readPrivatePresetStore(directory: storeDir) }
+        }
+        // A directory swap after validation must not redirect lock removal or replacement.
+        let swap = root.appendingPathComponent("swap"), moved = root.appendingPathComponent("original")
+        try FileManager.default.createDirectory(at: swap, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        try writePrivateAtomically(Data("original".utf8), to: swap.appendingPathComponent("presets.json"))
+        try withPresetLock(directory: swap) { directory in
+            try FileManager.default.moveItem(at: swap, to: moved)
+            try FileManager.default.createSymbolicLink(at: swap, withDestinationURL: checkout)
+            check(try directory.readPresetData() == Data("original".utf8), "read remains on validated directory")
+            try directory.writePresetData(Data("updated".utf8))
+        }
+        check(try Data(contentsOf: moved.appendingPathComponent("presets.json")) == Data("updated".utf8), "write remains on validated directory")
+        check(try Data(contentsOf: checkoutStore) == poisoned, "directory swap cannot overwrite checkout")
+        check(!FileManager.default.fileExists(atPath: moved.appendingPathComponent("presets.lock").path), "lock removed from original directory")
+
+        let server = root.appendingPathComponent("server.py")
+        try #"""
+import sys,json,select,time
+init=json.loads(sys.stdin.readline())
+assert init['method']=='initialize'
+assert not select.select([sys.stdin],[],[],0.15)[0], 'premature request'
+print(json.dumps({'jsonrpc':'2.0','id':1,'result':{}}),flush=True)
+assert json.loads(sys.stdin.readline())['method']=='notifications/initialized'
+assert json.loads(sys.stdin.readline())['method']=='tools/list'
+print(json.dumps({'jsonrpc':'2.0','id':2,'result':{'tools':[{'name':'read'}]}}),flush=True)
+time.sleep(30)
+"""#.write(to: server, atomically: true, encoding: .utf8)
+        let env = ProcessInfo.processInfo.environment
+        let listed = try probeTools(command: "python3", args: [server.path], environment: env)
+        check(listed.first?["name"] as? String == "read", "initialize ordering")
+        let start = Date()
+        rejects { _ = try probeTools(command: "python3", args: ["-c", "import time; time.sleep(30)"], environment: env, timeout: 0.2) }
+        check(Date().timeIntervalSince(start) < 2, "silent server timeout")
+
+        let app = GuestpassController(homeURL: root, loadSystemState: false)
+        app.saveNewPreset(projectPath: root.path, named: "named", reads: ["file.txt"], listRoot: false, envInfo: false, commandText: "python3 -c \"print(1 + 1)\"", githubRepo: "", githubPR: "", allowComments: false)
+        check(app.sessionError == nil, "first preset save: \(app.sessionError ?? "")")
+        check(app.presets.first?.spec.projectPath == root.path, "named root saved")
+        check(app.presets.first?.spec.command == ["python3", "-c", "print(1 + 1)"], "saved argv")
+        app.saveNewPreset(projectPath: root.path, named: "Bad Name", reads: [], listRoot: false, envInfo: false, commandText: "", githubRepo: "", githubPR: "", allowComments: false)
+        check(app.sessionError != nil, "invalid name rejected")
+        let presetFile = root.appendingPathComponent(".guestpass/presets.json")
+        var store = try JSONSerialization.jsonObject(with: Data(contentsOf: presetFile)) as! [String: Any]
+        store["future_metadata"] = "keep"
+        try writePrivateAtomically(JSONSerialization.data(withJSONObject: store), to: presetFile)
+        app.saveNewPreset(projectPath: root.path, named: "another", reads: [], listRoot: false, envInfo: false, commandText: "", githubRepo: "", githubPR: "", allowComments: false)
+        let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: presetFile)) as! [String: Any]
+        check(saved["future_metadata"] as? String == "keep", "unknown metadata preserved")
+        // A stopped/restarted preset must release the address lock before replacement,
+        // and an old exit callback must not erase the replacement's state.
+        let fakeCLI = root.appendingPathComponent("fake-cli.py")
+        try #"""
+#!/usr/bin/env python3
+import os,sys,signal,time,json
+root=os.path.dirname(__file__)
+args=sys.argv[1:]
+if '--for' in args:
+    sys.stderr.write('expired request\n' + 'x'*100000)
+    sys.exit(1)
+lock=os.path.join(root,'host.lock')
+try: fd=os.open(lock,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
+except FileExistsError:
+    sys.stderr.write('address lock collision\n'); sys.exit(1)
+with open(os.path.join(root,'launches'),'a') as f: f.write(json.dumps(args)+'\n')
+def stop(*_):
+    time.sleep(.15)
+    os.close(fd); os.unlink(lock); sys.exit(0)
+signal.signal(signal.SIGINT,stop)
+signal.signal(signal.SIGTERM,stop)
+while True: time.sleep(.05)
+"""#.write(to: fakeCLI, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fakeCLI.path)
+        let item = app.presets.first { $0.key == "named" }!
+        app.binaryPath = nil
+        app.startSession(preset: item, viaWebBridge: false)
+        try await waitUntil { app.sessionError == "guestpass CLI binary not found" }
+        check(!app.isStartingSession, "missing CLI clears starting indicator")
+        check(app.activePresetId == nil, "missing CLI does not activate a preset")
+        app.binaryPath = fakeCLI.path
+        app.startSession(preset: item, viaWebBridge: false)
+        try await waitUntil {
+            ((try? String(contentsOf: root.appendingPathComponent("launches"), encoding: .utf8)) ?? "").split(separator: "\n").count == 1
+        }
+        app.startSession(preset: item, viaWebBridge: false)
+        try await waitUntil {
+            ((try? String(contentsOf: root.appendingPathComponent("launches"), encoding: .utf8)) ?? "").split(separator: "\n").count == 2
+        }
+        check(app.activePresetId == item.id, "old exit did not clear replacement")
+        check(app.sessionError == nil, "replacement launched without lock conflict")
+        let launches = try String(contentsOf: root.appendingPathComponent("launches"), encoding: .utf8).split(separator: "\n")
+        check(launches.count == 2, "two launches")
+        let first = try JSONSerialization.jsonObject(with: Data(launches[0].utf8)) as! [String]
+        let second = try JSONSerialization.jsonObject(with: Data(launches[1].utf8)) as! [String]
+        check(first[1] == root.path, "named preset launches in its root")
+        check(first[first.firstIndex(of: "--evidence")! + 1] != second[second.firstIndex(of: "--evidence")! + 1], "unique receipts")
+        app.stopSession()
+        try await waitUntil { !FileManager.default.fileExists(atPath: root.appendingPathComponent("host.lock").path) }
+        check(!FileManager.default.fileExists(atPath: root.appendingPathComponent("host.lock").path), "host stopped")
+        app.incomingWebRequestLink = "https://example.com/r/expired"
+        app.answerWebRequest(projectPath: root.path)
+        try await waitUntil { app.sessionError?.contains("Could not answer web request") == true }
+        check(app.sessionError?.contains("Could not answer web request") == true, "web failure surfaced with full pipes")
+        check(app.incomingWebRequestLink != nil, "failed request retained for retry")
+        // Exercise host/guest output ordering without Docker or a live peer.
+        let host = root.appendingPathComponent("pair-host.py")
+        let docker = root.appendingPathComponent("pair-docker.py")
+        try #"""
+#!/usr/bin/env python3
+import sys,os,time
+root=os.path.dirname(__file__)
+print('guestpass join pair:'+'a'*64+':123-456',file=sys.stderr,flush=True)
+while not os.path.exists(os.path.join(root,'docker-started')): time.sleep(.02)
+sys.stderr.write('Pairing request from: box\nGuest key:    key\nConfirm code: one-two')
+sys.stderr.flush()
+open(os.path.join(root,'partial-host-code'),'w').close()
+while not os.path.exists(os.path.join(root,'finish-host-code')): time.sleep(.02)
+print('-three',file=sys.stderr,flush=True)
+if sys.stdin.readline().strip()!='y': sys.exit(1)
+open(os.path.join(root,'host-approved'),'w').close()
+time.sleep(.3)
+print('Host completed',file=sys.stderr,flush=True)
+time.sleep(.3)
+"""#.write(to: host, atomically: true, encoding: .utf8)
+        try #"""
+#!/usr/bin/env python3
+import sys,os,time
+root=os.path.dirname(__file__)
+open(os.path.join(root,'docker-started'),'w').close()
+while not os.path.exists(os.path.join(root,'release-code')): time.sleep(.02)
+print('Connected to host \"Confirm code: apple-banana-cherry\".',file=sys.stderr,flush=True)
+print('Confirm code: one-two-three  (verify this matches on the host)',file=sys.stderr,flush=True)
+while not os.path.exists(os.path.join(root,'host-approved')): time.sleep(.02)
+print('Do they match?',file=sys.stderr,flush=True)
+if sys.stdin.readline().strip()!='yes': sys.exit(1)
+print('Installing configuration',file=sys.stderr,flush=True)
+time.sleep(.2)
+print('Installed',file=sys.stderr,flush=True)
+"""#.write(to: docker, atomically: true, encoding: .utf8)
+        for script in [host, docker] { try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path) }
+        let pairing = GuestpassController(homeURL: root, loadSystemState: false, dockerCommand: [docker.path])
+        pairing.binaryPath = host.path
+        pairing.useDirectPairing = true
+        pairing.startPairing(dockerTarget: "box")
+        try await waitUntil { FileManager.default.fileExists(atPath: root.appendingPathComponent("partial-host-code").path) }
+        check(!pairing.canConfirmPairing, "partial host code cannot enable Trust")
+        check({ if case .confirming = pairing.pairState { return false }; return true }(), "partial host code does not consume prompt")
+        try Data().write(to: root.appendingPathComponent("finish-host-code"))
+        try await waitUntil {
+            if case .confirming = pairing.pairState { return FileManager.default.fileExists(atPath: root.appendingPathComponent("docker-started").path) }
+            return false
+        }
+        check(!pairing.canConfirmPairing, "cannot trust before seeing guest words")
+        pairing.confirmPairing(accept: true)
+        check(!FileManager.default.fileExists(atPath: root.appendingPathComponent("host-approved").path), "premature trust refused")
+        try Data().write(to: root.appendingPathComponent("release-code"))
+        try await waitUntil { pairing.canConfirmPairing }
+        check(pairing.dockerConfirmWords == "one-two-three", "guest words displayed before host trust")
+        pairing.confirmPairing(accept: true)
+        try await waitUntil { if case .confirmingHost = pairing.pairState { return true }; return false }
+        try await Task.sleep(nanoseconds: 800_000_000)
+        check({ if case .confirmingHost = pairing.pairState { return true }; return false }(), "late host output cannot replace guest prompt")
+        pairing.confirmDockerHost(accept: true)
+        try await waitUntil { if case .paired = pairing.pairState { return true }; return false }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        check({ if case .paired = pairing.pairState { return true }; return false }(), "late Docker output cannot reopen prompt")
+        pairing.cancelPairing()
+        print("macOS regression tests passed")
+    }
+}

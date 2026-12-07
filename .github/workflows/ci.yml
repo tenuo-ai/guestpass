@@ -241,6 +241,8 @@ jobs:
               -module-cache-path "$RUNNER_TEMP/swift-module-cache" \
               -target "$arch-apple-macos14.0" apps/macos/Sources/*.swift
           done
+      - name: Run macOS regression suite
+        run: apps/macos/test.sh
       - run: apps/macos/build.sh --arch universal --out "$RUNNER_TEMP/app"
       - name: Check bundled CLI architectures
         run: |

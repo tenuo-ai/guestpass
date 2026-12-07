@@ -9,6 +9,7 @@ enum PairState: Equatable {
     case waiting(codeOrToken: String, isDirect: Bool)
     case dockerPairing(containerName: String)
     case confirming(guestName: String, guestKey: String, confirmWords: String)
+    case confirmingHost(container: String, words: String)
     case paired(guestName: String)
     case error(String)
 }
@@ -55,6 +56,14 @@ final class GuestpassController: ObservableObject {
     @Published var pairState: PairState = .idle
     @Published var useDirectPairing: Bool = false // 6-digit code via https://guest.tenuo.ai
     @Published var selectedClient: ClientFlag = .claude
+    @Published var dockerConfirmWords: String?
+    private var hostPromptConsumed = false
+    private var hostDecisionSent = false
+
+    var canConfirmPairing: Bool {
+        guard !hostDecisionSent, case .confirming(_, _, let words) = pairState else { return false }
+        return dockerContainer == nil || dockerConfirmWords == words
+    }
 
     // Local MCP tool probe state
     @Published var probingMcpServerId: String?
@@ -67,6 +76,9 @@ final class GuestpassController: ObservableObject {
     // Preferences
     @Published var requireTouchID: Bool = false
 
+    private var sessionGeneration = 0
+    private var shutdownTask: Task<Void, Never>?
+    private var answerProcesses: [UUID: Process] = [:]
     private var exposeProcess: Process?
     private var controlFilePath: String?
     private var controlDescriptor: ControlDescriptor?
@@ -81,13 +93,21 @@ final class GuestpassController: ObservableObject {
     private var pairStderrBuffer: String = ""
     private var exposeStderrBuffer: String = ""
     private var pendingDockerAutoJoinContainer: String?
+    private var dockerContainer: String?
+    private var dockerJoinProcess: Process?
+    private var dockerJoinInput: FileHandle?
+    private var dockerJoinOutput = ""
 
     private var notifiedPendingIds: Set<String> = []
     private var notifiedAskingIds: Set<String> = []
 
-    private let homeURL = FileManager.default.homeDirectoryForCurrentUser
+    private let homeURL: URL
+    private let dockerCommand: [String]
 
-    init() {
+    init(homeURL: URL = FileManager.default.homeDirectoryForCurrentUser, loadSystemState: Bool = true, dockerCommand: [String] = ["docker"]) {
+        self.homeURL = homeURL
+        self.dockerCommand = dockerCommand
+        guard loadSystemState else { return }
         resolveBinary()
         reloadDiskState()
         requestNotificationPermission()
@@ -204,7 +224,7 @@ final class GuestpassController: ObservableObject {
     // MARK: - Presets
 
     func loadPresets() {
-        guard let data = try? Data(contentsOf: presetsURL),
+        guard let data = try? readPrivatePresetStore(directory: guestpassDir),
               let store = try? JSONDecoder().decode(PresetStore.self, from: data)
         else {
             presets = []
@@ -250,22 +270,11 @@ final class GuestpassController: ObservableObject {
     ) {
         do {
             try ensurePrivateDir(guestpassDir)
-            var store: PresetStore
-            if let data = try? Data(contentsOf: presetsURL),
-               let decoded = try? JSONDecoder().decode(PresetStore.self, from: data)
-            {
-                store = decoded
-            } else {
-                store = PresetStore()
-            }
-
-            let cmdParts = commandText
-                .split(whereSeparator: { $0.isWhitespace })
-                .map(String.init)
+            let cmdParts = try parseCommand(commandText)
             let gh = githubRepo.trimmingCharacters(in: .whitespacesAndNewlines)
             let prNum = UInt64(githubPR.trimmingCharacters(in: .whitespacesAndNewlines))
 
-            let spec = PresetSpec(
+            var spec = PresetSpec(
                 reads: reads.isEmpty ? nil : reads,
                 readDirs: nil,
                 lists: listRoot ? ["."] : nil,
@@ -284,18 +293,29 @@ final class GuestpassController: ObservableObject {
             )
 
             let cleanName = named?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if !cleanName.isEmpty {
-                store.named[cleanName] = spec
-            } else {
-                let canon = URL(fileURLWithPath: projectPath).standardizedFileURL.resolvingSymlinksInPath().path
-                store.projects[canon] = spec
+            if !cleanName.isEmpty { try validatePresetName(cleanName) }
+            let canon = URL(fileURLWithPath: projectPath).standardizedFileURL.resolvingSymlinksInPath().path
+            spec.projectPath = canon
+            try withPresetLock(directory: guestpassDir) { directory in
+                var document: [String: Any] = ["version": 1, "projects": [:], "named": [:]]
+                if let data = try directory.readPresetData() {
+                    guard data.count <= 256 * 1024,
+                          let existing = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                          existing["version"] as? Int == 1 else { throw AppFailure(message: "Invalid preset store") }
+                    document = existing
+                }
+                let section = cleanName.isEmpty ? "projects" : "named"
+                var entries = document[section] as? [String: Any] ?? [:]
+                entries[cleanName.isEmpty ? canon : cleanName] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(spec))
+                document[section] = entries
+                let count = (document["projects"] as? [String: Any])?.count ?? 0
+                let namedCount = (document["named"] as? [String: Any])?.count ?? 0
+                guard count + namedCount <= 128 else { throw AppFailure(message: "Too many presets (limit 128)") }
+                var encoded = try JSONSerialization.data(withJSONObject: document, options: [.prettyPrinted, .sortedKeys])
+                encoded.append(10)
+                guard encoded.count <= 256 * 1024 else { throw AppFailure(message: "Preset store exceeds 256 KiB") }
+                try directory.writePresetData(encoded)
             }
-
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            var encoded = try encoder.encode(store)
-            encoded.append(0x0A)
-            try atomicPrivateWrite(encoded, to: presetsURL)
             loadPresets()
             sessionError = nil
         } catch {
@@ -387,51 +407,60 @@ final class GuestpassController: ObservableObject {
             pairState = .error("End the active pass before pairing a new container.")
             return
         }
-        pendingDockerAutoJoinContainer = container.name
+        let alert = NSAlert()
+        alert.messageText = "Stop MCP clients in \(container.name)"
+        alert.informativeText = "Keep clients that write the MCP configuration stopped until pairing and installation finish. You will confirm the code on both sides."
+        alert.addButton(withTitle: "Clients are stopped")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
         useDirectPairing = true
-        startPairing(overrideState: .dockerPairing(containerName: container.name))
+        startPairing(overrideState: .dockerPairing(containerName: container.name), dockerTarget: container.name)
     }
 
     private func triggerDockerAutoJoin(containerName: String, token: String) {
-        let env = enrichedEnvironment()
-        let clientFlag = selectedClient.rawValue
         let gen = pairGeneration
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-            proc.arguments = [
-                "docker", "exec", containerName,
-                "guestpass", "join", token, "--name", containerName, clientFlag,
-            ]
-            proc.environment = env
-            let errPipe = Pipe()
-            proc.standardOutput = Pipe()
-            proc.standardError = errPipe
-            do {
-                try proc.run()
-                proc.waitUntilExit()
-                if proc.terminationStatus != 0 {
-                    let errText = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-                    let clean: String
-                    if errText.contains("executable file not found") || errText.contains("not found") {
-                        clean = "Install guestpass inside \(containerName) first: npm install -g @tenuo/guestpass"
-                    } else {
-                        clean = errText.split(separator: "\n").last.map(String.init) ?? "docker exec failed"
-                    }
-                    Task { @MainActor [weak self] in
-                        guard let self, self.pairGeneration == gen else { return }
-                        self.stopPairProcessSync()
-                        self.pairState = .error(clean)
-                    }
+        let proc = Process(), input = Pipe(), errors = Pipe()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        proc.arguments = dockerCommand + ["exec", "-i", containerName, "guestpass", "join", token, "--name", containerName, selectedClient.rawValue, "--clients-stopped"]
+        proc.environment = enrichedEnvironment()
+        proc.standardInput = input; proc.standardOutput = FileHandle.nullDevice; proc.standardError = errors
+        dockerJoinInput = input.fileHandleForWriting
+        dockerJoinOutput = ""
+        errors.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            if data.isEmpty { handle.readabilityHandler = nil; return }
+            let chunk = String(decoding: data, as: UTF8.self)
+            Task { @MainActor [weak self] in
+                guard let self, self.pairGeneration == gen, self.dockerJoinProcess === proc else { return }
+                self.dockerJoinOutput += chunk
+                if let words = pairingConfirmationWords(in: self.dockerJoinOutput) {
+                    self.dockerConfirmWords = words
                 }
-            } catch {
-                Task { @MainActor [weak self] in
-                    guard let self, self.pairGeneration == gen else { return }
-                    self.stopPairProcessSync()
-                    self.pairState = .error("Could not run docker exec: \(error.localizedDescription)")
+                if self.dockerJoinInput != nil, self.hostDecisionSent, self.dockerJoinOutput.contains("Do they match?"),
+                   let words = pairingConfirmationWords(in: self.dockerJoinOutput) {
+                    self.pairState = .confirmingHost(container: containerName, words: words)
                 }
             }
         }
+        proc.terminationHandler = { [weak self] finished in
+            errors.fileHandleForReading.readabilityHandler = nil
+            Task { @MainActor [weak self] in
+                guard let self, self.pairGeneration == gen, self.dockerJoinProcess === finished else { return }
+                self.dockerJoinProcess = nil
+                self.dockerJoinInput = nil
+                self.pairState = finished.terminationStatus == 0
+                    ? .paired(guestName: containerName)
+                    : .error("Container pairing failed: " + self.dockerJoinOutput)
+            }
+        }
+        do { try proc.run(); dockerJoinProcess = proc }
+        catch { stopPairProcessSync(); pairState = .error(error.localizedDescription) }
+    }
+
+    func confirmDockerHost(accept: Bool) {
+        try? dockerJoinInput?.write(contentsOf: Data((accept ? "yes\n" : "no\n").utf8))
+        try? dockerJoinInput?.close()
+        dockerJoinInput = nil
     }
 
     // MARK: - Local MCP Server Discovery, Live Tool Probe & 1-Click Share
@@ -488,74 +517,17 @@ final class GuestpassController: ObservableObject {
         }
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-            proc.arguments = [cmd] + server.args
-            proc.environment = env
-
-            let inPipe = Pipe()
-            let outPipe = Pipe()
-            proc.standardInput = inPipe
-            proc.standardOutput = outPipe
-            proc.standardError = Pipe()
-
             var choices: [McpToolChoice] = []
             var note: String?
-
             do {
-                try proc.run()
-                let initMsg = #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"guestpass-mac","version":"0.1"}}}"# + "\n"
-                let notifMsg = #"{"jsonrpc":"2.0","method":"notifications/initialized"}"# + "\n"
-                let listMsg = #"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"# + "\n"
-                if let d = (initMsg + notifMsg + listMsg).data(using: .utf8) {
-                    try? inPipe.fileHandleForWriting.write(contentsOf: d)
+                let tools = try probeTools(command: cmd, args: server.args, environment: env)
+                choices = tools.compactMap { tool in
+                    guard let name = tool["name"] as? String else { return nil }
+                    let mutating = ["write", "create", "delete", "update", "post", "send", "exec", "run", "drop", "insert", "comment", "merge"].contains { name.lowercased().contains($0) }
+                    return McpToolChoice(name: name, description: tool["description"] as? String ?? "", enabled: true, requireApproval: mutating)
                 }
-
-                let deadline = Date().addingTimeInterval(6.0)
-                var buffer = Data()
-                let handle = outPipe.fileHandleForReading
-                var foundList = false
-                while Date() < deadline && !foundList {
-                    let chunk = handle.availableData
-                    if chunk.isEmpty { break }
-                    buffer.append(chunk)
-                    if let text = String(data: buffer, encoding: .utf8) {
-                        for line in text.split(separator: "\n") {
-                            let s = line.trimmingCharacters(in: .whitespaces)
-                            guard s.hasPrefix("{"),
-                                  let ld = s.data(using: .utf8),
-                                  let json = try? JSONSerialization.jsonObject(with: ld) as? [String: Any],
-                                  (json["id"] as? Int) == 2,
-                                  let result = json["result"] as? [String: Any],
-                                  let tools = result["tools"] as? [[String: Any]]
-                            else { continue }
-                            for t in tools {
-                                if let name = t["name"] as? String {
-                                    let desc = (t["description"] as? String) ?? ""
-                                    let looksMutating = ["write", "create", "delete", "update", "post", "send", "exec", "run", "drop", "insert", "comment", "merge"]
-                                        .contains(where: { name.lowercased().contains($0) })
-                                    choices.append(McpToolChoice(
-                                        name: name,
-                                        description: desc,
-                                        enabled: true,
-                                        requireApproval: looksMutating
-                                    ))
-                                }
-                            }
-                            foundList = true
-                            break
-                        }
-                    }
-                }
-                if proc.isRunning {
-                    proc.terminate()
-                }
-                if choices.isEmpty {
-                    note = "Could not auto-list tools within 6s. You can still share all tools or enter tool names manually."
-                }
-            } catch {
-                note = "Probe failed: \(error.localizedDescription)"
-            }
+                if choices.isEmpty { note = "Server returned no tools. Enter tool names manually to continue." }
+            } catch { note = "Probe failed: \(error.localizedDescription)" }
 
             Task { @MainActor [weak self] in
                 guard let self, self.probingMcpServerId == server.id else { return }
@@ -573,10 +545,7 @@ final class GuestpassController: ObservableObject {
             try ensurePrivateDir(guestpassDir)
             try ensurePrivateDir(upstreamsDir)
 
-            let sanitized = server.name
-                .map { ($0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-")) ? $0 : "_" }
-            let serverKey = String(sanitized.isEmpty ? Array("mcp_server") : sanitized)
-
+            let serverKey = upstreamKey(source: server.source, name: server.name)
             var entry: [String: Any] = [:]
             if let cmd = server.command {
                 entry["command"] = cmd
@@ -587,11 +556,11 @@ final class GuestpassController: ObservableObject {
                 if !server.headers.isEmpty { entry["headers"] = server.headers }
             }
 
-            let selectedTools = tools.filter { $0.enabled }.map { $0.name } + manualTools
+            let selectedTools = try selectedToolNames(tools, manual: manualTools)
             if !selectedTools.isEmpty {
                 entry["tools"] = Array(NSOrderedSet(array: selectedTools)) as? [String] ?? selectedTools
             }
-            let askTools = tools.filter { $0.enabled && $0.requireApproval }.map { $0.name } + manualAsk
+            let askTools = tools.isEmpty ? manualAsk : tools.filter { $0.enabled && $0.requireApproval }.map { $0.name }
             if !askTools.isEmpty {
                 entry["ask"] = Array(NSOrderedSet(array: askTools)) as? [String] ?? askTools
             }
@@ -620,8 +589,11 @@ final class GuestpassController: ObservableObject {
 
     // MARK: - Pairing (`guestpass pair`)
 
-    func startPairing(overrideState: PairState? = nil) {
+    func startPairing(overrideState: PairState? = nil, dockerTarget: String? = nil) {
+        let target = dockerTarget ?? dockerContainer
         stopPairProcessSync()
+        dockerContainer = target
+        pendingDockerAutoJoinContainer = target
         guard let bin = binaryPath else {
             pairState = .error("guestpass CLI binary not found")
             return
@@ -664,7 +636,7 @@ final class GuestpassController: ObservableObject {
             }
             guard let chunk = String(data: data, encoding: .utf8) else { return }
             Task { @MainActor [weak self] in
-                guard let self, self.pairGeneration == gen else { return }
+                guard let self, self.pairGeneration == gen, self.pairProcess === proc else { return }
                 self.handlePairOutput(chunk)
             }
         }
@@ -679,6 +651,7 @@ final class GuestpassController: ObservableObject {
                 self.pendingDockerAutoJoinContainer = nil
                 if finished.terminationStatus == 0 {
                     self.loadTrustedGuests()
+                    if self.dockerJoinProcess != nil { return }
                     if case .confirming(let guestName, _, _) = self.pairState {
                         self.pairState = .paired(guestName: guestName)
                     } else if case .waiting = self.pairState {
@@ -706,6 +679,14 @@ final class GuestpassController: ObservableObject {
     private func stopPairProcessSync() {
         pairGeneration += 1
         pendingDockerAutoJoinContainer = nil
+        dockerContainer = nil
+        dockerConfirmWords = nil
+        hostPromptConsumed = false
+        hostDecisionSent = false
+        try? dockerJoinInput?.close()
+        dockerJoinInput = nil
+        if let process = dockerJoinProcess, process.isRunning { process.terminate(); kill(process.processIdentifier, SIGKILL); process.waitUntilExit() }
+        dockerJoinProcess = nil
         pairStderrPipe?.fileHandleForReading.readabilityHandler = nil
         pairStderrPipe = nil
         if let stdin = pairStdin {
@@ -725,12 +706,14 @@ final class GuestpassController: ObservableObject {
     private func handlePairOutput(_ chunk: String) {
         pairStderrBuffer += chunk
         let text = pairStderrBuffer
+        guard !hostDecisionSent else { return }
 
         // 1. Confirmation prompt (3-word commit-reveal SAS)
-        if let guestName = firstMatch(in: text, pattern: #"Pairing request from:\s*(.+)"#),
-           let guestKey = firstMatch(in: text, pattern: #"Guest key:\s*(\S+)"#),
-           let confirm = firstMatch(in: text, pattern: #"Confirm code:\s*([a-z]+(?:-[a-z]+)+)"#)
+        if !hostPromptConsumed, let guestName = firstMatch(in: text, pattern: #"(?m)^Pairing request from: ([^\r\n]+)\n"#),
+           let guestKey = firstMatch(in: text, pattern: #"(?m)^Guest key:[ \t]+(\S+)\n"#),
+           let confirm = pairingConfirmationWords(in: text)
         {
+            hostPromptConsumed = true
             pairState = .confirming(
                 guestName: guestName.trimmingCharacters(in: .whitespaces),
                 guestKey: guestKey.trimmingCharacters(in: .whitespaces),
@@ -742,6 +725,8 @@ final class GuestpassController: ObservableObject {
             )
             return
         }
+
+        guard !hostPromptConsumed else { return }
 
         // 2. Direct token (also powers 1-click Docker auto-pair!)
         if let token = firstMatch(in: text, pattern: #"guestpass join (pair:[0-9a-f]{64}:\d{3}-\d{3})"#) {
@@ -757,12 +742,19 @@ final class GuestpassController: ObservableObject {
 
         // 3. 6-digit bridge code
         if let code = firstMatch(in: text, pattern: #"Pairing code:\s*(\d{3}-\d{3})"#) {
+            if let container = pendingDockerAutoJoinContainer {
+                pendingDockerAutoJoinContainer = nil
+                triggerDockerAutoJoin(containerName: container, token: code)
+                return
+            }
             pairState = .waiting(codeOrToken: code, isDirect: false)
         }
     }
 
     func confirmPairing(accept: Bool) {
+        guard !accept || canConfirmPairing else { return }
         guard let stdin = pairStdin else { return }
+        hostDecisionSent = true
         let reply = accept ? "y\n" : "n\n"
         if let data = reply.data(using: .utf8) {
             try? stdin.write(contentsOf: data)
@@ -779,7 +771,7 @@ final class GuestpassController: ObservableObject {
     }
 
     func joinCommand(for codeOrToken: String) -> String {
-        "guestpass join \(codeOrToken) \(selectedClient.rawValue)"
+        "guestpass join \(codeOrToken) \(selectedClient.rawValue) --clients-stopped"
     }
 
     func copyToClipboard(_ text: String) {
@@ -810,17 +802,37 @@ final class GuestpassController: ObservableObject {
     /// by opening the local Guestpass dashboard for the chosen project folder.
     func answerWebRequest(projectPath: String) {
         guard let bin = binaryPath, let link = incomingWebRequestLink else { return }
-        incomingWebRequestLink = nil
+        let requestID = UUID()
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: bin)
         proc.environment = enrichedEnvironment()
         proc.currentDirectoryURL = URL(fileURLWithPath: projectPath)
         proc.arguments = ["expose", projectPath, "--for", link, "--open"]
-        proc.standardOutput = Pipe()
-        proc.standardError = Pipe()
+        proc.standardOutput = FileHandle.nullDevice
+        let errors = Pipe()
+        let output = LockedOutput()
+        proc.standardError = errors
+        errors.fileHandleForReading.readabilityHandler = { handle in
+            let data = handle.availableData
+            if data.isEmpty { handle.readabilityHandler = nil } else { output.append(data) }
+        }
+        proc.terminationHandler = { [weak self] finished in
+            errors.fileHandleForReading.readabilityHandler = nil
+            output.append(errors.fileHandleForReading.readDataToEndOfFile())
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.answerProcesses.removeValue(forKey: requestID)
+                if finished.terminationStatus != 0 {
+                    self.sessionError = "Could not answer web request: " + output.text
+                    if self.incomingWebRequestLink == nil { self.incomingWebRequestLink = link }
+                }
+            }
+        }
         do {
             try proc.run()
+            answerProcesses[requestID] = proc
+            incomingWebRequestLink = nil
         } catch {
             sessionError = "Could not answer web request: \(error.localizedDescription)"
         }
@@ -843,10 +855,31 @@ final class GuestpassController: ObservableObject {
     }
 
     func startSession(preset: PresetItem, viaWebBridge: Bool) {
+        var project = preset.isNamed ? preset.spec.projectPath : preset.key
+        if project == nil {
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = false; panel.canChooseDirectories = true
+            panel.message = "Choose the project folder for \(preset.displayName)"
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+            project = url.path
+        }
+        guard let project else { return }
         stopSession()
+        let generation = sessionGeneration
+        let shutdown = shutdownTask
+        isStartingSession = true
+        Task {
+            await shutdown?.value
+            guard self.sessionGeneration == generation else { return }
+            self.launchSession(preset: preset, project: project, viaWebBridge: viaWebBridge)
+        }
+    }
+
+    private func launchSession(preset: PresetItem, project: String, viaWebBridge: Bool) {
         cancelPairing()
 
         guard let bin = binaryPath else {
+            isStartingSession = false
             sessionError = "guestpass CLI binary not found"
             return
         }
@@ -863,16 +896,16 @@ final class GuestpassController: ObservableObject {
         let receiptsDir = guestpassDir.appendingPathComponent("receipts", isDirectory: true)
         try? ensurePrivateDir(receiptsDir)
         let stamp = Int(Date().timeIntervalSince1970)
-        let evPath = receiptsDir.appendingPathComponent("session-\(stamp).json").path
+        let evPath = receiptsDir.appendingPathComponent("session-\(stamp)-\(UUID().uuidString).json").path
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: bin)
         proc.environment = enrichedEnvironment()
-        proc.currentDirectoryURL = URL(fileURLWithPath: preset.isNamed ? homeURL.path : preset.key)
+        proc.currentDirectoryURL = URL(fileURLWithPath: project)
 
         var args = ["expose"]
         if preset.isNamed {
-            args.append(contentsOf: ["--preset", preset.key])
+            args.append(contentsOf: [project, "--preset", preset.key])
         } else {
             args.append(contentsOf: [preset.key, "--preset"])
         }
@@ -899,7 +932,8 @@ final class GuestpassController: ObservableObject {
             }
             if let s = String(data: d, encoding: .utf8) {
                 Task { @MainActor [weak self] in
-                    self?.exposeStderrBuffer += s
+                    guard let self, self.exposeProcess === proc else { return }
+                    self.exposeStderrBuffer += s
                 }
             }
         }
@@ -908,7 +942,7 @@ final class GuestpassController: ObservableObject {
             stderrPipe.fileHandleForReading.readabilityHandler = nil
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                let wasActive = self.activePresetId == preset.id
+                let wasActive = self.exposeProcess === finished
                 if wasActive {
                     self.pollTimer?.invalidate()
                     self.countdownTimer?.invalidate()
@@ -916,6 +950,7 @@ final class GuestpassController: ObservableObject {
                     self.isStartingSession = false
                     self.exposeProcess = nil
                     self.controlDescriptor = nil
+                    self.controlFilePath = nil
                     self.countdownText = ""
                     if finished.terminationStatus != 0 && self.sessionState?.closed != true {
                         let line = self.exposeStderrBuffer.split(separator: "\n").last.map(String.init) ?? "Session exited"
@@ -955,6 +990,7 @@ final class GuestpassController: ObservableObject {
     }
 
     private func pollOnce(controlPath: String) async {
+        guard controlFilePath == controlPath else { return }
         if controlDescriptor == nil {
             guard let data = try? Data(contentsOf: URL(fileURLWithPath: controlPath)),
                   let desc = try? JSONDecoder().decode(ControlDescriptor.self, from: data)
@@ -972,7 +1008,7 @@ final class GuestpassController: ObservableObject {
                     "all": true,
                     "seconds": 900,
                     "depth": 0,
-                ]), let link = resp["link"] as? String {
+                ]), self.controlFilePath == controlPath, let link = resp["link"] as? String {
                     sharedWebLink = link
                     copyToClipboard(link)
                     sendNotification(
@@ -982,7 +1018,7 @@ final class GuestpassController: ObservableObject {
                 }
             }
         }
-        guard let desc = controlDescriptor,
+        guard controlFilePath == controlPath, let desc = controlDescriptor,
               let url = URL(string: desc.url)?.appendingPathComponent("state")
         else { return }
 
@@ -993,7 +1029,7 @@ final class GuestpassController: ObservableObject {
 
         do {
             let (data, response) = try await URLSession.shared.data(for: req)
-            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return }
+            guard controlFilePath == controlPath, let http = response as? HTTPURLResponse, http.statusCode == 200 else { return }
             let state = try JSONDecoder().decode(SessionState.self, from: data)
             sessionState = state
             lastRootKey = state.root
@@ -1038,11 +1074,13 @@ final class GuestpassController: ObservableObject {
     }
 
     func approvePending(_ guest: PendingGuest) {
+        let control = controlFilePath
         Task {
             if requireTouchID {
                 let ok = await authenticateUser(reason: "Approve guestpass access for \(guest.displayName)")
                 if !ok { return }
             }
+            guard control != nil, controlFilePath == control else { return }
             await sendAction(["op": "approve", "id": guest.id, "holder": guest.holder])
         }
     }
@@ -1054,11 +1092,13 @@ final class GuestpassController: ObservableObject {
     }
 
     func approveCall(_ call: AskingCall) {
+        let control = controlFilePath
         Task {
             if requireTouchID {
                 let ok = await authenticateUser(reason: "Approve tool call from \(call.name)")
                 if !ok { return }
             }
+            guard control != nil, controlFilePath == control else { return }
             await sendAction(["op": "approve_call", "id": call.id])
         }
     }
@@ -1076,6 +1116,8 @@ final class GuestpassController: ObservableObject {
     }
 
     func stopSession() {
+        sessionGeneration += 1
+        let previousShutdown = shutdownTask
         pollTimer?.invalidate()
         countdownTimer?.invalidate()
         let desc = controlDescriptor
@@ -1092,7 +1134,8 @@ final class GuestpassController: ObservableObject {
         sessionState = nil
         countdownText = ""
 
-        Task {
+        shutdownTask = Task {
+            await previousShutdown?.value
             if let desc {
                 _ = await sendActionReturningJSON(desc, body: ["op": "close"])
                 _ = await sendActionReturningJSON(desc, body: ["op": "stop"])
@@ -1100,9 +1143,11 @@ final class GuestpassController: ObservableObject {
             if let proc, proc.isRunning {
                 proc.interrupt()
                 try? await Task.sleep(nanoseconds: 400_000_000)
-                if proc.isRunning {
-                    proc.terminate()
-                }
+                if proc.isRunning { proc.terminate() }
+                let deadline = Date().addingTimeInterval(2)
+                while proc.isRunning && Date() < deadline { try? await Task.sleep(nanoseconds: 50_000_000) }
+                if proc.isRunning { kill(proc.processIdentifier, SIGKILL) }
+                proc.waitUntilExit()
             }
             if let ctl {
                 try? FileManager.default.removeItem(atPath: ctl)
@@ -1165,14 +1210,17 @@ final class GuestpassController: ObservableObject {
     private func authenticateUser(reason: String) async -> Bool {
         let ctx = LAContext()
         var error: NSError?
-        guard ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
-            return true
+        guard ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) else {
+            sessionError = error?.localizedDescription ?? "Touch ID is unavailable; approval denied"
+            return false
         }
-        return await withCheckedContinuation { cont in
-            ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { success, _ in
-                cont.resume(returning: success)
+        let result: (Bool, String?) = await withCheckedContinuation { cont in
+            ctx.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) { success, error in
+                cont.resume(returning: (success, error?.localizedDescription))
             }
         }
+        if !result.0 { sessionError = result.1 ?? "Authentication failed; approval denied" }
+        return result.0
     }
 
     private func requestNotificationPermission() {
@@ -1198,17 +1246,11 @@ final class GuestpassController: ObservableObject {
                 attributes: [.posixPermissions: 0o700]
             )
         }
+        _ = try PrivateStoreDirectory(url)
     }
 
     private func atomicPrivateWrite(_ data: Data, to url: URL) throws {
-        let tmp = url.deletingLastPathComponent()
-            .appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
-        _ = FileManager.default.createFile(
-            atPath: tmp.path,
-            contents: data,
-            attributes: [.posixPermissions: 0o600]
-        )
-        _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp)
+        try writePrivateAtomically(data, to: url)
     }
 
     private func runCapture(_ executable: String, args: [String]) -> (code: Int32, stdout: String, stderr: String) {

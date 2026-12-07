@@ -52,8 +52,9 @@
 <section id="laptop" class="editorial-section"><div class="section-index">02 / CONTAINER OR VPS</div><div class="section-body"><h2>Run your agent unattended, with your laptop's tools.</h2><p class="section-lede">Run your agent without permission prompts in Docker or on a VPS, and let it use what is on your laptop: the files and commands you list, your local MCP servers, and read-only tools for GitHub, Kubernetes and your staging database. Your credentials stay on your laptop.</p><figure class="demo-figure"><img src="/container-demo.jpg" data-gif="/container-demo.gif" data-still="/container-demo.jpg" width="1202" height="546" loading="lazy" alt="On your laptop you choose what to offer. An agent running unattended in a container asks for your laptop, you approve on your dashboard, it runs your tests and reads your file there, and your laptop keeps a signed record."><button type="button" class="secondary demo-toggle" hidden>Play the recording</button></figure><div class="command-block"><div class="command-label">PAIR ONCE, THEN SHARE ANY PROJECT</div><div class="copy-row command-copy"><pre># On your laptop (once): prints a 6-digit pairing code
 guestpass pair
 
+# Stop MCP clients until installation finishes; confirm the code on both machines.
 # In the container or VPS (once): pairs and wires Claude Code (or --cursor)
-guestpass join 482-913 --claude
+guestpass join 605-271 --claude --clients-stopped
 
 # On your laptop: share a project and save it as a preset
 guestpass expose . --read package.json --listen --save -- npm test

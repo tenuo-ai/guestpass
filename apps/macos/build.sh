@@ -98,13 +98,7 @@ cat > "${APP}/Contents/Info.plist" << EOF
 </plist>
 EOF
 
-SOURCES=(
-  "${SCRIPT_DIR}/Sources/Models.swift"
-  "${SCRIPT_DIR}/Sources/HotKeyManager.swift"
-  "${SCRIPT_DIR}/Sources/GuestpassController.swift"
-  "${SCRIPT_DIR}/Sources/PopoverView.swift"
-  "${SCRIPT_DIR}/Sources/GuestpassApp.swift"
-)
+SOURCES=("${SCRIPT_DIR}"/Sources/*.swift)
 
 SLICES=()
 for arch in "${ARCHS[@]}"; do
