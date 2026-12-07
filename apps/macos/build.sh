@@ -3,10 +3,16 @@ set -euo pipefail
 
 # Build Guestpass.app (native SwiftUI macOS menu-bar + window app).
 # Usage:
-#   ./apps/macos/build.sh [--out DIR] [--bundle-cli PATH] [--sign-id IDENTITY] [--dmg] [--install]
+#   ./apps/macos/build.sh [--out DIR] [--arch arm64|x86_64|universal]
+#                         [--bundle-cli PATH] [--sign-id IDENTITY] [--dmg] [--install]
+#
+# --arch defaults to this Mac's architecture. The app's version is the
+# workspace version in Cargo.toml.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 OUT_DIR="${SCRIPT_DIR}/build"
+ARCH="$(uname -m)"
 BUNDLE_CLI=""
 SIGN_ID="-"
 MAKE_DMG=0
@@ -15,6 +21,7 @@ INSTALL_APP=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --out) OUT_DIR="$2"; shift 2 ;;
+    --arch) ARCH="$2"; shift 2 ;;
     --bundle-cli) BUNDLE_CLI="$2"; shift 2 ;;
     --sign-id) SIGN_ID="$2"; shift 2 ;;
     --dmg) MAKE_DMG=1; shift ;;
@@ -22,6 +29,23 @@ while [[ $# -gt 0 ]]; do
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
+
+case "$ARCH" in
+  arm64|x86_64) ARCHS=("$ARCH") ;;
+  universal) ARCHS=(arm64 x86_64) ;;
+  *) echo "Unknown --arch: $ARCH (arm64, x86_64 or universal)" >&2; exit 2 ;;
+esac
+
+if [[ -n "$BUNDLE_CLI" ]] && ! lipo "$BUNDLE_CLI" -verify_arch "${ARCHS[@]}"; then
+  echo "Bundled CLI must support all requested architectures: ${ARCHS[*]} ($BUNDLE_CLI)" >&2
+  exit 1
+fi
+
+VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "${REPO_DIR}/Cargo.toml")"
+if [[ -z "$VERSION" ]]; then
+  echo "No workspace version in ${REPO_DIR}/Cargo.toml" >&2
+  exit 1
+fi
 
 APP="${OUT_DIR}/Guestpass.app"
 MACOS="${APP}/Contents/MacOS"
@@ -31,7 +55,7 @@ MODULE_CACHE="${OUT_DIR}/module-cache"
 rm -rf "$APP"
 mkdir -p "$MACOS" "$RESOURCES" "$MODULE_CACHE"
 
-cat > "${APP}/Contents/Info.plist" << 'EOF'
+cat > "${APP}/Contents/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -49,7 +73,7 @@ cat > "${APP}/Contents/Info.plist" << 'EOF'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.1.12</string>
+  <string>${VERSION}</string>
   <key>CFBundleVersion</key>
   <string>1</string>
   <key>LSMinimumSystemVersion</key>
@@ -76,25 +100,26 @@ cat > "${APP}/Contents/Info.plist" << 'EOF'
 </plist>
 EOF
 
-ARCH="$(uname -m)"
-TARGET="${ARCH}-apple-macos14.0"
+SOURCES=("${SCRIPT_DIR}"/Sources/*.swift)
 
-swiftc \
-  -O \
-  -module-cache-path "$MODULE_CACHE" \
-  -target "$TARGET" \
-  -framework AppKit \
-  -framework SwiftUI \
-  -framework Carbon \
-  -framework LocalAuthentication \
-  -framework UserNotifications \
-  "${SCRIPT_DIR}/Sources/Models.swift" \
-  "${SCRIPT_DIR}/Sources/Safety.swift" \
-  "${SCRIPT_DIR}/Sources/HotKeyManager.swift" \
-  "${SCRIPT_DIR}/Sources/GuestpassController.swift" \
-  "${SCRIPT_DIR}/Sources/PopoverView.swift" \
-  "${SCRIPT_DIR}/Sources/GuestpassApp.swift" \
-  -o "${MACOS}/Guestpass"
+SLICES=()
+for arch in "${ARCHS[@]}"; do
+  slice="${OUT_DIR}/Guestpass-${arch}"
+  swiftc \
+    -O \
+    -module-cache-path "$MODULE_CACHE" \
+    -target "${arch}-apple-macos14.0" \
+    -framework AppKit \
+    -framework SwiftUI \
+    -framework Carbon \
+    -framework LocalAuthentication \
+    -framework UserNotifications \
+    "${SOURCES[@]}" \
+    -o "$slice"
+  SLICES+=("$slice")
+done
+lipo -create "${SLICES[@]}" -output "${MACOS}/Guestpass"
+rm -f "${SLICES[@]}"
 
 if [[ -n "$BUNDLE_CLI" ]]; then
   install -m 0755 "$BUNDLE_CLI" "${RESOURCES}/guestpass"
@@ -137,4 +162,3 @@ if [[ "$MAKE_DMG" -eq 1 ]]; then
   hdiutil create -volname "Guestpass" -srcfolder "$APP" -ov -format UDZO "$DMG" >/dev/null
   echo "Created ${DMG} ($(du -sh "$DMG" | awk '{print $1}'))"
 fi
-
