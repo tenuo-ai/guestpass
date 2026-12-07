@@ -636,10 +636,14 @@ impl AnswerWhere {
     fn say(&self, id: &str, holder: &B64) -> String {
         let place = match &self.place {
             AnswerPlace::Dashboard(url) => format!("Answer it on the dashboard, {url}"),
-            AnswerPlace::ControlFile(path) => format!(
-                "Approve it with `guestpass owner --control-file {path:?} approve --holder {} {id}`, or refuse it with `guestpass owner --control-file {path:?} deny {id}`",
-                holder.0
-            ),
+            AnswerPlace::ControlFile(path) => {
+                // Quoted for the shell, so the command pastes as printed.
+                let path = crate::dev::demo::sh_quote(path);
+                format!(
+                    "Approve it with `guestpass owner --control-file {path} approve --holder {} {id}`, or refuse it with `guestpass owner --control-file {path} deny {id}`",
+                    holder.0
+                )
+            }
         };
         if self.telegram {
             format!("{place}, or in Telegram.")
@@ -3962,6 +3966,29 @@ mod result_tests {
                 "demo.json",
             ])
             .is_err()
+        );
+    }
+
+    #[test]
+    fn a_control_file_request_notice_pastes_as_printed() {
+        let answer = super::AnswerWhere {
+            place: super::AnswerPlace::ControlFile("ctl-$(printf x) it's.json".into()),
+            telegram: false,
+        };
+        let said = answer.say("ID", &guestpass_session::messages::B64("KEY".into()));
+        assert!(
+            said.contains(r"--control-file 'ctl-$(printf x) it'\''s.json' approve --holder KEY ID"),
+            "{said}"
+        );
+        assert!(said.contains(r"--control-file 'ctl-$(printf x) it'\''s.json' deny ID"));
+        let plain = super::AnswerWhere {
+            place: super::AnswerPlace::ControlFile("/tmp/ctl.json".into()),
+            telegram: true,
+        };
+        assert!(
+            plain
+                .say("ID", &guestpass_session::messages::B64("KEY".into()))
+                .ends_with("--control-file /tmp/ctl.json deny ID`, or in Telegram.")
         );
     }
 
