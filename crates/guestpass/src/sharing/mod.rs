@@ -1585,6 +1585,7 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
             &format!("http://{address}/"),
             &host.control,
             &project_root,
+            &host.evidence,
         )
         .ok()
     } else {
@@ -2239,6 +2240,7 @@ fn register_local_session(
     url: &str,
     token: &str,
     root: &std::path::Path,
+    evidence: &std::path::Path,
 ) -> Result<SessionRegistration> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
@@ -2270,6 +2272,15 @@ fn register_local_session(
         );
     }
 
+    let cwd = std::env::current_dir().ok();
+    let abs_evidence = if evidence.is_absolute() {
+        evidence.to_path_buf()
+    } else if let Some(dir) = &cwd {
+        dir.join(evidence)
+    } else {
+        evidence.to_path_buf()
+    };
+
     let started_at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -2279,6 +2290,8 @@ fn register_local_session(
         "token": token,
         "pid": pid,
         "root": root.display().to_string(),
+        "cwd": cwd.as_ref().map(|d| d.display().to_string()),
+        "evidence_path": abs_evidence.display().to_string(),
         "started_at": started_at,
     }))?;
     let tmp = sessions_dir.join(format!(
@@ -3880,6 +3893,7 @@ mod result_tests {
                 "http://127.0.0.1:45123/",
                 "secret-token-123",
                 &project,
+                std::path::Path::new("receipts/session.json"),
             )?;
             let dir_mode = std::fs::symlink_metadata(tmp.path().join(".guestpass/sessions"))?
                 .permissions()
@@ -3898,6 +3912,11 @@ mod result_tests {
             assert_eq!(parsed["token"], "secret-token-123");
             assert_eq!(parsed["pid"], std::process::id());
             assert_eq!(parsed["root"], project.display().to_string());
+            let ev = parsed["evidence_path"].as_str().unwrap_or("");
+            assert!(
+                std::path::Path::new(ev).is_absolute() && ev.ends_with("receipts/session.json"),
+                "expected absolute evidence_path, got {ev:?}"
+            );
         }
         assert!(
             !expected_path.exists(),
@@ -3915,8 +3934,14 @@ mod result_tests {
         std::fs::create_dir_all(&gp_dir)?;
         std::os::unix::fs::symlink(&decoy, gp_dir.join("sessions"))?;
         assert!(
-            super::register_local_session(tmp.path(), "http://127.0.0.1:1/", "tok", tmp.path())
-                .is_err()
+            super::register_local_session(
+                tmp.path(),
+                "http://127.0.0.1:1/",
+                "tok",
+                tmp.path(),
+                std::path::Path::new("session.json"),
+            )
+            .is_err()
         );
 
         std::fs::remove_file(gp_dir.join("sessions"))?;
@@ -3926,8 +3951,14 @@ mod result_tests {
             .join(format!("{}.json", std::process::id()));
         std::os::unix::fs::symlink(decoy.join("out.json"), &target)?;
         assert!(
-            super::register_local_session(tmp.path(), "http://127.0.0.1:1/", "tok", tmp.path())
-                .is_err()
+            super::register_local_session(
+                tmp.path(),
+                "http://127.0.0.1:1/",
+                "tok",
+                tmp.path(),
+                std::path::Path::new("session.json"),
+            )
+            .is_err()
         );
         Ok(())
     }

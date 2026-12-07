@@ -956,10 +956,19 @@ final class GuestpassController: ObservableObject {
     }
 
     private var recentlyStoppedExternalPids: [Int32: Date] = [:]
+    private var attachedSessionCwd: String?
+    private var attachedEvidencePath: String?
 
     private func normalizedReceiptPath(_ path: String?) -> String? {
-        guard let path, !path.isEmpty else { return nil }
-        return (path as NSString).expandingTildeInPath
+        guard let path, !path.isEmpty else { return attachedEvidencePath }
+        let expanded = (path as NSString).expandingTildeInPath
+        if expanded.hasPrefix("/") {
+            return expanded
+        }
+        if let cwd = attachedSessionCwd, !cwd.isEmpty {
+            return URL(fileURLWithPath: cwd).appendingPathComponent(expanded).standardizedFileURL.path
+        }
+        return attachedEvidencePath ?? expanded
     }
 
     private func startExternalSessionWatcher() {
@@ -1068,17 +1077,20 @@ final class GuestpassController: ObservableObject {
             controlDescriptor = ControlDescriptor(url: reg.url, token: reg.token)
             controlFilePath = nil
             attachedExternalPid = reg.pid ?? -1
+            attachedSessionCwd = reg.cwd
+            attachedEvidencePath = reg.evidencePath.map { ($0 as NSString).expandingTildeInPath }
             let folderName = reg.root.map { URL(fileURLWithPath: $0).lastPathComponent } ?? ""
             attachedSessionTitle = folderName.isEmpty ? "Terminal session" : folderName
             sessionError = nil
             sharedWebLink = nil
+            receiptVerificationOutput = nil
             externalSessionMisses = 0
             notifiedRequestHolder = nil
             notifiedPendingIds.removeAll()
             notifiedAskingIds.removeAll()
             sessionState = state
             lastRootKey = state.root
-            if let ev = normalizedReceiptPath(state.evidencePath) {
+            if let ev = attachedEvidencePath ?? normalizedReceiptPath(state.evidencePath) {
                 lastReceiptPath = ev
             }
             updateCountdown()
@@ -1097,6 +1109,8 @@ final class GuestpassController: ObservableObject {
         }
         attachedExternalPid = nil
         attachedSessionTitle = nil
+        attachedSessionCwd = nil
+        attachedEvidencePath = nil
         controlDescriptor = nil
         controlFilePath = nil
         sessionState = nil
@@ -1239,16 +1253,20 @@ final class GuestpassController: ObservableObject {
     }
 
     func fulfilRequest(_ request: IncomingRequest) {
+        guard let named = request.namedItems, !named.isEmpty else {
+            openLocalDashboard()
+            return
+        }
+        let gen = sessionGeneration
         Task {
             if requireTouchID {
                 let ok = await authenticateUser(reason: "Approve guestpass request for \(request.displayName)")
                 if !ok { return }
             }
-            if let named = request.namedItems, !named.isEmpty {
-                await sendAction(["op": "fulfil", "items": named, "seconds": 900])
-            } else {
-                await sendAction(["op": "fulfil", "all": true, "seconds": 900])
-            }
+            guard gen == sessionGeneration,
+                  sessionState?.request?.holder == request.holder
+            else { return }
+            await sendAction(["op": "fulfil", "items": named, "seconds": 900], expectedGeneration: gen)
         }
     }
 
@@ -1264,40 +1282,51 @@ final class GuestpassController: ObservableObject {
     }
 
     func approvePending(_ guest: PendingGuest) {
+        let gen = sessionGeneration
         Task {
             if requireTouchID {
                 let ok = await authenticateUser(reason: "Approve guestpass access for \(guest.displayName)")
                 if !ok { return }
             }
-            await sendAction(["op": "approve", "id": guest.id, "holder": guest.holder])
+            guard gen == sessionGeneration,
+                  sessionState?.pending.contains(where: { $0.id == guest.id && $0.holder == guest.holder }) == true
+            else { return }
+            await sendAction(["op": "approve", "id": guest.id, "holder": guest.holder], expectedGeneration: gen)
         }
     }
 
     func denyPending(_ guest: PendingGuest) {
+        let gen = sessionGeneration
         Task {
-            await sendAction(["op": "deny", "id": guest.id])
+            await sendAction(["op": "deny", "id": guest.id], expectedGeneration: gen)
         }
     }
 
     func approveCall(_ call: AskingCall) {
+        let gen = sessionGeneration
         Task {
             if requireTouchID {
                 let ok = await authenticateUser(reason: "Approve tool call from \(call.name)")
                 if !ok { return }
             }
-            await sendAction(["op": "approve_call", "id": call.id])
+            guard gen == sessionGeneration,
+                  sessionState?.asking.contains(where: { $0.id == call.id }) == true
+            else { return }
+            await sendAction(["op": "approve_call", "id": call.id], expectedGeneration: gen)
         }
     }
 
     func denyCall(_ call: AskingCall) {
+        let gen = sessionGeneration
         Task {
-            await sendAction(["op": "deny_call", "id": call.id])
+            await sendAction(["op": "deny_call", "id": call.id], expectedGeneration: gen)
         }
     }
 
     func revokeGrant(_ grant: ActiveGrant) {
+        let gen = sessionGeneration
         Task {
-            await sendAction(["op": "revoke", "id": grant.id])
+            await sendAction(["op": "revoke", "id": grant.id], expectedGeneration: gen)
         }
     }
 
@@ -1315,6 +1344,8 @@ final class GuestpassController: ObservableObject {
         activePresetId = nil
         attachedExternalPid = nil
         attachedSessionTitle = nil
+        attachedSessionCwd = nil
+        attachedEvidencePath = nil
         externalSessionMisses = 0
         isStartingSession = false
         sharedWebLink = nil
@@ -1374,10 +1405,14 @@ final class GuestpassController: ObservableObject {
 
     // MARK: - Helpers
 
-    private func sendAction(_ body: [String: Any]) async {
+    private func sendAction(_ body: [String: Any], expectedGeneration: Int? = nil) async {
+        if let expectedGeneration, expectedGeneration != sessionGeneration {
+            return
+        }
         guard let desc = controlDescriptor else { return }
         let gen = sessionGeneration
         _ = await sendActionReturningJSON(desc, body: body)
+        guard gen == sessionGeneration else { return }
         await pollOnce(controlPath: controlFilePath, generation: gen)
     }
 

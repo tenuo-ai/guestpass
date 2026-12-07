@@ -1280,9 +1280,7 @@ struct PopoverView: View {
         if let state = controller.sessionState {
             VStack(alignment: .leading, spacing: 8) {
                 if let req = state.request, req.isWaiting {
-                    let offeredCount = (req.namedItems?.isEmpty == false)
-                        ? (req.namedItems?.count ?? 0)
-                        : (state.manifest?.items.count ?? 0)
+                    let namedCount = req.namedItems?.count ?? 0
                     VStack(alignment: .leading, spacing: 7) {
                         HStack {
                             Image(systemName: "envelope.badge.shield.half.filled")
@@ -1297,28 +1295,49 @@ struct PopoverView: View {
                                 .foregroundColor(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        Text("Key \(req.shortKey) · \(offeredCount) item\(offeredCount == 1 ? "" : "s") ready")
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundColor(.secondary)
+                        if req.undelivered == true {
+                            Text("Key \(req.shortKey) · delivery failed, retry or check dashboard")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundColor(.orange)
+                        } else if req.hasExplicitItems {
+                            Text("Key \(req.shortKey) · \(namedCount) named item\(namedCount == 1 ? "" : "s")")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundColor(.secondary)
+                        } else {
+                            Text("Key \(req.shortKey) · pick files in dashboard before approving")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundColor(.secondary)
+                        }
                         HStack(spacing: 6) {
                             Button("Deny") { controller.denyRequest() }
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
-                            Button("Dashboard") { controller.openLocalDashboard() }
-                                .buttonStyle(.bordered)
+                            if req.hasExplicitItems {
+                                Button("Dashboard") { controller.openLocalDashboard() }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .help("Review or change items in the local browser dashboard")
+                                Spacer()
+                                Button(action: { controller.fulfilRequest(req) }) {
+                                    Label(
+                                        controller.requireTouchID
+                                            ? "Touch ID"
+                                            : (req.undelivered == true ? "Retry" : "Approve"),
+                                        systemImage: controller.requireTouchID ? "touchid" : "checkmark"
+                                    )
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.green)
                                 .controlSize(.small)
-                                .help("Pick specific files or commands in the local browser dashboard")
-                            Spacer()
-                            Button(action: { controller.fulfilRequest(req) }) {
-                                Label(
-                                    controller.requireTouchID ? "Touch ID" : "Approve",
-                                    systemImage: controller.requireTouchID ? "touchid" : "checkmark"
-                                )
+                            } else {
+                                Spacer()
+                                Button(action: { controller.openLocalDashboard() }) {
+                                    Label("Choose in Dashboard", systemImage: "safari")
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.green)
+                                .controlSize(.small)
                             }
-                            .buttonStyle(.borderedProminent)
-                            .tint(.green)
-                            .controlSize(.small)
-                            .disabled(offeredCount == 0)
                         }
                     }
                     .padding(10)

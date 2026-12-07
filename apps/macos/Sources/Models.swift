@@ -144,10 +144,13 @@ struct RegisteredSession: Decodable {
     let token: String
     let pid: Int32?
     let root: String?
+    let cwd: String?
+    let evidencePath: String?
     let startedAt: UInt64?
 
     enum CodingKeys: String, CodingKey {
-        case version, url, token, pid, root
+        case version, url, token, pid, root, cwd
+        case evidencePath = "evidence_path"
         case startedAt = "started_at"
     }
 }
@@ -192,7 +195,11 @@ struct IncomingRequest: Decodable, Equatable {
     }
 
     var isWaiting: Bool {
-        grant == nil && undelivered != true
+        grant == nil
+    }
+
+    var hasExplicitItems: Bool {
+        !(namedItems ?? []).isEmpty
     }
 
     var displayName: String {
