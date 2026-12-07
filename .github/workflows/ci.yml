@@ -224,3 +224,58 @@ jobs:
           platform=$(node -p 'process.platform + "-" + process.arch')
           node scripts/npm-pack.mjs --version "$version" --out npm-dist --local "$platform=target/debug/guestpass"
           node scripts/npm-smoke.mjs --version "$version" --packages npm-dist
+
+  # The macOS companion app (apps/macos): it compiles without warnings for
+  # both architectures, the bundle is well formed, and it starts.
+  macos-app:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: swiftc --version
+      - name: Compile without warnings
+        run: |
+          for arch in arm64 x86_64; do
+            swiftc -typecheck -warnings-as-errors \
+              -module-cache-path "$RUNNER_TEMP/swift-module-cache" \
+              -target "$arch-apple-macos14.0" apps/macos/Sources/*.swift
+          done
+      - run: apps/macos/build.sh --arch universal --out "$RUNNER_TEMP/app"
+      - name: Check the bundle
+        run: |
+          app="$RUNNER_TEMP/app/Guestpass.app"
+          plist="$app/Contents/Info.plist"
+          plutil -lint "$plist"
+          codesign --verify --deep --strict "$app"
+          archs=$(lipo -archs "$app/Contents/MacOS/Guestpass")
+          [[ " $archs " == *" arm64 "* && " $archs " == *" x86_64 "* ]] ||
+            { echo "::error::expected arm64 and x86_64, got: $archs"; exit 1; }
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          app_version=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$plist")
+          [ "$app_version" = "$version" ] ||
+            { echo "::error::app version $app_version, workspace version $version"; exit 1; }
+          # guest.tenuo.ai links to guestpass://answer
+          scheme=$(/usr/libexec/PlistBuddy -c "Print CFBundleURLTypes:0:CFBundleURLSchemes:0" "$plist")
+          [ "$scheme" = guestpass ] ||
+            { echo "::error::URL scheme is $scheme, not guestpass"; exit 1; }
+      - name: Start the app
+        run: |
+          app="$RUNNER_TEMP/app/Guestpass.app"
+          "$app/Contents/MacOS/Guestpass" > "$RUNNER_TEMP/app.log" 2>&1 &
+          pid=$!
+          sleep 10
+          if ! kill -0 "$pid" 2>/dev/null; then
+            code=0; wait "$pid" || code=$?
+            cat "$RUNNER_TEMP/app.log"
+            echo "::error::the app exited with $code within 10 seconds"
+            exit 1
+          fi
+          kill "$pid"
+      - name: Package for review
+        run: ditto -c -k --keepParent "$RUNNER_TEMP/app/Guestpass.app" "$RUNNER_TEMP/Guestpass-unsigned.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Guestpass-macos-unsigned
+          path: ${{ runner.temp }}/Guestpass-unsigned.zip
+          retention-days: 7
