@@ -91,6 +91,10 @@ struct GuestpassApp: App {
             }
         }
         .menuBarExtraStyle(.window)
+
+        Settings {
+            SettingsView(controller: controller)
+        }
     }
 }
 

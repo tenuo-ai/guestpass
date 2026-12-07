@@ -86,8 +86,8 @@ func makeMenuBarBoardingPassImage(active: Bool) -> NSImage {
 }
 
 private enum AppTab: String, CaseIterable, Identifiable {
-    case passes = "Passes"
-    case devices = "Devices"
+    case passes = "Projects"
+    case devices = "Agents"
     case activity = "Activity"
     var id: String { rawValue }
 }
@@ -217,7 +217,7 @@ struct PopoverView: View {
 
             if controller.isSharing || controller.isStartingSession {
                 Button(action: { controller.stopSession() }) {
-                    Label("End Pass", systemImage: "stop.fill")
+                    Label("Stop Sharing", systemImage: "stop.fill")
                         .font(.system(size: 11, weight: .semibold))
                 }
                 .buttonStyle(.borderedProminent)
@@ -241,31 +241,40 @@ struct PopoverView: View {
         } else if controller.isStartingSession {
             HStack(spacing: 5) {
                 ProgressView().controlSize(.mini)
-                Text("Starting host...")
+                Text("Starting…")
                     .font(.system(size: 11))
                     .foregroundColor(.secondary)
             }
         } else if controller.isSharing {
             HStack(spacing: 5) {
                 Circle().fill(Color.green).frame(width: 6, height: 6)
-                Text(controller.countdownText.isEmpty ? "Listening" : "Active · \(controller.countdownText)")
+                Text(sharingStatus)
+                    .lineLimit(1)
                     .font(.system(size: 11))
                     .foregroundColor(.green)
                     .monospacedDigit()
             }
         } else {
-            Text("Idle · keys stay on this Mac")
+            Text("Not sharing")
                 .font(.system(size: 11))
                 .foregroundColor(.secondary)
         }
+    }
+
+    /// What is shared, and for how long, in the header.
+    private var sharingStatus: String {
+        let name = controller.presets.first(where: { $0.id == controller.activePresetId })?.displayName
+            ?? controller.attachedSessionTitle
+        let what = name.map { "Sharing \($0)" } ?? "Sharing"
+        return controller.countdownText.isEmpty ? what : "\(what) · \(controller.countdownText)"
     }
 
     // MARK: - Tab Bar
 
     private var tabBar: some View {
         Picker("", selection: $selectedTab) {
-            Text("Passes").tag(AppTab.passes)
-            Text(controller.trustedGuests.isEmpty ? "Devices" : "Devices (\(controller.trustedGuests.count))")
+            Text("Projects").tag(AppTab.passes)
+            Text(controller.trustedGuests.isEmpty ? "Agents" : "Agents (\(controller.trustedGuests.count))")
                 .tag(AppTab.devices)
             Text("Activity").tag(AppTab.activity)
         }
@@ -296,7 +305,7 @@ struct PopoverView: View {
                         Text("Attached to terminal session: \(title)")
                             .font(.system(size: 11, weight: .semibold))
                             .lineLimit(1)
-                        Text("Approvals and End Pass control the running CLI session.")
+                        Text("Approvals and Stop Sharing control the session running in your terminal.")
                             .font(.system(size: 10))
                             .foregroundColor(.secondary)
                     }
@@ -341,7 +350,7 @@ struct PopoverView: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 11))
                         .foregroundColor(.secondary)
-                    TextField("Filter passes... (Return toggles top match)", text: $searchText)
+                    TextField("Filter projects (Return turns on the first)", text: $searchText)
                         .textFieldStyle(.plain)
                         .font(.system(size: 11.5))
                         .focused($searchFocused)
@@ -434,7 +443,7 @@ struct PopoverView: View {
                     Image(systemName: "link.badge.plus")
                         .foregroundColor(brandAccent)
                         .font(.system(size: 12))
-                    Text("No paired devices yet.")
+                    Text("No paired agents yet.")
                         .font(.system(size: 11))
                         .foregroundColor(.secondary)
                     Spacer()
@@ -458,7 +467,7 @@ struct PopoverView: View {
             Image(systemName: "checkmark.shield.fill")
                 .foregroundColor(.green)
                 .font(.system(size: 11))
-            Text("Commands run offline in Seatbelt. MCP upstream tools run outside the sandbox with their own permissions.")
+            Text("Commands run offline in a sandbox. MCP tools run with your own access.")
                 .font(.system(size: 10))
                 .foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -551,12 +560,24 @@ struct PopoverView: View {
                                 .controlSize(.mini)
                         }
                         Spacer()
-                        Button(role: .destructive, action: { controller.removePreset(item) }) {
+                        Button(role: .destructive, action: {
+                            if confirm(
+                                "Remove \(item.displayName)?",
+                                isOn
+                                    ? "This stops sharing it now and removes the saved project. Your files are not touched."
+                                    : "This removes the saved project. Your files are not touched.",
+                                action: "Remove"
+                            ) {
+                                controller.removePreset(item)
+                            }
+                        }) {
                             Image(systemName: "trash")
                                 .font(.system(size: 10.5))
                         }
                         .buttonStyle(.borderless)
                         .foregroundColor(.red.opacity(0.85))
+                        .help("Remove this project")
+                        .accessibilityLabel("Remove \(item.displayName)")
                     }
                 }
                 .padding(.top, 2)
@@ -590,24 +611,39 @@ struct PopoverView: View {
                     .buttonStyle(.borderless)
             }
 
-            HStack(spacing: 6) {
-                TextField("Project folder...", text: $newProjectPath)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 11))
-                Button("Choose...") { pickProjectFolder() }
-                    .controlSize(.small)
+            formField("Project folder") {
+                HStack(spacing: 6) {
+                    TextField("Choose a folder", text: $newProjectPath)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11))
+                    Button("Choose…") { pickProjectFolder() }
+                        .controlSize(.small)
+                }
             }
 
-            TextField("Files to read (e.g. Cargo.toml, README.md)", text: $newReadFiles)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 11))
+            formField("Files the agent may read") {
+                TextField("package.json, README.md", text: $newReadFiles)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11))
+            }
 
-            TextField("Offline command (optional, e.g. cargo test)", text: $newCommand)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 11))
+            formField("Command the agent may run (optional)") {
+                TextField("npm test", text: $newCommand)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11))
+            }
 
-            DisclosureGroup("GitHub PR & options", isExpanded: $showAdvancedPresetFields) {
+            formField("Name (optional)") {
+                TextField("The folder's name", text: $newPresetName)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11))
+            }
+
+            DisclosureGroup("More options", isExpanded: $showAdvancedPresetFields) {
                 VStack(alignment: .leading, spacing: 7) {
+                    Text("GitHub pull request")
+                        .font(.system(size: 10.5))
+                        .foregroundColor(.secondary)
                     HStack(spacing: 6) {
                         TextField("owner/repo", text: $newGithubRepo)
                             .textFieldStyle(.roundedBorder)
@@ -618,17 +654,14 @@ struct PopoverView: View {
                             .frame(width: 56)
                     }
                     HStack(spacing: 12) {
-                        Toggle("List files", isOn: $newListRoot)
-                        Toggle("Env info", isOn: $newEnvInfo)
+                        Toggle("Project file list", isOn: $newListRoot)
+                        Toggle("Tool versions", isOn: $newEnvInfo)
                     }
                     .font(.system(size: 11))
                     if !newGithubRepo.trimmingCharacters(in: .whitespaces).isEmpty {
-                        Toggle("Allow PR comments (ask each time)", isOn: $newAllowComments)
+                        Toggle("Allow comments on the pull request (you approve each)", isOn: $newAllowComments)
                             .font(.system(size: 11))
                     }
-                    TextField("Custom preset name (optional)", text: $newPresetName)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 11))
                 }
                 .padding(.top, 4)
             }
@@ -636,7 +669,7 @@ struct PopoverView: View {
 
             HStack {
                 Spacer()
-                Button("Save Preset") {
+                Button("Save Project") {
                     let reads = newReadFiles
                         .split(separator: ",")
                         .map { $0.trimmingCharacters(in: .whitespaces) }
@@ -969,6 +1002,12 @@ struct PopoverView: View {
                     .foregroundColor(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                if controller.trustedGuests.contains(where: { $0.label == guestName && $0.pubkey != guestKey }) {
+                    Text("You already have an agent named \(guestName). Rename one in Agents to tell them apart.")
+                        .font(.system(size: 10.5))
+                        .foregroundColor(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 HStack {
                     Button("Decline") { controller.confirmPairing(accept: false) }
                         .buttonStyle(.bordered)
@@ -1008,7 +1047,7 @@ struct PopoverView: View {
                 Text("Paired with \(guestName).")
                     .font(.system(size: 11.5, weight: .medium))
                 Spacer()
-                Button("Go to Passes") {
+                Button("Go to Projects") {
                     controller.cancelPairing()
                     selectedTab = .passes
                 }
@@ -1086,11 +1125,12 @@ struct PopoverView: View {
 
         if !controller.trustedGuests.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
-                Text("PAIRED DEVICES")
+                Text("PAIRED AGENTS")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundColor(.secondary)
                     .padding(.top, 4)
 
+                let sameNames = duplicateAgentNames
                 ForEach(controller.trustedGuests) { guest in
                     HStack(spacing: 8) {
                         Image(systemName: "desktopcomputer")
@@ -1102,15 +1142,38 @@ struct PopoverView: View {
                             Text(guest.shortKey)
                                 .font(.system(size: 9.5, design: .monospaced))
                                 .foregroundColor(.secondary)
+                                .help(guest.pubkey)
+                            if sameNames.contains(guest.label) {
+                                Text("Same name as another agent: rename one")
+                                    .font(.system(size: 9.5))
+                                    .foregroundColor(.orange)
+                            }
                         }
                         Spacer()
-                        Button(action: { controller.removeTrustedGuest(guest) }) {
+                        Button(action: { renameAgent(guest) }) {
+                            Image(systemName: "pencil")
+                                .font(.system(size: 10.5))
+                                .foregroundColor(.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Rename this agent")
+                        .accessibilityLabel("Rename \(guest.label)")
+                        Button(action: {
+                            if confirm(
+                                "Forget \(guest.label)?",
+                                "This Mac will refuse its requests until you pair it again.",
+                                action: "Forget"
+                            ) {
+                                controller.removeTrustedGuest(guest)
+                            }
+                        }) {
                             Image(systemName: "trash")
                                 .font(.system(size: 10.5))
                                 .foregroundColor(.secondary)
                         }
                         .buttonStyle(.borderless)
-                        .help("Revoke trust for \(guest.label)")
+                        .help("Forget this agent")
+                        .accessibilityLabel("Forget \(guest.label)")
                     }
                     .padding(.horizontal, 9)
                     .padding(.vertical, 6)
@@ -1159,7 +1222,7 @@ struct PopoverView: View {
                     Text(env.grant.displayName)
                         .font(.system(size: 12, weight: .medium))
                     Spacer()
-                    Button("Revoke") { controller.revokeGrant(env.grant) }
+                    Button("End Access") { controller.revokeGrant(env.grant) }
                         .font(.system(size: 10.5))
                         .buttonStyle(.bordered)
                         .controlSize(.mini)
@@ -1194,7 +1257,7 @@ struct PopoverView: View {
             .background(Color.primary.opacity(0.04))
             .clipShape(RoundedRectangle(cornerRadius: 8))
         } else {
-            Text("No active session. Flip a pass on the Passes tab to stream calls here.")
+            Text("Nothing is shared right now. Turn on a project in Projects to see its calls here.")
                 .font(.system(size: 11.5))
                 .foregroundColor(.secondary)
                 .padding(10)
@@ -1206,11 +1269,11 @@ struct PopoverView: View {
         if controller.lastReceiptPath != nil {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Label("Last Signed Receipt", systemImage: "checkmark.seal.fill")
+                    Label("Session record", systemImage: "checkmark.seal.fill")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundColor(.green)
                     Spacer()
-                    Button("Finder") { controller.revealLastReceipt() }
+                    Button("Show in Finder") { controller.revealLastReceipt() }
                         .font(.system(size: 10.5))
                         .buttonStyle(.borderless)
                     if controller.lastRootKey != nil {
@@ -1232,24 +1295,6 @@ struct PopoverView: View {
             .clipShape(RoundedRectangle(cornerRadius: 8))
         }
 
-        DisclosureGroup("Settings & CLI") {
-            VStack(alignment: .leading, spacing: 6) {
-                Toggle("Require Touch ID for approvals", isOn: $controller.requireTouchID)
-                    .font(.system(size: 11))
-                Text("Global shortcut: ⌃⌥⌘G")
-                    .font(.system(size: 10.5))
-                    .foregroundColor(.secondary)
-                Text(controller.binaryVersion)
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundColor(.secondary)
-            }
-            .padding(.top, 4)
-        }
-        .font(.system(size: 11, weight: .medium))
-        .foregroundColor(.secondary)
-        .padding(9)
-        .background(Color.primary.opacity(0.04))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
     // MARK: - Deep-linked Web Request Banner (`guestpass://answer?link=...`)
@@ -1491,20 +1536,77 @@ struct PopoverView: View {
         .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
+    // MARK: - Helpers
+
+    private func formField<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label)
+                .font(.system(size: 10.5))
+                .foregroundColor(.secondary)
+            content()
+        }
+    }
+
+    /// Agent names held by more than one key.
+    private var duplicateAgentNames: Set<String> {
+        var seen: [String: Int] = [:]
+        for guest in controller.trustedGuests { seen[guest.label, default: 0] += 1 }
+        return Set(seen.filter { $0.value > 1 }.keys)
+    }
+
+    /// Asks before a destructive action; true when the person confirms.
+    private func confirm(_ title: String, _ message: String, action: String) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: action).hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    private func renameAgent(_ guest: TrustedGuest) {
+        let alert = NSAlert()
+        alert.messageText = "Rename \(guest.label)"
+        alert.informativeText = "The name this Mac shows for the agent with key \(guest.shortKey)."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+        field.stringValue = guest.label
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name != guest.label else { return }
+        controller.renameTrustedGuest(guest, to: name)
+    }
+
     private var footerBar: some View {
         HStack {
             Button(action: {
-                if let url = URL(string: "https://guest.tenuo.ai") {
+                if let url = URL(string: "https://guest.tenuo.ai/guides") {
                     NSWorkspace.shared.open(url)
                 }
             }) {
-                Text("guest.tenuo.ai")
+                Text("Guides")
                     .font(.system(size: 10.5))
                     .foregroundColor(.secondary)
             }
             .buttonStyle(.borderless)
+            .help("Open the guestpass guides at guest.tenuo.ai")
 
             Spacer()
+
+            SettingsLink {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 11))
+                    .foregroundColor(.secondary)
+            }
+            .buttonStyle(.borderless)
+            .help("Settings")
+            .accessibilityLabel("Settings")
 
             Text("⌃⌥⌘G")
                 .font(.system(size: 10, design: .monospaced))
@@ -1538,3 +1640,19 @@ private struct FlowPills: View {
     }
 }
 
+
+/// The app's settings, in the standard Settings window (⌘,).
+struct SettingsView: View {
+    @ObservedObject var controller: GuestpassController
+
+    var body: some View {
+        Form {
+            Toggle("Require Touch ID to approve", isOn: $controller.requireTouchID)
+            LabeledContent("Show Guestpass", value: "⌃⌥⌘G")
+            LabeledContent("Command-line tool", value: controller.binaryVersion)
+        }
+        .formStyle(.grouped)
+        .frame(width: 380)
+        .fixedSize()
+    }
+}
