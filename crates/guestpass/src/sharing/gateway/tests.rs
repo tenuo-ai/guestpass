@@ -2917,3 +2917,92 @@ fn an_ended_request_is_kept_for_a_retry_whatever_its_own_time_was() {
     // Ended longer ago than a retry needs: forgotten.
     assert!(!request(now - 400, 60, now - REQUEST_ENDED_SECONDS - 1).kept());
 }
+
+#[tokio::test]
+async fn pairing_register_lookup_is_one_shot_and_rate_limited() {
+    let relay = endpoint(MemoryLookup::new()).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let (auth, _, auth_task) = auth_fixture().await;
+    let state = Arc::new(State::new(origin.clone(), relay.clone(), auth).unwrap());
+    let gateway_task = tokio::spawn(async move {
+        let _ = serve(listener, state).await;
+    });
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let host_addr = iroh::SecretKey::generate().public().to_string();
+
+    // Register a 6-digit pairing code.
+    let reg = post(
+        &http,
+        &origin,
+        "/guest/pair",
+        "",
+        json!({"address": host_addr, "host_name": "macbook"}),
+    )
+    .await;
+    assert_eq!(reg.status().as_u16(), 200);
+    let reg_body: Value = reg.json().await.unwrap();
+    let code = reg_body["code"].as_str().unwrap().to_string();
+    assert_eq!(code.len(), 7, "expected NNN-NNN format, got {code}");
+
+    // First lookup succeeds and returns the host address + name.
+    let found = post(
+        &http,
+        &origin,
+        "/guest/pair/lookup",
+        "",
+        json!({"code": code}),
+    )
+    .await;
+    assert_eq!(found.status().as_u16(), 200);
+    let found_body: Value = found.json().await.unwrap();
+    assert_eq!(found_body["address"].as_str(), Some(host_addr.as_str()));
+    assert_eq!(found_body["host_name"].as_str(), Some("macbook"));
+
+    // Second lookup of the same code is gone (one-shot).
+    let again = post(
+        &http,
+        &origin,
+        "/guest/pair/lookup",
+        "",
+        json!({"code": code}),
+    )
+    .await;
+    assert_eq!(again.status().as_u16(), 404);
+
+    // Invalid host address is rejected.
+    let bad = post(
+        &http,
+        &origin,
+        "/guest/pair",
+        "",
+        json!({"address": "not-an-address", "host_name": "macbook"}),
+    )
+    .await;
+    assert_eq!(bad.status().as_u16(), 400);
+
+    // Exceeding the per-IP lookup rate limit returns 429.
+    let mut hit_429 = false;
+    for _ in 0..=MAX_PAIR_LOOKUPS_PER_MINUTE {
+        let r = post(
+            &http,
+            &origin,
+            "/guest/pair/lookup",
+            "",
+            json!({"code": "000-000"}),
+        )
+        .await;
+        if r.status().as_u16() == 429 {
+            hit_429 = true;
+            break;
+        }
+    }
+    assert!(
+        hit_429,
+        "expected 429 after exceeding pairing lookup rate limit"
+    );
+
+    gateway_task.abort();
+    auth_task.abort();
+    relay.close().await;
+}

@@ -285,6 +285,10 @@ struct State {
     demo_keys: std::sync::Mutex<BTreeMap<String, (Arc<SigningKey>, u64)>>,
     /// Requests for a guestpass, by their code.
     requests: std::sync::Mutex<BTreeMap<String, Arc<Asked>>>,
+    /// Short-lived one-shot 6-digit pairing slots (`NNN-NNN` -> host iroh address).
+    pairs: std::sync::Mutex<BTreeMap<String, PairSlot>>,
+    /// Per-IP lookup timestamps (last 60s) to rate-limit 6-digit pairing lookups.
+    pair_lookups: std::sync::Mutex<BTreeMap<std::net::IpAddr, Vec<u64>>>,
     /// Whether a caller's address is read from X-Forwarded-For.
     trust_proxy: bool,
     /// Gateway identity signing key for /.well-known/guestpass-gateway.json.
@@ -294,6 +298,18 @@ struct State {
     /// Unix timestamp when this gateway process started.
     started_at: u64,
 }
+const PAIR_SECONDS: u64 = 180;
+const MAX_PAIR_SLOTS: usize = 256;
+const MAX_PAIR_SLOTS_PER_CALLER: usize = 4;
+const MAX_PAIR_LOOKUPS_PER_MINUTE: usize = 10;
+
+struct PairSlot {
+    address: String,
+    host_name: String,
+    expires: u64,
+    caller: std::net::IpAddr,
+}
+
 /// One claim in flight for a host; gone when dropped.
 struct Claiming {
     host: String,
@@ -512,12 +528,103 @@ impl State {
             demo_turns: Default::default(),
             demo_keys: Default::default(),
             requests: Default::default(),
+            pairs: Default::default(),
+            pair_lookups: Default::default(),
             trust_proxy: false,
             identity: Arc::new(SigningKey::generate()),
             identity_scope: "ephemeral_process",
             started_at: now(),
         })
     }
+    fn register_pair(
+        &self,
+        caller: std::net::IpAddr,
+        address: &str,
+        host_name: &str,
+    ) -> Result<(String, u64)> {
+        let address = super::machine_address(address)?;
+        let host_name = host_name.trim();
+        ensure!(
+            host_name.len() <= 64 && guestpass_manifest::is_one_line(host_name),
+            "host_name must be a single line of at most 64 bytes"
+        );
+        let now_ts = now();
+        let mut pairs = self.pairs.lock().unwrap_or_else(|e| e.into_inner());
+        pairs.retain(|_, slot| slot.expires > now_ts);
+        let mine = pairs.values().filter(|s| s.caller == caller).count();
+        ensure!(
+            mine < MAX_PAIR_SLOTS_PER_CALLER,
+            "too many active pairing codes from your network; wait for one to expire"
+        );
+        ensure!(
+            pairs.len() < MAX_PAIR_SLOTS,
+            "pairing service is busy; try again shortly or use --direct"
+        );
+        use rand::Rng;
+        let mut rng = rand::thread_rng();
+        let mut digits = None;
+        for _ in 0..32 {
+            let candidate = format!("{:06}", rng.gen_range(0..1_000_000u32));
+            if !pairs.contains_key(&candidate) {
+                digits = Some(candidate);
+                break;
+            }
+        }
+        let digits = digits.ok_or_else(|| anyhow::anyhow!("could not allocate pairing code"))?;
+        let expires = now_ts + PAIR_SECONDS;
+        pairs.insert(
+            digits.clone(),
+            PairSlot {
+                address,
+                host_name: host_name.to_string(),
+                expires,
+                caller,
+            },
+        );
+        let formatted = format!("{}-{}", &digits[..3], &digits[3..]);
+        Ok((formatted, expires))
+    }
+
+    fn lookup_pair(
+        &self,
+        caller: std::net::IpAddr,
+        raw_code: &str,
+    ) -> std::result::Result<Option<(String, String)>, &'static str> {
+        let now_ts = now();
+        {
+            let mut lookups = self.pair_lookups.lock().unwrap_or_else(|e| e.into_inner());
+            const MAX_PAIR_LOOKUP_CALLERS: usize = 4096;
+            // Keep the rate-limit table strictly bounded even under spoofed/distributed load.
+            if !lookups.contains_key(&caller) && lookups.len() >= MAX_PAIR_LOOKUP_CALLERS {
+                lookups.retain(|_, times| {
+                    times.retain(|&t| now_ts.saturating_sub(t) < 60);
+                    !times.is_empty()
+                });
+                if lookups.len() >= MAX_PAIR_LOOKUP_CALLERS {
+                    return Err("rate_limited");
+                }
+            }
+            let entry = lookups.entry(caller).or_default();
+            entry.retain(|&t| now_ts.saturating_sub(t) < 60);
+            if entry.len() >= MAX_PAIR_LOOKUPS_PER_MINUTE {
+                return Err("rate_limited");
+            }
+            entry.push(now_ts);
+        }
+        let digits: String = raw_code
+            .chars()
+            .filter(|c| !matches!(c, '-' | ' ' | '\t'))
+            .collect();
+        if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Ok(None);
+        }
+        let mut pairs = self.pairs.lock().unwrap_or_else(|e| e.into_inner());
+        pairs.retain(|_, slot| slot.expires > now_ts);
+        Ok(pairs
+            .remove(&digits)
+            .map(|slot| (slot.address, slot.host_name)))
+    }
+
     fn gateway_info(&self) -> Value {
         let version = env!("CARGO_PKG_VERSION");
         let git_commit = option_env!("GUESTPASS_GIT_COMMIT").unwrap_or("unknown");
@@ -1764,6 +1871,38 @@ async fn handle(
             .parse()?,
         );
         return Ok(r);
+    }
+    if is_post && path == "/guest/pair" {
+        let input: Value = serde_json::from_slice(&body(req).await?)?;
+        let address = input["address"].as_str().unwrap_or("");
+        let host_name = input["host_name"].as_str().unwrap_or("");
+        return Ok(match state.register_pair(caller, address, host_name) {
+            Ok((code, expires)) => json_response(
+                200,
+                json!({"code": code, "expires": expires, "seconds": PAIR_SECONDS}),
+            ),
+            Err(error) => json_response(
+                400,
+                json!({"error": "pair_refused", "error_description": error.to_string()}),
+            ),
+        });
+    }
+    if is_post && path == "/guest/pair/lookup" {
+        let input: Value = serde_json::from_slice(&body(req).await?)?;
+        let code = input["code"].as_str().unwrap_or("");
+        return Ok(match state.lookup_pair(caller, code) {
+            Ok(Some((address, host_name))) => {
+                json_response(200, json!({"address": address, "host_name": host_name}))
+            }
+            Ok(None) => json_response(
+                404,
+                json!({"error": "pair_unavailable", "error_description": "Pairing code not found or expired."}),
+            ),
+            Err(_) => json_response(
+                429,
+                json!({"error": "too_many_requests", "error_description": "Too many pairing attempts. Wait a minute and try again."}),
+            ),
+        });
     }
     if is_post && path == "/guest/request" {
         let input: Value = serde_json::from_slice(&body(req).await?)?;

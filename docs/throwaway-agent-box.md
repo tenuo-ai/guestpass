@@ -31,28 +31,31 @@ npm install -g @tenuo/guestpass
 
 The package is `@tenuo/guestpass`. The unscoped `guestpass` on npm is a different project.
 
-### 1. Create an identity key inside the throwaway box
-
-Inside the Docker container or VPS:
-
-```sh
-mkdir -m 700 -p ~/.guestpass
-guestpass identity --out ~/.guestpass/agent.key
-```
-
-Keep `~/.guestpass/agent.key` (mode `0600`) inside the throwaway box; it is never sent anywhere. Copy the single-line **public key** printed to stdout.
-
-### 2. Trust that key on your machine (once)
+### 1. Pair your machine and the throwaway box (once)
 
 On your trusted laptop or home server:
 
 ```sh
-guestpass trust add throwaway-agent AGENT_PUBLIC_KEY
+guestpass pair
 ```
 
-Only keys saved with `guestpass trust` are heard by `expose --listen`. Any other key is dropped without notifying you.
+This prints a short-lived 6-digit pairing code (valid for 3 minutes). To skip the bridge lookup completely, pass `--direct` to print a self-contained `pair:<address>:<code>` token instead.
 
-### 3. Link a Telegram bot for phone approvals (optional, once)
+Inside the Docker container or VPS, run `guestpass join` with the code and your agent flag (`--claude`, `--cursor`, `--mcp-json`, or `--print-config`):
+
+```sh
+guestpass join 482-913 --claude
+```
+
+What `pair` + `join` does:
+
+1. On the throwaway box, creates `~/.guestpass/agent.key` (`0600`) automatically if it does not exist yet.
+2. Connects directly over iroh QUIC (`guestpass/pair/1`) with a commit-reveal handshake and displays a 3-word confirmation code on both terminals (bound to the pairing code, host address, agent public key, and both nonces so a compromised bridge cannot MITM or grind the exchange).
+3. Once you confirm on your laptop, saves the agent's public key in `~/.guestpass/known-guests`, saves your laptop's persistent address in `~/.guestpass/hosts.json` on the box, and atomically merges the `mcpServers.guestpass` entry into `~/.claude.json` (`--claude`), `~/.cursor/mcp.json` (`--cursor`), or `./.mcp.json` (`--mcp-json`). Restart Claude Code or Cursor to load the server.
+
+*(For automated or scripted provisioning without interactive pairing, you can still run `guestpass identity --out ~/.guestpass/agent.key` on the box, `guestpass trust add throwaway-agent AGENT_PUBLIC_KEY` on your laptop, and `guestpass standby --name throwaway-agent --identity ~/.guestpass/agent.key --to HOST_ADDRESS --claude` or `--print-config` on the box.)*
+
+### 2. Link a Telegram bot for phone approvals (optional, once)
 
 If you want to approve session requests and individual sensitive tool calls from your phone:
 
@@ -67,18 +70,26 @@ If you want to approve session requests and individual sensitive tool calls from
 
 *(If you prefer approving on the machine instead of Telegram, omit `--telegram` and pass `--control-file /private/path/owner.json` so you can answer both session requests and waiting tool calls with `guestpass owner`. The local browser dashboard handles session admission, but sessions with per-call approval tools like `--allow-comments` or `"ask"` require `--telegram` or `--control-file` to start.)*
 
-### 4. Start the waiting host on your trusted machine
+### 3. Start the waiting host on your trusted machine (and save a preset)
 
-Name the exact resources the throwaway box may request (for example, two local files, one offline test command, and a PR-pinned GitHub view where posting a comment waits for per-call approval):
+Name the exact resources the throwaway box may request (for example, two local files, one offline test command, and a PR-pinned GitHub view where posting a comment waits for per-call approval), and pass `--save` to remember those flags for this project:
 
 ```sh
 guestpass expose . \
   --read Cargo.toml \
   --read src/lib.rs \
   --github owner/repo --pr 73 --allow-comments \
-  --listen --telegram --seconds 28800 \
+  --listen --telegram --seconds 28800 --save \
   -- cargo test --lib
 ```
+
+Next time in this project, start the exact same session with one command:
+
+```sh
+guestpass expose --preset
+```
+
+You can also save named presets (`--save api-tests` / `--preset api-tests`) and manage them with `guestpass preset list`, `guestpass preset show [NAME]`, and `guestpass preset remove [NAME]`. Presets are stored strictly in your private `~/.guestpass/presets.json` (`chmod 600`) and are never loaded from inside a git repository.
 
 What this starts:
 
@@ -101,19 +112,19 @@ What this starts:
   }
   ```
 
-### 5. Configure `guestpass standby` inside the throwaway box (once)
+### 4. Re-wire or inspect `guestpass standby` inside the throwaway box (optional)
 
-Inside the container or VPS, generate the MCP configuration pointing directly at your trusted machine's persistent `ADDRESS`:
+If you paired with `guestpass join ... --claude` (or `--cursor` / `--mcp-json`) in step 1, your agent is already configured. To add another client later or print the JSON for another MCP client:
 
 ```sh
 guestpass standby \
   --name throwaway-agent \
   --identity ~/.guestpass/agent.key \
   --to HOST_ADDRESS \
-  --print-config
+  --cursor
 ```
 
-Paste the printed `mcpServers` JSON into your agent's MCP configuration (Claude Code, OpenClaw, Cursor, or any stdio MCP client).
+Pass `--claude`, `--cursor`, `--mcp-json`, or `--print-config` depending on the client.
 
 ## Copy-paste recipes (credentials stay on your machine)
 
