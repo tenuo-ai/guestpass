@@ -1117,8 +1117,10 @@ final class GuestpassController: ObservableObject {
 
     /// Puts back an attached terminal session that could not be ended.
     private func restoreExternalSession(_ external: ExternalAttachment, desc: ControlDescriptor) {
-        guard exposeProcess == nil, !isStartingSession, attachedExternalPid == nil else { return }
+        guard exposeProcess == nil, attachedExternalPid == nil else { return }
         recentlyStoppedExternalPids[external.pid] = nil
+        // A preset waiting on this shutdown sees the new generation and does not start.
+        isStartingSession = false
         sessionGeneration += 1
         let gen = sessionGeneration
         controlDescriptor = desc
@@ -1212,17 +1214,17 @@ final class GuestpassController: ObservableObject {
             let (data, response) = try await URLSession.shared.data(for: req)
             guard generation == sessionGeneration, controlFilePath == controlPath else { return }
             guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-                if attachedExternalPid != nil {
-                    externalSessionMisses += 1
-                    if externalSessionMisses >= 2 {
-                        detachExternalSession(receiptPath: sessionState?.evidencePath)
-                    }
-                }
+                // A dashboard that refuses the token is no longer the session it named.
+                let refused = (response as? HTTPURLResponse).map { [401, 403, 404].contains($0.statusCode) } ?? false
+                externalSessionUnreachable(refused: refused)
                 return
             }
             let state = try JSONDecoder().decode(SessionState.self, from: data)
             guard generation == sessionGeneration else { return }
             externalSessionMisses = 0
+            if sessionError == Self.unreachableExternalSession {
+                sessionError = nil
+            }
             sessionState = state
             lastRootKey = state.root
             if let ev = normalizedReceiptPath(state.evidencePath) {
@@ -1236,12 +1238,25 @@ final class GuestpassController: ObservableObject {
             checkAndNotify(state: state)
         } catch {
             guard generation == sessionGeneration else { return }
-            if let pid = attachedExternalPid {
-                externalSessionMisses += 1
-                if (pid > 0 && isProcessGone(pid)) || externalSessionMisses >= 2 {
-                    detachExternalSession(receiptPath: sessionState?.evidencePath)
-                }
-            }
+            externalSessionUnreachable(refused: false)
+        }
+    }
+
+    private static let unreachableExternalSession =
+        "Cannot reach the terminal session, which is still running. Retrying; End Pass or Ctrl-C in its terminal ends it."
+
+    /// An attached terminal session did not answer. It is let go only once
+    /// its process has exited or its dashboard refuses the token; while it
+    /// may still be serving a guest, End Pass stays available.
+    private func externalSessionUnreachable(refused: Bool) {
+        guard let pid = attachedExternalPid else { return }
+        externalSessionMisses += 1
+        if refused || (pid > 0 && isProcessGone(pid)) || (pid <= 0 && externalSessionMisses >= 2) {
+            detachExternalSession(receiptPath: sessionState?.evidencePath)
+            return
+        }
+        if externalSessionMisses >= 2 {
+            sessionError = Self.unreachableExternalSession
         }
     }
 
