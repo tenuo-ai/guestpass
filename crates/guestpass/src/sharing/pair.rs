@@ -94,7 +94,7 @@ pub struct Pair {
 
 #[derive(Args)]
 pub struct Join {
-    /// 6-digit pairing code (e.g. 482-913) or direct `pair:<address>:<code>` token.
+    /// 6-digit pairing code (e.g. 605-271) or direct `pair:<address>:<code>` token.
     code: String,
     /// Name for this agent shown on the host. Defaults to the local hostname.
     #[arg(long)]
@@ -211,7 +211,7 @@ fn validate_label(name: &str, flag: &str) -> Result<String> {
     Ok(trimmed.to_string())
 }
 
-/// Normalizes a 6-digit pairing code (`482-913`, `482913`, `482 913`) to 6 ASCII digits.
+/// Normalizes a 6-digit pairing code (`605-271`, `605271`, `605 271`) to 6 ASCII digits.
 pub(super) fn normalize_code(raw: &str) -> Result<String> {
     let digits: String = raw
         .trim()
@@ -220,7 +220,7 @@ pub(super) fn normalize_code(raw: &str) -> Result<String> {
         .collect();
     ensure!(
         digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_digit()),
-        "pairing code must be 6 digits (e.g. 482-913)"
+        "pairing code must be 6 digits (e.g. 605-271)"
     );
     Ok(digits)
 }
@@ -1100,58 +1100,58 @@ mod tests {
 
     #[test]
     fn normalize_and_format_codes_and_direct_tokens() {
-        assert_eq!(normalize_code("482-913").unwrap(), "482913");
-        assert_eq!(normalize_code(" 482 913 ").unwrap(), "482913");
+        assert_eq!(normalize_code("605-271").unwrap(), "605271");
+        assert_eq!(normalize_code(" 605 271 ").unwrap(), "605271");
         assert_eq!(normalize_code("000007").unwrap(), "000007");
-        assert_eq!(format_code("482913"), "482-913");
+        assert_eq!(format_code("605271"), "605-271");
         assert!(normalize_code("12345").is_err());
         assert!(normalize_code("12345a").is_err());
 
         let host_key = iroh::SecretKey::generate();
         let addr = host_key.public().to_string();
-        let token = direct_token(&addr, "482913");
-        assert_eq!(token, format!("pair:{addr}:482-913"));
+        let token = direct_token(&addr, "605271");
+        assert_eq!(token, format!("pair:{addr}:605-271"));
         match parse_join_target(&token).unwrap() {
             JoinTarget::Direct { address, digits } => {
                 assert_eq!(address, addr);
-                assert_eq!(digits, "482913");
+                assert_eq!(digits, "605271");
             }
             JoinTarget::BridgeCode(_) => panic!("expected direct target"),
         }
-        match parse_join_target("482-913").unwrap() {
-            JoinTarget::BridgeCode(digits) => assert_eq!(digits, "482913"),
+        match parse_join_target("605-271").unwrap() {
+            JoinTarget::BridgeCode(digits) => assert_eq!(digits, "605271"),
             JoinTarget::Direct { .. } => panic!("expected bridge code"),
         }
     }
 
     #[test]
     fn confirm_words_bind_code_host_guest_and_nonces() {
-        let base = confirm_words("482913", "host-a", "guest-1", "hn-1", "gn-1");
+        let base = confirm_words("605271", "host-a", "guest-1", "hn-1", "gn-1");
         assert_eq!(
             base,
-            confirm_words("482913", "host-a", "guest-1", "hn-1", "gn-1")
+            confirm_words("605271", "host-a", "guest-1", "hn-1", "gn-1")
         );
         assert_eq!(base.split('-').count(), 3, "expected 3-word SAS: {base}");
         // Changing any bound input changes the confirmation code.
         assert_ne!(
             base,
-            confirm_words("482913", "host-mitm", "guest-1", "hn-1", "gn-1")
+            confirm_words("605271", "host-mitm", "guest-1", "hn-1", "gn-1")
         );
         assert_ne!(
             base,
-            confirm_words("482913", "host-a", "guest-mitm", "hn-1", "gn-1")
+            confirm_words("605271", "host-a", "guest-mitm", "hn-1", "gn-1")
         );
         assert_ne!(
             base,
-            confirm_words("482914", "host-a", "guest-1", "hn-1", "gn-1")
+            confirm_words("605272", "host-a", "guest-1", "hn-1", "gn-1")
         );
         assert_ne!(
             base,
-            confirm_words("482913", "host-a", "guest-1", "hn-2", "gn-1")
+            confirm_words("605271", "host-a", "guest-1", "hn-2", "gn-1")
         );
         assert_ne!(
             base,
-            confirm_words("482913", "host-a", "guest-1", "hn-1", "gn-2")
+            confirm_words("605271", "host-a", "guest-1", "hn-1", "gn-2")
         );
     }
 
@@ -1180,7 +1180,7 @@ mod tests {
             async move {
                 pair_serve_once(
                     &host_ep,
-                    "482913",
+                    "605271",
                     "my-mac",
                     Duration::from_secs(10),
                     |guest_name, guest_pubkey, confirm| async move {
@@ -1198,7 +1198,7 @@ mod tests {
         let join_out = pair_join_once(
             &guest_ep,
             &host_id,
-            "482913",
+            "605271",
             "vps-box",
             &guest_key,
             |host_name, confirm| {
