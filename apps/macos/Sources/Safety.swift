@@ -57,20 +57,89 @@ func selectedToolNames(_ tools: [McpToolChoice], manual: [String]) throws -> [St
     return Array(Set(selected)).sorted()
 }
 
+/// Keep store operations relative to a validated directory descriptor, so replacing
+/// a pathname after validation cannot redirect a read, lock, or replacement.
+final class PrivateStoreDirectory {
+    let fd: Int32
+
+    init(_ url: URL) throws {
+        let opened = open(url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard opened >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        var info = stat()
+        guard fstat(opened, &info) == 0, info.st_uid == geteuid(), info.st_mode & 0o022 == 0 else {
+            close(opened)
+            throw AppFailure(message: "Store directory must be owned by you and not writable by other users")
+        }
+        fd = opened
+    }
+
+    deinit { close(fd) }
+
+    func readPresetData() throws -> Data? {
+        let file = openat(fd, "presets.json", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        if file < 0 {
+            if errno == ENOENT { return nil }
+            throw AppFailure(message: "Cannot open presets.json; it must not be a symlink")
+        }
+        defer { close(file) }
+        var info = stat()
+        guard fstat(file, &info) == 0,
+              info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+              info.st_mode & 0o077 == 0, info.st_uid == geteuid(),
+              info.st_size <= 256 * 1024 else {
+            throw AppFailure(message: "presets.json must be a private regular file owned by you (chmod 600), at most 256 KiB")
+        }
+        var result = Data(), bytes = [UInt8](repeating: 0, count: 8192)
+        while true {
+            let n = read(file, &bytes, bytes.count)
+            if n < 0 && errno == EINTR { continue }
+            guard n >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            if n == 0 { return result }
+            result.append(contentsOf: bytes.prefix(n))
+            guard result.count <= 256 * 1024 else { throw AppFailure(message: "Preset store exceeds 256 KiB") }
+        }
+    }
+
+    func writePresetData(_ data: Data) throws {
+        guard data.count <= 256 * 1024 else { throw AppFailure(message: "Preset store exceeds 256 KiB") }
+        let name = ".presets.\(UUID().uuidString).tmp"
+        let file = openat(fd, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard file >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { close(file); unlinkat(fd, name, 0) }
+        try data.withUnsafeBytes { bytes in
+            var offset = 0
+            while offset < bytes.count {
+                let n = write(file, bytes.baseAddress!.advanced(by: offset), bytes.count - offset)
+                if n < 0 && errno == EINTR { continue }
+                guard n > 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+                offset += n
+            }
+        }
+        guard fsync(file) == 0, renameat(fd, name, fd, "presets.json") == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
+}
+
+func readPrivatePresetStore(directory: URL) throws -> Data? {
+    do { return try PrivateStoreDirectory(directory).readPresetData() }
+    catch let error as POSIXError where error.code == .ENOENT { return nil }
+}
+
 /// Same create-new lock protocol as sharing/presets.rs; hold across reading and replacement.
-func withPresetLock<T>(directory: URL, _ body: () throws -> T) throws -> T {
-    let path = directory.appendingPathComponent("presets.lock").path
+func withPresetLock<T>(directory: URL, _ body: (PrivateStoreDirectory) throws -> T) throws -> T {
+    let store = try PrivateStoreDirectory(directory)
     let deadline = Date().addingTimeInterval(10)
     while true {
-        let fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
-        if fd >= 0 { close(fd); break }
+        let lock = openat(store.fd, "presets.lock", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        if lock >= 0 { close(lock); break }
         guard errno == EEXIST, Date() < deadline else {
             throw AppFailure(message: "Could not lock presets; another command may be updating them")
         }
         Thread.sleep(forTimeInterval: 0.01)
     }
-    defer { unlink(path) }
-    return try body()
+    defer { unlinkat(store.fd, "presets.lock", 0) }
+    return try body(store)
 }
 
 func writePrivateAtomically(_ data: Data, to url: URL) throws {

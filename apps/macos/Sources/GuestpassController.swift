@@ -224,7 +224,7 @@ final class GuestpassController: ObservableObject {
     // MARK: - Presets
 
     func loadPresets() {
-        guard let data = try? Data(contentsOf: presetsURL),
+        guard let data = try? readPrivatePresetStore(directory: guestpassDir),
               let store = try? JSONDecoder().decode(PresetStore.self, from: data)
         else {
             presets = []
@@ -296,10 +296,9 @@ final class GuestpassController: ObservableObject {
             if !cleanName.isEmpty { try validatePresetName(cleanName) }
             let canon = URL(fileURLWithPath: projectPath).standardizedFileURL.resolvingSymlinksInPath().path
             spec.projectPath = canon
-            try withPresetLock(directory: guestpassDir) {
+            try withPresetLock(directory: guestpassDir) { directory in
                 var document: [String: Any] = ["version": 1, "projects": [:], "named": [:]]
-                if FileManager.default.fileExists(atPath: presetsURL.path) {
-                    let data = try Data(contentsOf: presetsURL)
+                if let data = try directory.readPresetData() {
                     guard data.count <= 256 * 1024,
                           let existing = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                           existing["version"] as? Int == 1 else { throw AppFailure(message: "Invalid preset store") }
@@ -315,7 +314,7 @@ final class GuestpassController: ObservableObject {
                 var encoded = try JSONSerialization.data(withJSONObject: document, options: [.prettyPrinted, .sortedKeys])
                 encoded.append(10)
                 guard encoded.count <= 256 * 1024 else { throw AppFailure(message: "Preset store exceeds 256 KiB") }
-                try atomicPrivateWrite(encoded, to: presetsURL)
+                try directory.writePresetData(encoded)
             }
             loadPresets()
             sessionError = nil
@@ -1247,6 +1246,7 @@ final class GuestpassController: ObservableObject {
                 attributes: [.posixPermissions: 0o700]
             )
         }
+        _ = try PrivateStoreDirectory(url)
     }
 
     private func atomicPrivateWrite(_ data: Data, to url: URL) throws {

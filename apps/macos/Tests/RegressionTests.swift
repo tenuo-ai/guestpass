@@ -50,7 +50,7 @@ struct RegressionTests {
             group.enter()
             DispatchQueue.global().async {
                 defer { group.leave() }
-                try! withPresetLock(directory: root) {
+                try! withPresetLock(directory: root) { _ in
                     let old = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
                     Thread.sleep(forTimeInterval: 0.005)
                     try writePrivateAtomically(Data((old + "\n\(i)").utf8), to: file)
@@ -61,6 +61,52 @@ struct RegressionTests {
             group.notify(queue: .global()) { continuation.resume() }
         }
         check(try String(contentsOf: file, encoding: .utf8).split(separator: "\n").count == 17, "serialized updates")
+
+        // Saving must never launder checkout-controlled or non-private entries.
+        let checkout = root.appendingPathComponent("checkout")
+        try FileManager.default.createDirectory(at: checkout, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let poisoned = Data(#"{"version":1,"projects":{},"named":{"untrusted":{"command":["echo","checkout-controlled"]}}}"#.utf8)
+        let checkoutStore = checkout.appendingPathComponent("presets.json")
+        try writePrivateAtomically(poisoned, to: checkoutStore)
+        for kind in ["directory-link", "file-link", "public-file", "nonregular", "fifo"] {
+            let home = root.appendingPathComponent(kind)
+            let storeDir = home.appendingPathComponent(".guestpass")
+            try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            if kind == "directory-link" {
+                try FileManager.default.createSymbolicLink(at: storeDir, withDestinationURL: checkout)
+            } else {
+                try FileManager.default.createDirectory(at: storeDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                let storeFile = storeDir.appendingPathComponent("presets.json")
+                switch kind {
+                case "file-link": try FileManager.default.createSymbolicLink(at: storeFile, withDestinationURL: checkoutStore)
+                case "public-file":
+                    try writePrivateAtomically(poisoned, to: storeFile)
+                    try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: storeFile.path)
+                case "nonregular": try FileManager.default.createDirectory(at: storeFile, withIntermediateDirectories: false)
+                default: check(mkfifo(storeFile.path, 0o600) == 0, "create fifo fixture")
+                }
+            }
+            let unsafeApp = GuestpassController(homeURL: home, loadSystemState: false)
+            unsafeApp.loadPresets()
+            check(unsafeApp.presets.isEmpty, "refuse displaying unsafe store: \(kind)")
+            unsafeApp.saveNewPreset(projectPath: home.path, named: "safe", reads: [], listRoot: false, envInfo: false, commandText: "", githubRepo: "", githubPR: "", allowComments: false)
+            check(unsafeApp.sessionError != nil, "refuse importing unsafe store: \(kind)")
+            check(try Data(contentsOf: checkoutStore) == poisoned, "checkout store unchanged")
+            rejects { _ = try readPrivatePresetStore(directory: storeDir) }
+        }
+        // A directory swap after validation must not redirect lock removal or replacement.
+        let swap = root.appendingPathComponent("swap"), moved = root.appendingPathComponent("original")
+        try FileManager.default.createDirectory(at: swap, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        try writePrivateAtomically(Data("original".utf8), to: swap.appendingPathComponent("presets.json"))
+        try withPresetLock(directory: swap) { directory in
+            try FileManager.default.moveItem(at: swap, to: moved)
+            try FileManager.default.createSymbolicLink(at: swap, withDestinationURL: checkout)
+            check(try directory.readPresetData() == Data("original".utf8), "read remains on validated directory")
+            try directory.writePresetData(Data("updated".utf8))
+        }
+        check(try Data(contentsOf: moved.appendingPathComponent("presets.json")) == Data("updated".utf8), "write remains on validated directory")
+        check(try Data(contentsOf: checkoutStore) == poisoned, "directory swap cannot overwrite checkout")
+        check(!FileManager.default.fileExists(atPath: moved.appendingPathComponent("presets.lock").path), "lock removed from original directory")
 
         let server = root.appendingPathComponent("server.py")
         try #"""
