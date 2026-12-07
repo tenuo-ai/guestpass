@@ -19,10 +19,10 @@ Works on macOS and Linux (`x64`, `arm64`) with Claude Code, Cursor and any MCP c
 
 ## How it works
 
-Two machines are involved. The **host** has the files, commands and credentials. The **agent** runs somewhere else and connects with its own key.
+Two machines are involved. The **host** has the files, commands and credentials. The **agent** runs somewhere else and connects with a key: its own, or for a browser link, one the bridge holds for it.
 
 1. **Offer.** On the host, you list the files, commands and MCP tools to offer, and set a deadline. That list is the guestpass.
-2. **Connect.** The agent connects with its key. The host admits only keys it trusts.
+2. **Connect.** The agent connects with that key. The host admits only keys it trusts.
 3. **Call.** The host checks every call against the guestpass. Calls you mark for approval wait for you.
 4. **End.** You end the session, or the deadline passes. The host signs a record of every call, which you can verify offline.
 
@@ -30,7 +30,7 @@ Two machines are involved. The **host** has the files, commands and credentials.
 | --- | --- | --- | --- |
 | [CI runner](#debug-the-ci-job-that-only-fails-on-the-runner) | Your laptop | The failed CI runner | The repository variable `GUESTPASS_KEY` |
 | [Container or VPS](#run-your-agent-unattended-in-a-container-with-your-laptops-tools) | The container or VPS | Your laptop | `guestpass pair` on the laptop, `guestpass join` in the box |
-| [A person helping you](docs/multi-user-sharing.md) | Their machine | Your laptop | A link you send; you approve when the key their page shows matches yours |
+| [A person helping you](docs/multi-user-sharing.md) | Their machine | Your laptop | A link you send; you approve when the key their page shows matches the one on your dashboard |
 
 ## Use cases
 
