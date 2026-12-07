@@ -46,6 +46,7 @@ p { margin: 0 0 16px; }
 .scope-table article { display: grid; grid-template-columns: 210px minmax(0,1fr); gap: 30px; border-top: 1px solid var(--line); padding: 22px 0; }
 .scope-table article p { font-size: 15px; margin: 0 0 10px; }
 .detail-label { font: 11px/1.6 var(--mono); color: var(--muted); }
+.how-setups { margin-top: 44px; }
 .handoff article { display: grid; grid-template-columns: 80px minmax(0,1fr); gap: 24px; padding: 24px 0; border-top: 1px solid var(--line); }
 .actor { color: var(--accent); padding-top: 3px; }
 .handoff p { font-size: 15px; color: var(--muted); margin: 0; max-width: 630px; }
