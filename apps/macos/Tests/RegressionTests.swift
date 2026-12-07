@@ -10,6 +10,13 @@ struct RegressionTests {
         func rejects(_ action: () throws -> Void) {
             do { try action(); fatalError("Expected rejection") } catch {}
         }
+        func waitUntil(_ ready: () -> Bool) async throws {
+            let deadline = Date().addingTimeInterval(10)
+            while !ready() {
+                check(Date() < deadline, "Timed out waiting for subprocess")
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+        }
         check(try parseCommand("python3 -c \"print(1 + 1)\"") == ["python3", "-c", "print(1 + 1)"], "quoted argv")
         check(try parseCommand("cmd '' a\\ b") == ["cmd", "", "a b"], "empty/escaped argv")
         rejects { _ = try parseCommand("cmd '") }
@@ -107,9 +114,13 @@ while True: time.sleep(.05)
         app.binaryPath = fakeCLI.path
         let item = app.presets.first { $0.key == "named" }!
         app.startSession(preset: item, viaWebBridge: false)
-        try await Task.sleep(nanoseconds: 700_000_000)
+        try await waitUntil {
+            ((try? String(contentsOf: root.appendingPathComponent("launches"), encoding: .utf8)) ?? "").split(separator: "\n").count == 1
+        }
         app.startSession(preset: item, viaWebBridge: false)
-        try await Task.sleep(nanoseconds: 1_500_000_000)
+        try await waitUntil {
+            ((try? String(contentsOf: root.appendingPathComponent("launches"), encoding: .utf8)) ?? "").split(separator: "\n").count == 2
+        }
         check(app.activePresetId == item.id, "old exit did not clear replacement")
         check(app.sessionError == nil, "replacement launched without lock conflict")
         let launches = try String(contentsOf: root.appendingPathComponent("launches"), encoding: .utf8).split(separator: "\n")
@@ -119,11 +130,11 @@ while True: time.sleep(.05)
         check(first[1] == root.path, "named preset launches in its root")
         check(first[first.firstIndex(of: "--evidence")! + 1] != second[second.firstIndex(of: "--evidence")! + 1], "unique receipts")
         app.stopSession()
-        try await Task.sleep(nanoseconds: 800_000_000)
+        try await waitUntil { !FileManager.default.fileExists(atPath: root.appendingPathComponent("host.lock").path) }
         check(!FileManager.default.fileExists(atPath: root.appendingPathComponent("host.lock").path), "host stopped")
         app.incomingWebRequestLink = "https://example.com/r/expired"
         app.answerWebRequest(projectPath: root.path)
-        try await Task.sleep(nanoseconds: 800_000_000)
+        try await waitUntil { app.sessionError?.contains("Could not answer web request") == true }
         check(app.sessionError?.contains("Could not answer web request") == true, "web failure surfaced with full pipes")
         check(app.incomingWebRequestLink != nil, "failed request retained for retry")
         print("macOS regression tests passed")
