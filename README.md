@@ -51,7 +51,7 @@ guestpass pair
 
 # Stop the MCP clients first; compare and confirm the pairing code on both machines.
 # In the container or VPS (once): pairs and wires Claude Code (or --cursor / --mcp-json)
-guestpass join 482-913 --claude --clients-stopped
+guestpass join 605-271 --claude --clients-stopped
 
 # On your laptop: share a project and save it as a private preset
 guestpass expose . --read package.json --listen --save -- npm test

@@ -44,7 +44,7 @@ This prints a short-lived 6-digit pairing code (valid for 3 minutes). To skip th
 Inside the Docker container or VPS, run `guestpass join` with the code and your agent flag (`--claude`, `--cursor`, `--mcp-json`, or `--print-config`):
 
 ```sh
-guestpass join 482-913 --claude --clients-stopped
+guestpass join 605-271 --claude --clients-stopped
 ```
 
 Stop Claude Code, Cursor, and any other clients that write the selected configuration before installing. `--clients-stopped` acknowledges they will remain stopped until installation completes. Use `--print-config` to configure a running client yourself instead.
