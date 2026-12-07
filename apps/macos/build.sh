@@ -89,6 +89,7 @@ swiftc \
   -framework LocalAuthentication \
   -framework UserNotifications \
   "${SCRIPT_DIR}/Sources/Models.swift" \
+  "${SCRIPT_DIR}/Sources/Safety.swift" \
   "${SCRIPT_DIR}/Sources/HotKeyManager.swift" \
   "${SCRIPT_DIR}/Sources/GuestpassController.swift" \
   "${SCRIPT_DIR}/Sources/PopoverView.swift" \

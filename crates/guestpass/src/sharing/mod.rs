@@ -1033,6 +1033,15 @@ fn apply_preset(args: &mut Expose, spec: presets::PresetSpec) {
     if args.github.is_none() {
         args.github = spec.github;
     }
+    if args.gateway.is_none() {
+        args.gateway = spec.gateway;
+    }
+    if args.github_token_file.is_none() {
+        args.github_token_file = spec.github_token_file;
+    }
+    if args.github_api_url.is_none() {
+        args.github_api_url = spec.github_api_url;
+    }
     if args.pr.is_none() {
         args.pr = spec.pr;
     }
@@ -1053,6 +1062,7 @@ fn capture_preset(args: &Expose) -> Result<presets::PresetSpec> {
         .map(resolve_preset_path)
         .transpose()?;
     Ok(presets::PresetSpec {
+        project_path: Some(resolve_preset_path(&args.project)?),
         reads: args.reads.clone(),
         read_dirs: args.read_dirs.clone(),
         lists: args.lists.clone(),
@@ -1063,12 +1073,39 @@ fn capture_preset(args: &Expose) -> Result<presets::PresetSpec> {
         upstreams,
         control_file,
         github: args.github.clone(),
+        gateway: args.gateway.clone(),
+        github_token_file: args
+            .github_token_file
+            .as_deref()
+            .map(resolve_preset_path)
+            .transpose()?,
+        github_api_url: args.github_api_url.clone(),
         pr: args.pr,
         allow_comments: args.allow_comments,
         listen: args.listen,
         telegram: args.telegram,
         seconds: args.seconds,
     })
+}
+
+fn validate_merged_expose(args: &Expose) -> Result<()> {
+    ensure!(
+        args.github.is_some()
+            || (args.pr.is_none()
+                && !args.allow_comments
+                && args.github_token_file.is_none()
+                && args.github_api_url.is_none()),
+        "--pr, --allow-comments, and --github-token-file require --github (or a saved preset with --github)"
+    );
+    ensure!(
+        !(args.open && args.control_file.is_some()),
+        "--open cannot be combined with --control-file"
+    );
+    ensure!(
+        !(args.listen && args.request.is_some()),
+        "--listen cannot be combined with --for"
+    );
+    Ok(())
 }
 
 pub async fn expose(args: Expose) -> Result<()> {
@@ -1082,18 +1119,7 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
         eprintln!("Using saved preset {label}: {}", spec.describe());
         apply_preset(&mut args, spec);
     }
-    ensure!(
-        args.github.is_some()
-            || (args.pr.is_none()
-                && !args.allow_comments
-                && args.github_token_file.is_none()
-                && args.github_api_url.is_none()),
-        "--pr, --allow-comments, and --github-token-file require --github (or a saved preset with --github)"
-    );
-    ensure!(
-        !(args.open && args.control_file.is_some()),
-        "--open cannot be combined with --control-file"
-    );
+    validate_merged_expose(&args)?;
     let session_seconds = args.seconds.unwrap_or(1800);
     let preset_to_save = match args.save.clone() {
         Some(save_arg) => {
@@ -4227,6 +4253,10 @@ mod result_tests {
             "--github",
             "tenuo-ai/guestpass",
             "--listen",
+            "--via",
+            "https://bridge.example",
+            "--github-token-file",
+            "token.txt",
             "--seconds",
             "28800",
             "--save",
@@ -4245,6 +4275,22 @@ mod result_tests {
         assert!(captured.listen);
         assert_eq!(captured.command, vec!["cargo", "test"]);
         assert_eq!(captured.seconds, Some(28800));
+        assert_eq!(captured.gateway.as_deref(), Some("https://bridge.example"));
+        assert!(captured.github_token_file.as_ref().unwrap().is_absolute());
+        let roundtrip: super::presets::PresetSpec =
+            serde_json::from_str(&serde_json::to_string(&captured).unwrap()).unwrap();
+        assert_eq!(roundtrip, captured);
+        let mut conflict =
+            Wrapper::try_parse_from(["expose", "--preset", "--for", "https://example.com/request"])
+                .unwrap()
+                .expose;
+        super::apply_preset(&mut conflict, captured.clone());
+        assert!(
+            super::validate_merged_expose(&conflict)
+                .unwrap_err()
+                .to_string()
+                .contains("--listen")
+        );
 
         // Explicit --seconds 1800 and --pr 74 without repeating --github both work with --preset.
         let mut loaded = Wrapper::try_parse_from([
@@ -4273,6 +4319,21 @@ mod result_tests {
         assert!(loaded.telegram);
         assert_eq!(loaded.github.as_deref(), Some("tenuo-ai/guestpass"));
         assert_eq!(loaded.pr, Some(74));
+        assert_eq!(loaded.gateway.as_deref(), Some("https://bridge.example"));
+        assert!(loaded.github_token_file.as_ref().unwrap().is_absolute());
+        let mut overrides = Wrapper::try_parse_from([
+            "expose",
+            "--preset",
+            "--via",
+            "https://other.example",
+            "--github-token-file",
+            "other.txt",
+        ])
+        .unwrap()
+        .expose;
+        super::apply_preset(&mut overrides, super::capture_preset(&initial).unwrap());
+        assert_eq!(overrides.gateway.as_deref(), Some("https://other.example"));
+        assert_eq!(overrides.github_token_file, Some("other.txt".into()));
         assert_eq!(loaded.seconds, Some(1800));
         assert_eq!(loaded.command, vec!["cargo", "test"]);
 

@@ -14,7 +14,7 @@ Guestpass lets an AI coding agent use another machine with only the files, folde
 | Quick help from a human or remote agent (no guest install) | `guestpass expose . --via https://guest.tenuo.ai --open -- <cmd>` | Browser link -> remote MCP URL (Claude Code, Cursor) | Yes (bridge holds guest key and sees tool traffic) |
 | Direct peer-to-peer sharing (guest holds own key) | `env -u GUESTPASS_BRIDGE -u GUESTPASS_GATEWAY guestpass expose . --read <file> -- <cmd>` | `guestpass connect guestpass2:... --claude` | No |
 | Failing GitHub Actions Linux or macOS runner (no SSH, no runner secrets) | `tenuo-ai/guestpass/actions/hold@<SHA>` with `admit: ${{ vars.GUESTPASS_KEY }}` | `guestpass connect guestpass2:... --identity ~/.guestpass/ci.key --claude` | No |
-| Autonomous agent in a container or on a VPS | `guestpass pair` (once), then `guestpass expose ... --listen --save` (`--preset` later) | `guestpass join <code> --claude` (or `--cursor` / `--mcp-json`), runs `standby --to <HOST_ADDRESS>` | Pairing lookup only (skip with `--direct`); sessions are direct P2P |
+| Autonomous agent in a container or on a VPS | `guestpass pair` (once), then `guestpass expose ... --listen --save` (`--preset` later) | `guestpass join <code> --claude --clients-stopped` (or `--cursor` / `--mcp-json`), runs `standby --to <HOST_ADDRESS>` | Pairing lookup only (skip with `--direct`); sessions are direct P2P |
 | Headless server (no browser) | `guestpass expose ... --control-file /private/owner.json` | `guestpass owner --control-file ...` manages invites, approvals, and close | Optional (`--via`) |
 
 Use `actions/hold` to debug failing Linux or macOS CI jobs directly on the runner (flaky test reruns with debug flags, inspecting logs/JUnit/dumps, platform-specific repros). Combine `list: .`, `env-info: true`, `read-dir`, and `allow-requests: true` (or a separate `owner` key) so the agent can inspect project layout and tool versions and ask you for one more file, folder listing, or exact command while the runner is kept. Do not treat it as an interactive SSH shell: commands run offline without runner secrets, and `actions/hold` cannot reach GitHub Actions service containers. When the step finishes, it writes a readable verification summary to the GitHub Actions job summary and uploads `record.json` as an artifact.
@@ -27,11 +27,12 @@ For a laptop and container/VPS pair, prefer 6-digit pairing:
 # On the host (prints a 6-digit code, or a direct token with --direct):
 guestpass pair
 
+# Stop MCP clients on the agent box until installation finishes.
 # On the agent box (creates ~/.guestpass/agent.key if absent and wires the MCP config):
-guestpass join 482-913 --claude    # or --cursor / --mcp-json / --print-config
+guestpass join 605-271 --claude --clients-stopped    # or --cursor / --mcp-json / --print-config
 ```
 
-Both terminals display a 3-word confirmation code bound to `(code, host_address, guest_pubkey, host_nonce, guest_nonce)` with commit-reveal before the host trusts the key.
+Both terminals display a 3-word confirmation code bound to `(code, host_address, guest_pubkey, host_nonce, guest_nonce)` with commit-reveal. Compare and confirm the code on both machines; the guest saves the host and installs MCP configuration only after guest-side confirmation.
 
 For manual or CI provisioning, Guestpass requires private key files to be `chmod 600` regular files under 128 bytes. Create the parent directory with `0700` permissions first:
 

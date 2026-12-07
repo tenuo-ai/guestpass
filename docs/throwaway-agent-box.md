@@ -44,16 +44,18 @@ This prints a short-lived 6-digit pairing code (valid for 3 minutes). To skip th
 Inside the Docker container or VPS, run `guestpass join` with the code and your agent flag (`--claude`, `--cursor`, `--mcp-json`, or `--print-config`):
 
 ```sh
-guestpass join 482-913 --claude
+guestpass join 605-271 --claude --clients-stopped
 ```
+
+Stop Claude Code, Cursor, and any other clients that write the selected configuration before installing. `--clients-stopped` acknowledges they will remain stopped until installation completes. Use `--print-config` to configure a running client yourself instead.
 
 What `pair` + `join` does:
 
 1. On the throwaway box, creates `~/.guestpass/agent.key` (`0600`) automatically if it does not exist yet.
 2. Connects directly over iroh QUIC (`guestpass/pair/1`) with a commit-reveal handshake and displays a 3-word confirmation code on both terminals (bound to the pairing code, host address, agent public key, and both nonces so a compromised bridge cannot MITM or grind the exchange).
-3. Once you confirm on your laptop, saves the agent's public key in `~/.guestpass/known-guests`, saves your laptop's persistent address in `~/.guestpass/hosts.json` on the box, and atomically merges the `mcpServers.guestpass` entry into `~/.claude.json` (`--claude`), `~/.cursor/mcp.json` (`--cursor`), or `./.mcp.json` (`--mcp-json`). Restart Claude Code or Cursor to load the server.
+3. Compare the codes over a trusted channel and confirm on both machines. Only after guest-side confirmation does the box save the host or install MCP configuration. Host-side confirmation saves the agent's public key in `~/.guestpass/known-guests`. Guest-side confirmation saves your laptop's persistent address in `~/.guestpass/hosts.json` on the box, and atomically merges the `mcpServers.guestpass` entry into `~/.claude.json` (`--claude`), `~/.cursor/mcp.json` (`--cursor`), or `./.mcp.json` (`--mcp-json`). Restart Claude Code or Cursor to load the server.
 
-*(For automated or scripted provisioning without interactive pairing, you can still run `guestpass identity --out ~/.guestpass/agent.key` on the box, `guestpass trust add throwaway-agent AGENT_PUBLIC_KEY` on your laptop, and `guestpass standby --name throwaway-agent --identity ~/.guestpass/agent.key --to HOST_ADDRESS --claude` or `--print-config` on the box.)*
+*(For automated or scripted provisioning without interactive pairing, you can still run `guestpass identity --out ~/.guestpass/agent.key` on the box, `guestpass trust add throwaway-agent AGENT_PUBLIC_KEY` on your laptop, and `guestpass standby --name throwaway-agent --identity ~/.guestpass/agent.key --to HOST_ADDRESS --claude --clients-stopped` or `--print-config` on the box.)*
 
 ### 2. Link a Telegram bot for phone approvals (optional, once)
 
@@ -121,7 +123,7 @@ guestpass standby \
   --name throwaway-agent \
   --identity ~/.guestpass/agent.key \
   --to HOST_ADDRESS \
-  --cursor
+  --cursor --clients-stopped
 ```
 
 Pass `--claude`, `--cursor`, `--mcp-json`, or `--print-config` depending on the client.
