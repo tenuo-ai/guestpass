@@ -24,6 +24,8 @@ fn is_false(v: &bool) -> bool {
 pub struct PresetSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reads: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_path: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub read_dirs: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -1062,6 +1062,7 @@ fn capture_preset(args: &Expose) -> Result<presets::PresetSpec> {
         .map(resolve_preset_path)
         .transpose()?;
     Ok(presets::PresetSpec {
+        project_path: Some(resolve_preset_path(&args.project)?),
         reads: args.reads.clone(),
         read_dirs: args.read_dirs.clone(),
         lists: args.lists.clone(),

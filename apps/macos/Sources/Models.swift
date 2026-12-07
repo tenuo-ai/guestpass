@@ -24,6 +24,10 @@ struct PresetSpec: Codable, Equatable {
     var listen: Bool?
     var telegram: Bool?
     var seconds: UInt64?
+    var projectPath: String?
+    var gateway: String?
+    var githubTokenFile: String?
+    var githubApiUrl: String?
 
     enum CodingKeys: String, CodingKey {
         case reads
@@ -41,6 +45,10 @@ struct PresetSpec: Codable, Equatable {
         case listen
         case telegram
         case seconds
+        case projectPath = "project_path"
+        case gateway
+        case githubTokenFile = "github_token_file"
+        case githubApiUrl = "github_api_url"
     }
 
     var pills: [String] {

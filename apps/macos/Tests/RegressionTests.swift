@@ -1,0 +1,131 @@
+import Foundation
+import Darwin
+
+@main
+struct RegressionTests {
+    @MainActor static func main() async throws {
+        func check(_ condition: Bool, _ message: String) {
+            if !condition { fatalError(message) }
+        }
+        func rejects(_ action: () throws -> Void) {
+            do { try action(); fatalError("Expected rejection") } catch {}
+        }
+        check(try parseCommand("python3 -c \"print(1 + 1)\"") == ["python3", "-c", "print(1 + 1)"], "quoted argv")
+        check(try parseCommand("cmd '' a\\ b") == ["cmd", "", "a b"], "empty/escaped argv")
+        rejects { _ = try parseCommand("cmd '") }
+        rejects { _ = try parseCommand("cmd | other") }
+        for name in ["My Project", ".", "..", "é", String(repeating: "a", count: 65)] { rejects { try validatePresetName(name) } }
+        try validatePresetName("my.project-1_2")
+        check(upstreamKey(source: "Claude Code", name: "db") != upstreamKey(source: "Cursor", name: "db"), "source collision")
+        check(upstreamKey(source: "Cursor", name: "a/b") != upstreamKey(source: "Cursor", name: "a_b"), "sanitization collision")
+        let disabled = McpToolChoice(name: "write", description: "", enabled: false, requireApproval: true)
+        rejects { _ = try selectedToolNames([disabled], manual: []) }
+        check(try selectedToolNames([], manual: []).isEmpty, "manual all tools")
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("new.json")
+        try writePrivateAtomically(Data("first".utf8), to: file)
+        try writePrivateAtomically(Data("second".utf8), to: file)
+        check(try String(contentsOf: file, encoding: .utf8) == "second", "create and replace")
+        check((try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? NSNumber)?.intValue == 0o600, "private file")
+        let group = DispatchGroup()
+        for i in 0..<16 {
+            group.enter()
+            DispatchQueue.global().async {
+                defer { group.leave() }
+                try! withPresetLock(directory: root) {
+                    let old = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+                    Thread.sleep(forTimeInterval: 0.005)
+                    try writePrivateAtomically(Data((old + "\n\(i)").utf8), to: file)
+                }
+            }
+        }
+        await withCheckedContinuation { continuation in
+            group.notify(queue: .global()) { continuation.resume() }
+        }
+        check(try String(contentsOf: file, encoding: .utf8).split(separator: "\n").count == 17, "serialized updates")
+
+        let server = root.appendingPathComponent("server.py")
+        try #"""
+import sys,json,select,time
+init=json.loads(sys.stdin.readline())
+assert init['method']=='initialize'
+assert not select.select([sys.stdin],[],[],0.15)[0], 'premature request'
+print(json.dumps({'jsonrpc':'2.0','id':1,'result':{}}),flush=True)
+assert json.loads(sys.stdin.readline())['method']=='notifications/initialized'
+assert json.loads(sys.stdin.readline())['method']=='tools/list'
+print(json.dumps({'jsonrpc':'2.0','id':2,'result':{'tools':[{'name':'read'}]}}),flush=True)
+time.sleep(30)
+"""#.write(to: server, atomically: true, encoding: .utf8)
+        let env = ProcessInfo.processInfo.environment
+        let listed = try probeTools(command: "python3", args: [server.path], environment: env)
+        check(listed.first?["name"] as? String == "read", "initialize ordering")
+        let start = Date()
+        rejects { _ = try probeTools(command: "python3", args: ["-c", "import time; time.sleep(30)"], environment: env, timeout: 0.2) }
+        check(Date().timeIntervalSince(start) < 2, "silent server timeout")
+
+        let app = GuestpassController(homeURL: root, loadSystemState: false)
+        app.saveNewPreset(projectPath: root.path, named: "named", reads: ["file.txt"], listRoot: false, envInfo: false, commandText: "python3 -c \"print(1 + 1)\"", githubRepo: "", githubPR: "", allowComments: false)
+        check(app.sessionError == nil, "first preset save: \(app.sessionError ?? "")")
+        check(app.presets.first?.spec.projectPath == root.path, "named root saved")
+        check(app.presets.first?.spec.command == ["python3", "-c", "print(1 + 1)"], "saved argv")
+        app.saveNewPreset(projectPath: root.path, named: "Bad Name", reads: [], listRoot: false, envInfo: false, commandText: "", githubRepo: "", githubPR: "", allowComments: false)
+        check(app.sessionError != nil, "invalid name rejected")
+        let presetFile = root.appendingPathComponent(".guestpass/presets.json")
+        var store = try JSONSerialization.jsonObject(with: Data(contentsOf: presetFile)) as! [String: Any]
+        store["future_metadata"] = "keep"
+        try writePrivateAtomically(JSONSerialization.data(withJSONObject: store), to: presetFile)
+        app.saveNewPreset(projectPath: root.path, named: "another", reads: [], listRoot: false, envInfo: false, commandText: "", githubRepo: "", githubPR: "", allowComments: false)
+        let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: presetFile)) as! [String: Any]
+        check(saved["future_metadata"] as? String == "keep", "unknown metadata preserved")
+        // A stopped/restarted preset must release the address lock before replacement,
+        // and an old exit callback must not erase the replacement's state.
+        let fakeCLI = root.appendingPathComponent("fake-cli.py")
+        try #"""
+#!/usr/bin/env python3
+import os,sys,signal,time,json
+root=os.path.dirname(__file__)
+args=sys.argv[1:]
+if '--for' in args:
+    sys.stderr.write('expired request\n' + 'x'*100000)
+    sys.exit(1)
+lock=os.path.join(root,'host.lock')
+try: fd=os.open(lock,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
+except FileExistsError:
+    sys.stderr.write('address lock collision\n'); sys.exit(1)
+with open(os.path.join(root,'launches'),'a') as f: f.write(json.dumps(args)+'\n')
+def stop(*_):
+    time.sleep(.15)
+    os.close(fd); os.unlink(lock); sys.exit(0)
+signal.signal(signal.SIGINT,stop)
+signal.signal(signal.SIGTERM,stop)
+while True: time.sleep(.05)
+"""#.write(to: fakeCLI, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fakeCLI.path)
+        app.binaryPath = fakeCLI.path
+        let item = app.presets.first { $0.key == "named" }!
+        app.startSession(preset: item, viaWebBridge: false)
+        try await Task.sleep(nanoseconds: 700_000_000)
+        app.startSession(preset: item, viaWebBridge: false)
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        check(app.activePresetId == item.id, "old exit did not clear replacement")
+        check(app.sessionError == nil, "replacement launched without lock conflict")
+        let launches = try String(contentsOf: root.appendingPathComponent("launches"), encoding: .utf8).split(separator: "\n")
+        check(launches.count == 2, "two launches")
+        let first = try JSONSerialization.jsonObject(with: Data(launches[0].utf8)) as! [String]
+        let second = try JSONSerialization.jsonObject(with: Data(launches[1].utf8)) as! [String]
+        check(first[1] == root.path, "named preset launches in its root")
+        check(first[first.firstIndex(of: "--evidence")! + 1] != second[second.firstIndex(of: "--evidence")! + 1], "unique receipts")
+        app.stopSession()
+        try await Task.sleep(nanoseconds: 800_000_000)
+        check(!FileManager.default.fileExists(atPath: root.appendingPathComponent("host.lock").path), "host stopped")
+        app.incomingWebRequestLink = "https://example.com/r/expired"
+        app.answerWebRequest(projectPath: root.path)
+        try await Task.sleep(nanoseconds: 800_000_000)
+        check(app.sessionError?.contains("Could not answer web request") == true, "web failure surfaced with full pipes")
+        check(app.incomingWebRequestLink != nil, "failed request retained for retry")
+        print("macOS regression tests passed")
+    }
+}

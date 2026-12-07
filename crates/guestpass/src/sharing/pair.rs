@@ -5,7 +5,8 @@
 //! rendezvous code on the bridge (or prints a direct `pair:<addr>:<code>`
 //! token with `--direct`), and waits for one pairing handshake.
 //!
-//! Agent runs `guestpass join <CODE> [--claude] [--cursor] [--mcp-json]`,
+//! Agent runs `guestpass join <CODE>`; MCP installation flags also require
+//! `--clients-stopped` after stopping clients that write their configuration.
 //! which resolves the host's iroh address, connects directly over iroh QUIC
 //! (`guestpass/pair/1`), proves possession of both the 6-digit code and its
 //! own Ed25519 identity key (`~/.guestpass/agent.key`, created automatically
@@ -1122,9 +1123,9 @@ pub async fn run_join(args: Join) -> Result<()> {
         );
     } else if !installed {
         eprintln!();
-        eprintln!("Wire this agent into Claude Code or Cursor anytime with:");
+        eprintln!("Stop MCP clients, then wire this agent into Claude Code or Cursor with:");
         eprintln!(
-            "  guestpass standby --name {} --identity {} --to {} --claude",
+            "  guestpass standby --name {} --identity {} --to {} --claude --clients-stopped",
             agent_name,
             resolved_identity.display(),
             outcome.host_address

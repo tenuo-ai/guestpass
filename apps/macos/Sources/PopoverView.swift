@@ -438,10 +438,10 @@ struct PopoverView: View {
             Image(systemName: "checkmark.shield.fill")
                 .foregroundColor(.green)
                 .font(.system(size: 11))
-            Text("Seatbelt offline · ~/.ssh, ~/.aws, .env hidden · redaction on")
+            Text("Commands run offline in Seatbelt. MCP upstream tools run outside the sandbox with their own permissions.")
                 .font(.system(size: 10))
                 .foregroundColor(.secondary)
-                .lineLimit(1)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer()
             if controller.blockedCallCount > 0 {
                 Text("\(controller.blockedCallCount) blocked")
@@ -499,6 +499,7 @@ struct PopoverView: View {
                 .toggleStyle(.switch)
                 .controlSize(.mini)
                 .labelsHidden()
+                .accessibilityLabel("Share \(item.displayName)")
             }
 
             if isExpanded {
@@ -713,6 +714,7 @@ struct PopoverView: View {
                                     .toggleStyle(.switch)
                                     .controlSize(.mini)
                                     .labelsHidden()
+                                    .accessibilityLabel("Ask for approval before calling \(tool.name)")
                                     .disabled(!tool.enabled)
                             }
                         }
@@ -879,6 +881,8 @@ struct PopoverView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 7))
                 }
 
+                Text("Stop MCP clients on the agent machine before running the join command; keep them stopped until installation finishes.")
+                    .font(.caption)
                 let cmd = controller.joinCommand(for: codeOrToken)
                 HStack(spacing: 8) {
                     HStack(spacing: 5) {
@@ -956,6 +960,16 @@ struct PopoverView: View {
             )
             .clipShape(RoundedRectangle(cornerRadius: 9))
 
+        case .confirmingHost(let container, let words):
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Confirm the host on \(container)")
+                Text(words).font(.system(.title3, design: .monospaced)).textSelection(.enabled)
+                Text("Compare these guest-side words with the host code you just approved. Only continue if they match.").font(.caption)
+                HStack {
+                    Button("Decline") { controller.confirmDockerHost(accept: false) }
+                    Button("Codes match") { controller.confirmDockerHost(accept: true) }
+                }
+            }
         case .paired(let guestName):
             HStack(spacing: 8) {
                 Image(systemName: "checkmark.circle.fill")
@@ -1264,9 +1278,17 @@ struct PopoverView: View {
                         HStack {
                             Image(systemName: "hand.raised.fill")
                                 .foregroundColor(.orange)
-                            Text("\(guest.displayName) wants a pass")
+                            Text(guest.trustedLabel.map { "Trusted: \($0) wants a pass" } ?? "Unverified name: \(guest.displayName) wants a pass")
                                 .font(.system(size: 12, weight: .semibold))
                             Spacer()
+                        }
+                        Text(guest.holder)
+                            .font(.system(size: 10, design: .monospaced))
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if guest.trustedLabel == nil {
+                            Text("Compare this full key with the guest over a trusted channel before approving.")
+                                .font(.caption)
                         }
                         HStack(spacing: 8) {
                             Button("Deny") { controller.denyPending(guest) }
