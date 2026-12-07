@@ -269,6 +269,9 @@ jobs:
           plist="$app/Contents/Info.plist"
           plutil -lint "$plist"
           codesign --verify --deep --strict "$app"
+          [ "$(/usr/libexec/PlistBuddy -c "Print CFBundleIconFile" "$plist")" = AppIcon ] &&
+            [ -s "$app/Contents/Resources/AppIcon.icns" ] ||
+            { echo "::error::the app icon is missing"; exit 1; }
           archs=$(lipo -archs "$app/Contents/MacOS/Guestpass")
           [[ " $archs " == *" arm64 "* && " $archs " == *" x86_64 "* ]] ||
             { echo "::error::expected arm64 and x86_64, got: $archs"; exit 1; }
