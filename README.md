@@ -85,6 +85,7 @@ Fork [tenuo-ai/guestpass-hold-demo](https://github.com/tenuo-ai/guestpass-hold-d
 
 ## Also
 
+- **macOS menu-bar app:** Native SwiftUI companion with global hotkey (`⌃⌥⌘G`), local Docker auto-pair, local MCP tool selection, Touch ID approvals, and `guestpass://` handoff. [macOS app](apps/macos/README.md)
 - **Share a local repro with a teammate:** Send a browser and remote-MCP link with zero install on their side (`npx @tenuo/guestpass expose . --via https://guest.tenuo.ai --open -- npm run build`). [Sharing guide](docs/multi-user-sharing.md)
 - **GitHub issue triage bot:** Label an issue and a GitHub Action asks the reporter for a guestpass, investigates what they approve, and posts a diagnosis they review (`npx @tenuo/guestpass init`). [GitHub guide](docs/github-triage.md)
 - **Kubernetes, headless servers, and MCP upstreams:** [Kubernetes (`k8s-tools`)](docs/kubernetes-support.md) · [Headless servers](docs/multi-user-sharing.md#run-on-a-server) · [MCP servers (`--upstreams`)](docs/multi-user-sharing.md#share-tools-from-an-mcp-server)

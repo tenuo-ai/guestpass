@@ -1045,10 +1045,10 @@ pub async fn run_join(args: Join) -> Result<()> {
             let dest = target.config_path(&home, &cwd);
             let written = mcp_install::install_mcp_server(&dest, "guestpass", entry.clone())?;
             eprintln!(
-                "Configured {} MCP server in {} (restart {} to load it).",
+                "Configured {} MCP server in {} ({}).",
                 target.label(),
                 written.display(),
-                target.label()
+                target.reload_hint()
             );
             installed = true;
         }
