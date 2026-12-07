@@ -56,6 +56,14 @@ final class GuestpassController: ObservableObject {
     @Published var pairState: PairState = .idle
     @Published var useDirectPairing: Bool = false // 6-digit code via https://guest.tenuo.ai
     @Published var selectedClient: ClientFlag = .claude
+    @Published var dockerConfirmWords: String?
+    private var hostPromptConsumed = false
+    private var hostDecisionSent = false
+
+    var canConfirmPairing: Bool {
+        guard !hostDecisionSent, case .confirming(_, _, let words) = pairState else { return false }
+        return dockerContainer == nil || dockerConfirmWords == words
+    }
 
     // Local MCP tool probe state
     @Published var probingMcpServerId: String?
@@ -94,9 +102,11 @@ final class GuestpassController: ObservableObject {
     private var notifiedAskingIds: Set<String> = []
 
     private let homeURL: URL
+    private let dockerCommand: [String]
 
-    init(homeURL: URL = FileManager.default.homeDirectoryForCurrentUser, loadSystemState: Bool = true) {
+    init(homeURL: URL = FileManager.default.homeDirectoryForCurrentUser, loadSystemState: Bool = true, dockerCommand: [String] = ["docker"]) {
         self.homeURL = homeURL
+        self.dockerCommand = dockerCommand
         guard loadSystemState else { return }
         resolveBinary()
         reloadDiskState()
@@ -412,7 +422,7 @@ final class GuestpassController: ObservableObject {
         let gen = pairGeneration
         let proc = Process(), input = Pipe(), errors = Pipe()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        proc.arguments = ["docker", "exec", "-i", containerName, "guestpass", "join", token, "--name", containerName, selectedClient.rawValue, "--clients-stopped"]
+        proc.arguments = dockerCommand + ["exec", "-i", containerName, "guestpass", "join", token, "--name", containerName, selectedClient.rawValue, "--clients-stopped"]
         proc.environment = enrichedEnvironment()
         proc.standardInput = input; proc.standardOutput = FileHandle.nullDevice; proc.standardError = errors
         dockerJoinInput = input.fileHandleForWriting
@@ -422,9 +432,12 @@ final class GuestpassController: ObservableObject {
             if data.isEmpty { handle.readabilityHandler = nil; return }
             let chunk = String(decoding: data, as: UTF8.self)
             Task { @MainActor [weak self] in
-                guard let self, self.pairGeneration == gen else { return }
+                guard let self, self.pairGeneration == gen, self.dockerJoinProcess === proc else { return }
                 self.dockerJoinOutput += chunk
-                if self.dockerJoinOutput.contains("Do they match?"),
+                if let words = self.firstMatch(in: self.dockerJoinOutput, pattern: #"Confirm code:\s*([a-z]+(?:-[a-z]+)+)"#) {
+                    self.dockerConfirmWords = words
+                }
+                if self.dockerJoinInput != nil, self.hostDecisionSent, self.dockerJoinOutput.contains("Do they match?"),
                    let words = self.firstMatch(in: self.dockerJoinOutput, pattern: #"Confirm code:\s*([a-z]+(?:-[a-z]+)+)"#) {
                     self.pairState = .confirmingHost(container: containerName, words: words)
                 }
@@ -433,7 +446,7 @@ final class GuestpassController: ObservableObject {
         proc.terminationHandler = { [weak self] finished in
             errors.fileHandleForReading.readabilityHandler = nil
             Task { @MainActor [weak self] in
-                guard let self, self.pairGeneration == gen else { return }
+                guard let self, self.pairGeneration == gen, self.dockerJoinProcess === finished else { return }
                 self.dockerJoinProcess = nil
                 self.dockerJoinInput = nil
                 self.pairState = finished.terminationStatus == 0
@@ -624,7 +637,7 @@ final class GuestpassController: ObservableObject {
             }
             guard let chunk = String(data: data, encoding: .utf8) else { return }
             Task { @MainActor [weak self] in
-                guard let self, self.pairGeneration == gen else { return }
+                guard let self, self.pairGeneration == gen, self.pairProcess === proc else { return }
                 self.handlePairOutput(chunk)
             }
         }
@@ -668,6 +681,9 @@ final class GuestpassController: ObservableObject {
         pairGeneration += 1
         pendingDockerAutoJoinContainer = nil
         dockerContainer = nil
+        dockerConfirmWords = nil
+        hostPromptConsumed = false
+        hostDecisionSent = false
         try? dockerJoinInput?.close()
         dockerJoinInput = nil
         if let process = dockerJoinProcess, process.isRunning { process.terminate(); kill(process.processIdentifier, SIGKILL); process.waitUntilExit() }
@@ -691,12 +707,14 @@ final class GuestpassController: ObservableObject {
     private func handlePairOutput(_ chunk: String) {
         pairStderrBuffer += chunk
         let text = pairStderrBuffer
+        guard !hostDecisionSent else { return }
 
         // 1. Confirmation prompt (3-word commit-reveal SAS)
-        if let guestName = firstMatch(in: text, pattern: #"Pairing request from:\s*(.+)"#),
+        if !hostPromptConsumed, let guestName = firstMatch(in: text, pattern: #"Pairing request from:\s*(.+)"#),
            let guestKey = firstMatch(in: text, pattern: #"Guest key:\s*(\S+)"#),
            let confirm = firstMatch(in: text, pattern: #"Confirm code:\s*([a-z]+(?:-[a-z]+)+)"#)
         {
+            hostPromptConsumed = true
             pairState = .confirming(
                 guestName: guestName.trimmingCharacters(in: .whitespaces),
                 guestKey: guestKey.trimmingCharacters(in: .whitespaces),
@@ -708,6 +726,8 @@ final class GuestpassController: ObservableObject {
             )
             return
         }
+
+        guard !hostPromptConsumed else { return }
 
         // 2. Direct token (also powers 1-click Docker auto-pair!)
         if let token = firstMatch(in: text, pattern: #"guestpass join (pair:[0-9a-f]{64}:\d{3}-\d{3})"#) {
@@ -733,7 +753,9 @@ final class GuestpassController: ObservableObject {
     }
 
     func confirmPairing(accept: Bool) {
+        guard !accept || canConfirmPairing else { return }
         guard let stdin = pairStdin else { return }
+        hostDecisionSent = true
         let reply = accept ? "y\n" : "n\n"
         if let data = reply.data(using: .utf8) {
             try? stdin.write(contentsOf: data)

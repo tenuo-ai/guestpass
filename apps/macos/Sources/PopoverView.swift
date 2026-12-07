@@ -934,6 +934,16 @@ struct PopoverView: View {
                     .padding(.vertical, 8)
                     .background(brandAccent.opacity(0.1))
                     .clipShape(RoundedRectangle(cornerRadius: 7))
+                if let guestWords = controller.dockerConfirmWords {
+                    Text("Container code: \(guestWords)")
+                        .font(.system(.body, design: .monospaced))
+                        .textSelection(.enabled)
+                    if guestWords != confirmWords {
+                        Text("Codes do not match. Decline this pairing.").foregroundColor(.red)
+                    }
+                } else if !controller.canConfirmPairing {
+                    Text("Waiting for the container's confirmation code…").font(.caption)
+                }
                 Text(guestKey)
                     .font(.system(size: 9.5, design: .monospaced))
                     .foregroundColor(.secondary)
@@ -947,6 +957,7 @@ struct PopoverView: View {
                     Button(action: { controller.confirmPairing(accept: true) }) {
                         Label("Trust \(guestName)", systemImage: "checkmark.shield.fill")
                     }
+                    .disabled(!controller.canConfirmPairing)
                     .buttonStyle(.borderedProminent)
                     .tint(.green)
                     .controlSize(.small)

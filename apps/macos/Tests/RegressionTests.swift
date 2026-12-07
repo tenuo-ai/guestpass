@@ -137,6 +137,60 @@ while True: time.sleep(.05)
         try await waitUntil { app.sessionError?.contains("Could not answer web request") == true }
         check(app.sessionError?.contains("Could not answer web request") == true, "web failure surfaced with full pipes")
         check(app.incomingWebRequestLink != nil, "failed request retained for retry")
+        // Exercise host/guest output ordering without Docker or a live peer.
+        let host = root.appendingPathComponent("pair-host.py")
+        let docker = root.appendingPathComponent("pair-docker.py")
+        try #"""
+#!/usr/bin/env python3
+import sys,os,time
+root=os.path.dirname(__file__)
+print('guestpass join pair:'+'a'*64+':123-456',file=sys.stderr,flush=True)
+while not os.path.exists(os.path.join(root,'docker-started')): time.sleep(.02)
+print('Pairing request from: box\nGuest key: key\nConfirm code: one-two-three',file=sys.stderr,flush=True)
+if sys.stdin.readline().strip()!='y': sys.exit(1)
+open(os.path.join(root,'host-approved'),'w').close()
+time.sleep(.3)
+print('Host completed',file=sys.stderr,flush=True)
+time.sleep(.3)
+"""#.write(to: host, atomically: true, encoding: .utf8)
+        try #"""
+#!/usr/bin/env python3
+import sys,os,time
+root=os.path.dirname(__file__)
+open(os.path.join(root,'docker-started'),'w').close()
+while not os.path.exists(os.path.join(root,'release-code')): time.sleep(.02)
+print('Confirm code: one-two-three',file=sys.stderr,flush=True)
+while not os.path.exists(os.path.join(root,'host-approved')): time.sleep(.02)
+print('Do they match?',file=sys.stderr,flush=True)
+if sys.stdin.readline().strip()!='yes': sys.exit(1)
+print('Installing configuration',file=sys.stderr,flush=True)
+time.sleep(.2)
+print('Installed',file=sys.stderr,flush=True)
+"""#.write(to: docker, atomically: true, encoding: .utf8)
+        for script in [host, docker] { try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path) }
+        let pairing = GuestpassController(homeURL: root, loadSystemState: false, dockerCommand: [docker.path])
+        pairing.binaryPath = host.path
+        pairing.useDirectPairing = true
+        pairing.startPairing(dockerTarget: "box")
+        try await waitUntil {
+            if case .confirming = pairing.pairState { return FileManager.default.fileExists(atPath: root.appendingPathComponent("docker-started").path) }
+            return false
+        }
+        check(!pairing.canConfirmPairing, "cannot trust before seeing guest words")
+        pairing.confirmPairing(accept: true)
+        check(!FileManager.default.fileExists(atPath: root.appendingPathComponent("host-approved").path), "premature trust refused")
+        try Data().write(to: root.appendingPathComponent("release-code"))
+        try await waitUntil { pairing.canConfirmPairing }
+        check(pairing.dockerConfirmWords == "one-two-three", "guest words displayed before host trust")
+        pairing.confirmPairing(accept: true)
+        try await waitUntil { if case .confirmingHost = pairing.pairState { return true }; return false }
+        try await Task.sleep(nanoseconds: 800_000_000)
+        check({ if case .confirmingHost = pairing.pairState { return true }; return false }(), "late host output cannot replace guest prompt")
+        pairing.confirmDockerHost(accept: true)
+        try await waitUntil { if case .paired = pairing.pairState { return true }; return false }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        check({ if case .paired = pairing.pairState { return true }; return false }(), "late Docker output cannot reopen prompt")
+        pairing.cancelPairing()
         print("macOS regression tests passed")
     }
 }
