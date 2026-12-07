@@ -711,7 +711,7 @@ final class GuestpassController: ObservableObject {
 
         // 1. Confirmation prompt (3-word commit-reveal SAS)
         if !hostPromptConsumed, let guestName = firstMatch(in: text, pattern: #"(?m)^Pairing request from: ([^\r\n]+)\n"#),
-           let guestKey = firstMatch(in: text, pattern: #"(?m)^Guest key: (\S+)\n"#),
+           let guestKey = firstMatch(in: text, pattern: #"(?m)^Guest key:[ \t]+(\S+)\n"#),
            let confirm = pairingConfirmationWords(in: text)
         {
             hostPromptConsumed = true
@@ -880,6 +880,7 @@ final class GuestpassController: ObservableObject {
         cancelPairing()
 
         guard let bin = binaryPath else {
+            isStartingSession = false
             sessionError = "guestpass CLI binary not found"
             return
         }

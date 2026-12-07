@@ -119,8 +119,13 @@ signal.signal(signal.SIGTERM,stop)
 while True: time.sleep(.05)
 """#.write(to: fakeCLI, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fakeCLI.path)
-        app.binaryPath = fakeCLI.path
         let item = app.presets.first { $0.key == "named" }!
+        app.binaryPath = nil
+        app.startSession(preset: item, viaWebBridge: false)
+        try await waitUntil { app.sessionError == "guestpass CLI binary not found" }
+        check(!app.isStartingSession, "missing CLI clears starting indicator")
+        check(app.activePresetId == nil, "missing CLI does not activate a preset")
+        app.binaryPath = fakeCLI.path
         app.startSession(preset: item, viaWebBridge: false)
         try await waitUntil {
             ((try? String(contentsOf: root.appendingPathComponent("launches"), encoding: .utf8)) ?? "").split(separator: "\n").count == 1
@@ -154,7 +159,11 @@ import sys,os,time
 root=os.path.dirname(__file__)
 print('guestpass join pair:'+'a'*64+':123-456',file=sys.stderr,flush=True)
 while not os.path.exists(os.path.join(root,'docker-started')): time.sleep(.02)
-print('Pairing request from: box\nGuest key: key\nConfirm code: one-two-three',file=sys.stderr,flush=True)
+sys.stderr.write('Pairing request from: box\nGuest key:    key\nConfirm code: one-two')
+sys.stderr.flush()
+open(os.path.join(root,'partial-host-code'),'w').close()
+while not os.path.exists(os.path.join(root,'finish-host-code')): time.sleep(.02)
+print('-three',file=sys.stderr,flush=True)
 if sys.stdin.readline().strip()!='y': sys.exit(1)
 open(os.path.join(root,'host-approved'),'w').close()
 time.sleep(.3)
@@ -181,6 +190,10 @@ print('Installed',file=sys.stderr,flush=True)
         pairing.binaryPath = host.path
         pairing.useDirectPairing = true
         pairing.startPairing(dockerTarget: "box")
+        try await waitUntil { FileManager.default.fileExists(atPath: root.appendingPathComponent("partial-host-code").path) }
+        check(!pairing.canConfirmPairing, "partial host code cannot enable Trust")
+        check({ if case .confirming = pairing.pairState { return false }; return true }(), "partial host code does not consume prompt")
+        try Data().write(to: root.appendingPathComponent("finish-host-code"))
         try await waitUntil {
             if case .confirming = pairing.pairState { return FileManager.default.fileExists(atPath: root.appendingPathComponent("docker-started").path) }
             return false
