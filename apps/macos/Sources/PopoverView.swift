@@ -287,6 +287,26 @@ struct PopoverView: View {
                 protectionShieldBar
             }
 
+            if controller.attachedExternalPid != nil, let title = controller.attachedSessionTitle {
+                HStack(spacing: 8) {
+                    Image(systemName: "terminal.fill")
+                        .font(.system(size: 11))
+                        .foregroundColor(.green)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Attached to terminal session: \(title)")
+                            .font(.system(size: 11, weight: .semibold))
+                            .lineLimit(1)
+                        Text("Approvals and End Pass control the running CLI session.")
+                            .font(.system(size: 10))
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                }
+                .padding(9)
+                .background(Color.green.opacity(0.08))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+
             if let webLink = controller.sharedWebLink {
                 HStack(spacing: 8) {
                     Image(systemName: "link.circle.fill")
@@ -1284,6 +1304,84 @@ struct PopoverView: View {
     private var approvalsSection: some View {
         if let state = controller.sessionState {
             VStack(alignment: .leading, spacing: 8) {
+                if let req = state.request, req.isWaiting {
+                    let namedCount = req.namedItems?.count ?? 0
+                    VStack(alignment: .leading, spacing: 7) {
+                        HStack {
+                            Image(systemName: "envelope.badge.shield.half.filled")
+                                .foregroundColor(.orange)
+                            Text(req.trustedLabel.map { "Trusted: \($0) requested a pass" } ?? "Unverified name: \(req.displayName) requested a pass")
+                                .font(.system(size: 12, weight: .semibold))
+                            Spacer()
+                        }
+                        Text(req.holder)
+                            .font(.system(size: 10, design: .monospaced))
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if req.trustedLabel == nil {
+                            Text("Compare this full key with the requester over a trusted channel before approving.")
+                                .font(.caption)
+                        }
+                        if let want = req.want, !want.isEmpty {
+                            Text(want)
+                                .font(.system(size: 10.5))
+                                .foregroundColor(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if req.undelivered == true {
+                            Text("Delivery failed: retry or check the dashboard")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundColor(.orange)
+                        } else if req.hasExplicitItems {
+                            Text("\(namedCount) named item\(namedCount == 1 ? "" : "s")")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundColor(.secondary)
+                        } else {
+                            Text("Pick files in the dashboard before approving")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundColor(.secondary)
+                        }
+                        HStack(spacing: 6) {
+                            Button("Deny") { controller.denyRequest() }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            if req.hasExplicitItems {
+                                Button("Dashboard") { controller.openLocalDashboard() }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .help("Review or change items in the local browser dashboard")
+                                Spacer()
+                                Button(action: { controller.fulfilRequest(req) }) {
+                                    Label(
+                                        controller.requireTouchID
+                                            ? "Touch ID"
+                                            : (req.undelivered == true ? "Retry" : "Approve"),
+                                        systemImage: controller.requireTouchID ? "touchid" : "checkmark"
+                                    )
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.green)
+                                .controlSize(.small)
+                            } else {
+                                Spacer()
+                                Button(action: { controller.openLocalDashboard() }) {
+                                    Label("Choose in Dashboard", systemImage: "safari")
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.green)
+                                .controlSize(.small)
+                            }
+                        }
+                    }
+                    .padding(10)
+                    .background(Color.orange.opacity(0.11))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9)
+                            .stroke(Color.orange.opacity(0.35), lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 9))
+                }
+
                 ForEach(state.pending) { guest in
                     VStack(alignment: .leading, spacing: 7) {
                         HStack {

@@ -1601,6 +1601,22 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
         eprintln!("Owner dashboard (keep private): {url}");
         Some(url)
     };
+    let _session_registration = if interactive_dashboard {
+        let (home, project_root) = {
+            let tools = host.tools();
+            (tools.home.clone(), tools.project_root.clone())
+        };
+        register_local_session(
+            &home,
+            &format!("http://{address}/"),
+            &host.control,
+            &project_root,
+            &host.evidence,
+        )
+        .ok()
+    } else {
+        None
+    };
     // A request is approved in this terminal when the owner named what to
     // offer and is at it; otherwise on the dashboard or through its file.
     let ask_here = host.request.is_some()
@@ -2231,6 +2247,89 @@ fn private_write(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
     file.write_all(bytes)?;
     file.sync_all()?;
     Ok(())
+}
+
+/// Private descriptor for an interactive local session under
+/// `~/.guestpass/sessions/<pid>.json`, automatically removed when the session ends.
+struct SessionRegistration {
+    path: PathBuf,
+}
+
+impl Drop for SessionRegistration {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn register_local_session(
+    home: &std::path::Path,
+    url: &str,
+    token: &str,
+    root: &std::path::Path,
+    evidence: &std::path::Path,
+) -> Result<SessionRegistration> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    let base = trust::store_dir(home)?;
+    let sessions_dir = base.join("sessions");
+    if !sessions_dir.exists() {
+        match std::fs::DirBuilder::new().mode(0o700).create(&sessions_dir) {
+            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
+                return Err(error.into());
+            }
+            _ => {}
+        }
+    }
+    let dir_meta = std::fs::symlink_metadata(&sessions_dir)?;
+    ensure!(
+        dir_meta.is_dir(),
+        ".guestpass/sessions must be a directory and not a symlink"
+    );
+    if dir_meta.permissions().mode() & 0o077 != 0 {
+        std::fs::set_permissions(&sessions_dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+
+    let pid = std::process::id();
+    let target = sessions_dir.join(format!("{pid}.json"));
+    if let Ok(meta) = std::fs::symlink_metadata(&target) {
+        ensure!(
+            meta.is_file(),
+            "session descriptor path must not be a symlink or directory"
+        );
+    }
+
+    let cwd = std::env::current_dir().ok();
+    let abs_evidence = if evidence.is_absolute() {
+        evidence.to_path_buf()
+    } else if let Some(dir) = &cwd {
+        dir.join(evidence)
+    } else {
+        evidence.to_path_buf()
+    };
+
+    let started_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let payload = serde_json::to_vec(&serde_json::json!({
+        "version": 1,
+        "url": url,
+        "token": token,
+        "pid": pid,
+        "root": root.display().to_string(),
+        "cwd": cwd.as_ref().map(|d| d.display().to_string()),
+        "evidence_path": abs_evidence.display().to_string(),
+        "started_at": started_at,
+    }))?;
+    let tmp = sessions_dir.join(format!(
+        ".{pid}.{}.tmp",
+        guestpass_session::room::random_id()
+    ));
+    private_write(&tmp, &payload)?;
+    if let Err(error) = std::fs::rename(&tmp, &target) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error.into());
+    }
+    Ok(SessionRegistration { path: target })
 }
 pub fn identity(args: Identity) -> Result<()> {
     let key = SigningKey::generate();
@@ -3800,6 +3899,94 @@ mod result_tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn register_local_session_writes_private_descriptor_and_cleans_up_on_drop() -> anyhow::Result<()>
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir()?;
+        let project = tmp.path().join("demo-repo");
+        std::fs::create_dir_all(&project)?;
+        let expected_path = tmp
+            .path()
+            .join(".guestpass")
+            .join("sessions")
+            .join(format!("{}.json", std::process::id()));
+        {
+            let _guard = super::register_local_session(
+                tmp.path(),
+                "http://127.0.0.1:45123/",
+                "secret-token-123",
+                &project,
+                std::path::Path::new("receipts/session.json"),
+            )?;
+            let dir_mode = std::fs::symlink_metadata(tmp.path().join(".guestpass/sessions"))?
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(dir_mode, 0o700);
+            let file_mode = std::fs::symlink_metadata(&expected_path)?
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(file_mode, 0o600);
+            let parsed: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&expected_path)?)?;
+            assert_eq!(parsed["version"], 1);
+            assert_eq!(parsed["url"], "http://127.0.0.1:45123/");
+            assert_eq!(parsed["token"], "secret-token-123");
+            assert_eq!(parsed["pid"], std::process::id());
+            assert_eq!(parsed["root"], project.display().to_string());
+            let ev = parsed["evidence_path"].as_str().unwrap_or("");
+            assert!(
+                std::path::Path::new(ev).is_absolute() && ev.ends_with("receipts/session.json"),
+                "expected absolute evidence_path, got {ev:?}"
+            );
+        }
+        assert!(
+            !expected_path.exists(),
+            "session descriptor should be removed on drop"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn register_local_session_rejects_symlink_sessions_dir_and_target() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let decoy = tmp.path().join("decoy");
+        std::fs::create_dir_all(&decoy)?;
+        let gp_dir = tmp.path().join(".guestpass");
+        std::fs::create_dir_all(&gp_dir)?;
+        std::os::unix::fs::symlink(&decoy, gp_dir.join("sessions"))?;
+        assert!(
+            super::register_local_session(
+                tmp.path(),
+                "http://127.0.0.1:1/",
+                "tok",
+                tmp.path(),
+                std::path::Path::new("session.json"),
+            )
+            .is_err()
+        );
+
+        std::fs::remove_file(gp_dir.join("sessions"))?;
+        std::fs::create_dir_all(gp_dir.join("sessions"))?;
+        let target = gp_dir
+            .join("sessions")
+            .join(format!("{}.json", std::process::id()));
+        std::os::unix::fs::symlink(decoy.join("out.json"), &target)?;
+        assert!(
+            super::register_local_session(
+                tmp.path(),
+                "http://127.0.0.1:1/",
+                "tok",
+                tmp.path(),
+                std::path::Path::new("session.json"),
+            )
+            .is_err()
+        );
+        Ok(())
     }
 
     #[test]

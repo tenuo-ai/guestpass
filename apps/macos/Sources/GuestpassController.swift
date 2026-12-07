@@ -40,6 +40,8 @@ final class GuestpassController: ObservableObject {
 
     // Active sharing session
     @Published var activePresetId: String?
+    @Published var attachedExternalPid: Int32?
+    @Published var attachedSessionTitle: String?
     @Published var isStartingSession: Bool = false
     @Published var sessionState: SessionState?
     @Published var sessionError: String?
@@ -84,6 +86,8 @@ final class GuestpassController: ObservableObject {
     private var controlDescriptor: ControlDescriptor?
     private var pollTimer: Timer?
     private var countdownTimer: Timer?
+    private var sessionDiscoveryTimer: Timer?
+    private var externalSessionMisses: Int = 0
     private var autoInviteWebGuest: Bool = false
 
     private var pairProcess: Process?
@@ -98,6 +102,7 @@ final class GuestpassController: ObservableObject {
     private var dockerJoinInput: FileHandle?
     private var dockerJoinOutput = ""
 
+    private var notifiedRequestHolder: String?
     private var notifiedPendingIds: Set<String> = []
     private var notifiedAskingIds: Set<String> = []
 
@@ -111,13 +116,15 @@ final class GuestpassController: ObservableObject {
         resolveBinary()
         reloadDiskState()
         requestNotificationPermission()
+        startExternalSessionWatcher()
     }
 
     // MARK: - Derived Menu Bar State
 
     var pendingApprovalCount: Int {
         guard let state = sessionState else { return 0 }
-        return state.pending.count + state.asking.count
+        let reqCount = (state.request?.isWaiting == true) ? 1 : 0
+        return reqCount + state.pending.count + state.asking.count
     }
 
     var blockedCallCount: Int {
@@ -126,7 +133,7 @@ final class GuestpassController: ObservableObject {
     }
 
     var isSharing: Bool {
-        activePresetId != nil && (sessionState?.closed != true)
+        (activePresetId != nil || attachedExternalPid != nil) && (sessionState?.closed != true)
     }
 
     var menuBarLabelText: String? {
@@ -203,6 +210,9 @@ final class GuestpassController: ObservableObject {
         loadTrustedGuests()
         discoverLocalMcpServers()
         refreshDockerContainers()
+        Task {
+            await discoverExternalSessions()
+        }
     }
 
     private var guestpassDir: URL {
@@ -941,44 +951,222 @@ final class GuestpassController: ObservableObject {
         proc.terminationHandler = { [weak self] finished in
             stderrPipe.fileHandleForReading.readabilityHandler = nil
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                let wasActive = self.exposeProcess === finished
-                if wasActive {
-                    self.pollTimer?.invalidate()
-                    self.countdownTimer?.invalidate()
-                    self.activePresetId = nil
-                    self.isStartingSession = false
-                    self.exposeProcess = nil
-                    self.controlDescriptor = nil
-                    self.controlFilePath = nil
-                    self.countdownText = ""
-                    if finished.terminationStatus != 0 && self.sessionState?.closed != true {
-                        let line = self.exposeStderrBuffer.split(separator: "\n").last.map(String.init) ?? "Session exited"
-                        self.sessionError = line
-                    }
-                    self.sessionState = nil
+                guard let self, self.exposeProcess === finished else { return }
+                self.sessionGeneration += 1
+                self.pollTimer?.invalidate()
+                self.countdownTimer?.invalidate()
+                self.activePresetId = nil
+                self.isStartingSession = false
+                self.exposeProcess = nil
+                self.controlDescriptor = nil
+                self.controlFilePath = nil
+                self.countdownText = ""
+                if finished.terminationStatus != 0 && self.sessionState?.closed != true {
+                    let line = self.exposeStderrBuffer.split(separator: "\n").last.map(String.init) ?? "Session exited"
+                    self.sessionError = line
                 }
+                self.sessionState = nil
             }
         }
 
         do {
             try proc.run()
+            sessionGeneration += 1
+            let gen = sessionGeneration
             exposeProcess = proc
             activePresetId = preset.id
             controlFilePath = ctlPath
             lastReceiptPath = evPath
-            startPollingControlFile(path: ctlPath)
+            notifiedRequestHolder = nil
+            startPollingControlFile(path: ctlPath, generation: gen)
         } catch {
             isStartingSession = false
             sessionError = "Failed to start guestpass expose: \(error.localizedDescription)"
         }
     }
 
-    private func startPollingControlFile(path: String) {
+    private var recentlyStoppedExternalPids: [Int32: Date] = [:]
+    private var attachedSessionCwd: String?
+    private var attachedEvidencePath: String?
+
+    private func normalizedReceiptPath(_ path: String?) -> String? {
+        guard let path, !path.isEmpty else { return attachedEvidencePath }
+        let expanded = (path as NSString).expandingTildeInPath
+        if expanded.hasPrefix("/") {
+            return expanded
+        }
+        if let cwd = attachedSessionCwd, !cwd.isEmpty {
+            return URL(fileURLWithPath: cwd).appendingPathComponent(expanded).standardizedFileURL.path
+        }
+        return attachedEvidencePath ?? expanded
+    }
+
+    private func startExternalSessionWatcher() {
+        sessionDiscoveryTimer?.invalidate()
+        sessionDiscoveryTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.discoverExternalSessions()
+            }
+        }
+    }
+
+    private func isLoopbackURL(_ raw: String) -> URL? {
+        guard let url = URL(string: raw),
+              url.scheme == "http",
+              let host = url.host?.lowercased(),
+              host == "127.0.0.1" || host == "localhost" || host == "::1"
+        else {
+            return nil
+        }
+        return url
+    }
+
+    private func isProcessGone(_ pid: Int32) -> Bool {
+        if kill(pid, 0) == 0 { return false }
+        return errno == ESRCH
+    }
+
+    /// Scans `~/.guestpass/sessions/*.json` for live `guestpass expose` runs
+    /// started from a terminal and attaches automatically so approvals and
+    /// revocation work in the menu bar without opening a browser tab.
+    func discoverExternalSessions() async {
+        guard exposeProcess == nil, !isStartingSession, attachedExternalPid == nil else {
+            return
+        }
+        // While End Pass is still ending a session, it may need to restore
+        // that session: attach nothing else until the shutdown has finished.
+        if let pending = shutdownTask {
+            await pending.value
+            guard exposeProcess == nil, !isStartingSession, attachedExternalPid == nil else {
+                return
+            }
+        }
+        let scanGeneration = sessionGeneration
+        guard let sessions = try? PrivateSessionsDirectory(guestpassDirectory: guestpassDir) else { return }
+
+        let now = Date()
+        recentlyStoppedExternalPids = recentlyStoppedExternalPids.filter { now.timeIntervalSince($0.value) < 5.0 }
+
+        let candidates = sessions.descriptors().sorted { $0.modified > $1.modified }
+
+        for file in candidates {
+            guard let reg = try? JSONDecoder().decode(RegisteredSession.self, from: file.data) else {
+                continue
+            }
+            if let pid = reg.pid {
+                if isProcessGone(pid) {
+                    sessions.remove(file.name)
+                    continue
+                }
+                if recentlyStoppedExternalPids[pid] != nil {
+                    continue
+                }
+            }
+            guard let baseURL = isLoopbackURL(reg.url) else {
+                continue
+            }
+            var req = URLRequest(url: baseURL.appendingPathComponent("state"))
+            req.httpMethod = "GET"
+            req.setValue("Bearer \(reg.token)", forHTTPHeaderField: "Authorization")
+            req.timeoutInterval = 2
+
+            guard let (respData, response) = try? await URLSession.shared.data(for: req),
+                  let http = response as? HTTPURLResponse,
+                  http.statusCode == 200,
+                  let state = try? JSONDecoder().decode(SessionState.self, from: respData),
+                  !state.closed
+            else {
+                continue
+            }
+
+            // Re-check we did not start or attach another session while probing.
+            guard scanGeneration == sessionGeneration,
+                  exposeProcess == nil,
+                  !isStartingSession,
+                  attachedExternalPid == nil
+            else {
+                return
+            }
+
+            sessionGeneration += 1
+            let activeGen = sessionGeneration
+            controlDescriptor = ControlDescriptor(url: reg.url, token: reg.token)
+            controlFilePath = nil
+            attachedExternalPid = reg.pid ?? -1
+            attachedSessionCwd = reg.cwd
+            attachedEvidencePath = reg.evidencePath.map { ($0 as NSString).expandingTildeInPath }
+            let folderName = reg.root.map { URL(fileURLWithPath: $0).lastPathComponent } ?? ""
+            attachedSessionTitle = folderName.isEmpty ? "Terminal session" : folderName
+            sessionError = nil
+            sharedWebLink = nil
+            receiptVerificationOutput = nil
+            externalSessionMisses = 0
+            notifiedRequestHolder = nil
+            notifiedPendingIds.removeAll()
+            notifiedAskingIds.removeAll()
+            sessionState = state
+            lastRootKey = state.root
+            if let ev = attachedEvidencePath ?? normalizedReceiptPath(state.evidencePath) {
+                lastReceiptPath = ev
+            }
+            updateCountdown()
+            checkAndNotify(state: state)
+            startPollingControlFile(path: nil, generation: activeGen)
+            return
+        }
+    }
+
+    private struct ExternalAttachment {
+        let pid: Int32
+        let title: String?
+        let cwd: String?
+        let evidencePath: String?
+    }
+
+    /// Puts back an attached terminal session that could not be ended.
+    private func restoreExternalSession(_ external: ExternalAttachment, desc: ControlDescriptor) {
+        guard exposeProcess == nil, attachedExternalPid == nil else { return }
+        recentlyStoppedExternalPids[external.pid] = nil
+        // A preset waiting on this shutdown sees the new generation and does not start.
+        isStartingSession = false
+        sessionGeneration += 1
+        let gen = sessionGeneration
+        controlDescriptor = desc
+        controlFilePath = nil
+        attachedExternalPid = external.pid
+        attachedSessionTitle = external.title
+        attachedSessionCwd = external.cwd
+        attachedEvidencePath = external.evidencePath
+        externalSessionMisses = 0
+        sessionError = "Could not end the terminal session, so it is still running. Try again, or press Ctrl-C in its terminal."
+        startPollingControlFile(path: nil, generation: gen)
+        Task { await pollOnce(controlPath: nil, generation: gen) }
+    }
+
+    private func detachExternalSession(receiptPath: String?) {
+        sessionGeneration += 1
+        pollTimer?.invalidate()
+        countdownTimer?.invalidate()
+        if let ev = normalizedReceiptPath(receiptPath) {
+            lastReceiptPath = ev
+        }
+        attachedExternalPid = nil
+        attachedSessionTitle = nil
+        attachedSessionCwd = nil
+        attachedEvidencePath = nil
+        controlDescriptor = nil
+        controlFilePath = nil
+        sessionState = nil
+        countdownText = ""
+        sharedWebLink = nil
+        externalSessionMisses = 0
+    }
+
+    private func startPollingControlFile(path: String?, generation: Int) {
         pollTimer?.invalidate()
         pollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                await self?.pollOnce(controlPath: path)
+                await self?.pollOnce(controlPath: path, generation: generation)
             }
         }
         countdownTimer?.invalidate()
@@ -989,9 +1177,10 @@ final class GuestpassController: ObservableObject {
         }
     }
 
-    private func pollOnce(controlPath: String) async {
-        guard controlFilePath == controlPath else { return }
-        if controlDescriptor == nil {
+    private func pollOnce(controlPath: String?, generation: Int) async {
+        guard generation == sessionGeneration, controlFilePath == controlPath else { return }
+
+        if controlDescriptor == nil, let controlPath {
             guard let data = try? Data(contentsOf: URL(fileURLWithPath: controlPath)),
                   let desc = try? JSONDecoder().decode(ControlDescriptor.self, from: data)
             else {
@@ -1008,7 +1197,7 @@ final class GuestpassController: ObservableObject {
                     "all": true,
                     "seconds": 900,
                     "depth": 0,
-                ]), self.controlFilePath == controlPath, let link = resp["link"] as? String {
+                ]), generation == sessionGeneration, self.controlFilePath == controlPath, let link = resp["link"] as? String {
                     sharedWebLink = link
                     copyToClipboard(link)
                     sendNotification(
@@ -1018,7 +1207,9 @@ final class GuestpassController: ObservableObject {
                 }
             }
         }
-        guard controlFilePath == controlPath, let desc = controlDescriptor,
+        guard generation == sessionGeneration,
+              controlFilePath == controlPath,
+              let desc = controlDescriptor,
               let url = URL(string: desc.url)?.appendingPathComponent("state")
         else { return }
 
@@ -1029,18 +1220,62 @@ final class GuestpassController: ObservableObject {
 
         do {
             let (data, response) = try await URLSession.shared.data(for: req)
-            guard controlFilePath == controlPath, let http = response as? HTTPURLResponse, http.statusCode == 200 else { return }
+            guard generation == sessionGeneration, controlFilePath == controlPath else { return }
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+                // A dashboard that refuses the token is no longer the session it named.
+                let refused = (response as? HTTPURLResponse).map { [401, 403, 404].contains($0.statusCode) } ?? false
+                externalSessionUnreachable(refused: refused)
+                return
+            }
             let state = try JSONDecoder().decode(SessionState.self, from: data)
+            guard generation == sessionGeneration else { return }
+            externalSessionMisses = 0
+            if sessionError == Self.unreachableExternalSession {
+                sessionError = nil
+            }
             sessionState = state
             lastRootKey = state.root
+            if let ev = normalizedReceiptPath(state.evidencePath) {
+                lastReceiptPath = ev
+            }
+            if attachedExternalPid != nil && state.closed {
+                detachExternalSession(receiptPath: state.evidencePath)
+                return
+            }
             updateCountdown()
             checkAndNotify(state: state)
         } catch {
-            // Session shutting down or transient loopback hiccup
+            guard generation == sessionGeneration else { return }
+            externalSessionUnreachable(refused: false)
+        }
+    }
+
+    private static let unreachableExternalSession =
+        "Cannot reach the terminal session, which is still running. Retrying; End Pass or Ctrl-C in its terminal ends it."
+
+    /// An attached terminal session did not answer. It is let go only once
+    /// its process has exited or its dashboard refuses the token; while it
+    /// may still be serving a guest, End Pass stays available.
+    private func externalSessionUnreachable(refused: Bool) {
+        guard let pid = attachedExternalPid else { return }
+        externalSessionMisses += 1
+        if refused || (pid > 0 && isProcessGone(pid)) || (pid <= 0 && externalSessionMisses >= 2) {
+            detachExternalSession(receiptPath: sessionState?.evidencePath)
+            return
+        }
+        if externalSessionMisses >= 2 {
+            sessionError = Self.unreachableExternalSession
         }
     }
 
     private func checkAndNotify(state: SessionState) {
+        if let req = state.request, req.isWaiting, notifiedRequestHolder != req.holder {
+            notifiedRequestHolder = req.holder
+            sendNotification(
+                title: "Guestpass request from \(req.displayName)",
+                body: "Key \(req.shortKey) is waiting. Press ⌃⌥⌘G to approve."
+            )
+        }
         for p in state.pending where !notifiedPendingIds.contains(p.id) {
             notifiedPendingIds.insert(p.id)
             sendNotification(
@@ -1073,45 +1308,81 @@ final class GuestpassController: ObservableObject {
         countdownText = String(format: "%d:%02d", rem / 60, rem % 60)
     }
 
+    func fulfilRequest(_ request: IncomingRequest) {
+        guard let named = request.namedItems, !named.isEmpty else {
+            openLocalDashboard()
+            return
+        }
+        let gen = sessionGeneration
+        Task {
+            if requireTouchID {
+                let ok = await authenticateUser(reason: "Approve guestpass request for \(request.displayName)")
+                if !ok { return }
+            }
+            guard gen == sessionGeneration,
+                  sessionState?.request?.holder == request.holder
+            else { return }
+            await sendAction(["op": "fulfil", "items": named, "seconds": 900], expectedGeneration: gen)
+        }
+    }
+
+    func denyRequest() {
+        stopSession()
+    }
+
+    func openLocalDashboard() {
+        guard let desc = controlDescriptor,
+              let url = URL(string: "\(desc.url)#\(desc.token)")
+        else { return }
+        NSWorkspace.shared.open(url)
+    }
+
     func approvePending(_ guest: PendingGuest) {
-        let control = controlFilePath
+        let gen = sessionGeneration
         Task {
             if requireTouchID {
                 let ok = await authenticateUser(reason: "Approve guestpass access for \(guest.displayName)")
                 if !ok { return }
             }
-            guard control != nil, controlFilePath == control else { return }
-            await sendAction(["op": "approve", "id": guest.id, "holder": guest.holder])
+            guard gen == sessionGeneration,
+                  sessionState?.pending.contains(where: { $0.id == guest.id && $0.holder == guest.holder }) == true
+            else { return }
+            await sendAction(["op": "approve", "id": guest.id, "holder": guest.holder], expectedGeneration: gen)
         }
     }
 
     func denyPending(_ guest: PendingGuest) {
+        let gen = sessionGeneration
         Task {
-            await sendAction(["op": "deny", "id": guest.id])
+            await sendAction(["op": "deny", "id": guest.id], expectedGeneration: gen)
         }
     }
 
     func approveCall(_ call: AskingCall) {
-        let control = controlFilePath
+        let gen = sessionGeneration
         Task {
             if requireTouchID {
                 let ok = await authenticateUser(reason: "Approve tool call from \(call.name)")
                 if !ok { return }
             }
-            guard control != nil, controlFilePath == control else { return }
-            await sendAction(["op": "approve_call", "id": call.id])
+            guard gen == sessionGeneration,
+                  sessionState?.asking.contains(where: { $0.id == call.id }) == true
+            else { return }
+            await sendAction(["op": "approve_call", "id": call.id], expectedGeneration: gen)
         }
     }
 
     func denyCall(_ call: AskingCall) {
+        let gen = sessionGeneration
         Task {
-            await sendAction(["op": "deny_call", "id": call.id])
+            await sendAction(["op": "deny_call", "id": call.id], expectedGeneration: gen)
         }
     }
 
     func revokeGrant(_ grant: ActiveGrant) {
+        let gen = sessionGeneration
         Task {
-            await sendAction(["op": "revoke", "id": grant.id])
+            await sendAction(["op": "revoke", "id": grant.id], expectedGeneration: gen)
         }
     }
 
@@ -1123,8 +1394,24 @@ final class GuestpassController: ObservableObject {
         let desc = controlDescriptor
         let proc = exposeProcess
         let ctl = controlFilePath
+        if let extPid = attachedExternalPid, extPid > 0 {
+            recentlyStoppedExternalPids[extPid] = Date()
+        }
+        let external = attachedExternalPid.map {
+            ExternalAttachment(
+                pid: $0,
+                title: attachedSessionTitle,
+                cwd: attachedSessionCwd,
+                evidencePath: attachedEvidencePath
+            )
+        }
 
         activePresetId = nil
+        attachedExternalPid = nil
+        attachedSessionTitle = nil
+        attachedSessionCwd = nil
+        attachedEvidencePath = nil
+        externalSessionMisses = 0
         isStartingSession = false
         sharedWebLink = nil
         autoInviteWebGuest = false
@@ -1136,9 +1423,17 @@ final class GuestpassController: ObservableObject {
 
         shutdownTask = Task {
             await previousShutdown?.value
+            var ended = false
             if let desc {
-                _ = await sendActionReturningJSON(desc, body: ["op": "close"])
-                _ = await sendActionReturningJSON(desc, body: ["op": "stop"])
+                let closed = await sendActionSucceeded(desc, body: ["op": "close"])
+                let stopped = await sendActionSucceeded(desc, body: ["op": "stop"])
+                ended = closed || stopped
+            }
+            // A terminal session has no process of ours to stop: unless the
+            // CLI confirmed or has exited, it is still running, so show it.
+            if let external, let desc, !ended,
+               !(external.pid > 0 && isProcessGone(external.pid)) {
+                restoreExternalSession(external, desc: desc)
             }
             if let proc, proc.isRunning {
                 proc.interrupt()
@@ -1171,6 +1466,9 @@ final class GuestpassController: ObservableObject {
     }
 
     func cleanupBeforeQuit() {
+        sessionDiscoveryTimer?.invalidate()
+        pollTimer?.invalidate()
+        countdownTimer?.invalidate()
         stopPairProcessSync()
         if let proc = exposeProcess, proc.isRunning {
             proc.interrupt()
@@ -1183,15 +1481,18 @@ final class GuestpassController: ObservableObject {
 
     // MARK: - Helpers
 
-    private func sendAction(_ body: [String: Any]) async {
-        guard let desc = controlDescriptor else { return }
-        _ = await sendActionReturningJSON(desc, body: body)
-        if let ctl = controlFilePath {
-            await pollOnce(controlPath: ctl)
+    private func sendAction(_ body: [String: Any], expectedGeneration: Int? = nil) async {
+        if let expectedGeneration, expectedGeneration != sessionGeneration {
+            return
         }
+        guard let desc = controlDescriptor else { return }
+        let gen = sessionGeneration
+        _ = await sendActionReturningJSON(desc, body: body)
+        guard gen == sessionGeneration else { return }
+        await pollOnce(controlPath: controlFilePath, generation: gen)
     }
 
-    private func sendActionReturningJSON(_ desc: ControlDescriptor, body: [String: Any]) async -> [String: Any]? {
+    private func actionRequest(_ desc: ControlDescriptor, body: [String: Any]) -> URLRequest? {
         guard let url = URL(string: desc.url)?.appendingPathComponent("action"),
               let data = try? JSONSerialization.data(withJSONObject: body)
         else { return nil }
@@ -1201,6 +1502,20 @@ final class GuestpassController: ObservableObject {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = data
         req.timeoutInterval = 8
+        return req
+    }
+
+    /// Whether the session answered the action with success.
+    private func sendActionSucceeded(_ desc: ControlDescriptor, body: [String: Any]) async -> Bool {
+        guard let req = actionRequest(desc, body: body),
+              let (_, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse
+        else { return false }
+        return http.statusCode == 200
+    }
+
+    private func sendActionReturningJSON(_ desc: ControlDescriptor, body: [String: Any]) async -> [String: Any]? {
+        guard let req = actionRequest(desc, body: body) else { return nil }
         guard let (respData, _) = try? await URLSession.shared.data(for: req),
               let obj = try? JSONSerialization.jsonObject(with: respData) as? [String: Any]
         else { return nil }
