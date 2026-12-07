@@ -82,6 +82,8 @@ final class GuestpassController: ObservableObject {
 
     private var sessionGeneration = 0
     private var shutdownTask: Task<Void, Never>?
+    private var stoppingProcesses: [ObjectIdentifier: Process] = [:]
+    private var stoppingControlFiles: Set<String> = []
     private var answerProcesses: [UUID: Process] = [:]
     private var exposeProcess: Process?
     private var controlFilePath: String?
@@ -854,14 +856,10 @@ final class GuestpassController: ObservableObject {
 
     /// Starts a preset with `--via https://guest.tenuo.ai` and copies a ready-to-send
     /// 15-minute browser link directly to the clipboard. If the preset is already
-    /// running with the web bridge, reuses the live session immediately.
+    /// running with the web bridge, issues a fresh one-shot invitation on the live
+    /// session without restarting `guestpass expose`.
     func sharePresetViaWeb(_ item: PresetItem) {
         if activePresetId == item.id, sessionUsesWebBridge, let desc = controlDescriptor {
-            if let existing = sharedWebLink, !existing.isEmpty {
-                copyToClipboard(existing)
-                flashCopiedWebLink(presetId: item.id)
-                return
-            }
             let gen = sessionGeneration
             isCreatingWebLinkForPresetId = item.id
             Task {
@@ -895,6 +893,7 @@ final class GuestpassController: ObservableObject {
             isCreatingWebLinkForPresetId = nil
         }
         if let link = resp?["link"] as? String, !link.isEmpty {
+            sessionError = nil
             sharedWebLink = link
             copyToClipboard(link)
             flashCopiedWebLink(presetId: presetId)
@@ -1197,6 +1196,7 @@ final class GuestpassController: ObservableObject {
         recentlyStoppedExternalPids[external.pid] = nil
         // A preset waiting on this shutdown sees the new generation and does not start.
         isStartingSession = false
+        isCreatingWebLinkForPresetId = nil
         sessionGeneration += 1
         let gen = sessionGeneration
         controlDescriptor = desc
@@ -1496,6 +1496,13 @@ final class GuestpassController: ObservableObject {
         sessionState = nil
         countdownText = ""
 
+        if let proc {
+            stoppingProcesses[ObjectIdentifier(proc)] = proc
+        }
+        if let ctl {
+            stoppingControlFiles.insert(ctl)
+        }
+
         shutdownTask = Task {
             await previousShutdown?.value
             var ended = false
@@ -1510,17 +1517,21 @@ final class GuestpassController: ObservableObject {
                !(external.pid > 0 && isProcessGone(external.pid)) {
                 restoreExternalSession(external, desc: desc)
             }
-            if let proc, proc.isRunning {
-                proc.interrupt()
-                try? await Task.sleep(nanoseconds: 400_000_000)
-                if proc.isRunning { proc.terminate() }
-                let deadline = Date().addingTimeInterval(2)
-                while proc.isRunning && Date() < deadline { try? await Task.sleep(nanoseconds: 50_000_000) }
-                if proc.isRunning { kill(proc.processIdentifier, SIGKILL) }
-                proc.waitUntilExit()
+            if let proc {
+                if proc.isRunning {
+                    proc.interrupt()
+                    try? await Task.sleep(nanoseconds: 400_000_000)
+                    if proc.isRunning { proc.terminate() }
+                    let deadline = Date().addingTimeInterval(2)
+                    while proc.isRunning && Date() < deadline { try? await Task.sleep(nanoseconds: 50_000_000) }
+                    if proc.isRunning { kill(proc.processIdentifier, SIGKILL) }
+                    proc.waitUntilExit()
+                }
+                stoppingProcesses.removeValue(forKey: ObjectIdentifier(proc))
             }
             if let ctl {
                 try? FileManager.default.removeItem(atPath: ctl)
+                stoppingControlFiles.remove(ctl)
             }
         }
     }
@@ -1544,14 +1555,37 @@ final class GuestpassController: ObservableObject {
         sessionDiscoveryTimer?.invalidate()
         pollTimer?.invalidate()
         countdownTimer?.invalidate()
+        copiedFeedbackTask?.cancel()
         stopPairProcessSync()
-        if let proc = exposeProcess, proc.isRunning {
+
+        var toStop: [Process] = Array(stoppingProcesses.values)
+        if let proc = exposeProcess {
+            toStop.append(proc)
+        }
+        toStop.append(contentsOf: answerProcesses.values)
+        for proc in toStop where proc.isRunning {
             proc.interrupt()
             proc.terminate()
         }
+        let deadline = Date().addingTimeInterval(1.0)
+        for proc in toStop where proc.isRunning {
+            while proc.isRunning && Date() < deadline {
+                usleep(25_000)
+            }
+            if proc.isRunning {
+                kill(proc.processIdentifier, SIGKILL)
+            }
+        }
+        stoppingProcesses.removeAll()
+        answerProcesses.removeAll()
+
         if let ctl = controlFilePath {
             try? FileManager.default.removeItem(atPath: ctl)
         }
+        for ctl in stoppingControlFiles {
+            try? FileManager.default.removeItem(atPath: ctl)
+        }
+        stoppingControlFiles.removeAll()
     }
 
     // MARK: - Helpers
