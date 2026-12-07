@@ -287,6 +287,26 @@ struct PopoverView: View {
                 protectionShieldBar
             }
 
+            if controller.attachedExternalPid != nil, let title = controller.attachedSessionTitle {
+                HStack(spacing: 8) {
+                    Image(systemName: "terminal.fill")
+                        .font(.system(size: 11))
+                        .foregroundColor(.green)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Attached to terminal session: \(title)")
+                            .font(.system(size: 11, weight: .semibold))
+                            .lineLimit(1)
+                        Text("Approvals and End Pass control the running CLI session.")
+                            .font(.system(size: 10))
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                }
+                .padding(9)
+                .background(Color.green.opacity(0.08))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+
             if let webLink = controller.sharedWebLink {
                 HStack(spacing: 8) {
                     Image(systemName: "link.circle.fill")

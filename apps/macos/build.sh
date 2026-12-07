@@ -3,13 +3,14 @@ set -euo pipefail
 
 # Build Guestpass.app (native SwiftUI macOS menu-bar + window app).
 # Usage:
-#   ./apps/macos/build.sh [--out DIR] [--bundle-cli PATH] [--sign-id IDENTITY] [--dmg]
+#   ./apps/macos/build.sh [--out DIR] [--bundle-cli PATH] [--sign-id IDENTITY] [--dmg] [--install]
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OUT_DIR="${SCRIPT_DIR}/build"
 BUNDLE_CLI=""
 SIGN_ID="-"
 MAKE_DMG=0
+INSTALL_APP=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -17,6 +18,7 @@ while [[ $# -gt 0 ]]; do
     --bundle-cli) BUNDLE_CLI="$2"; shift 2 ;;
     --sign-id) SIGN_ID="$2"; shift 2 ;;
     --dmg) MAKE_DMG=1; shift ;;
+    --install) INSTALL_APP=1; shift ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -104,6 +106,25 @@ else
 fi
 
 echo "Built ${APP} ($(du -sh "$APP" | awk '{print $1}'))"
+
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+if [[ "$INSTALL_APP" -eq 1 ]]; then
+  DEST_DIR="${HOME}/Applications"
+  DEST_APP="${DEST_DIR}/Guestpass.app"
+  mkdir -p "$DEST_DIR"
+  rm -rf "$DEST_APP"
+  cp -R "$APP" "$DEST_APP"
+  if [[ -x "$LSREGISTER" ]]; then
+    "$LSREGISTER" -f "$DEST_APP" >/dev/null 2>&1 || true
+  fi
+  echo "Installed ${DEST_APP} and registered guestpass:// URL scheme"
+else
+  case "$APP" in
+    /tmp/*|/private/tmp/*)
+      echo "Note: macOS LaunchServices does not register guestpass:// links for apps inside /tmp. Re-run with --install to copy to ~/Applications/Guestpass.app."
+      ;;
+  esac
+fi
 
 if [[ "$MAKE_DMG" -eq 1 ]]; then
   DMG="${OUT_DIR}/Guestpass.dmg"

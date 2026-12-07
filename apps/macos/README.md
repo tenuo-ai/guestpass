@@ -9,15 +9,18 @@ Native SwiftUI menu-bar and utility-window companion for the `guestpass` CLI (ma
 - **Saved project presets:** Toggle switches backed directly by `~/.guestpass/presets.json` (`0600`), plus one-click web sharing (`--via https://guest.tenuo.ai`).
 - **Local MCP server sharing:** Discovers MCP servers configured in Claude Code (`~/.claude.json`) and Cursor (`~/.cursor/mcp.json`), probes stdio tool lists, lets you pick exact tools and per-call approval gates, and writes private `0600` configs under `~/.guestpass/upstreams/`.
 - **Native approvals & Touch ID:** macOS notifications, inline approval cards for incoming knocks and per-call `"ask"` tools, optional Touch ID authentication, and a live activity stream with offline receipt verification.
+- **Automatic terminal session attach:** Interactive `guestpass expose` runs started in a terminal register a private `0600` descriptor under `~/.guestpass/sessions/<pid>.json` (removed on exit) so the menu-bar app attaches automatically for approvals, countdowns, and revocation.
 - **Global shortcut & deep links:** `Control + Option + Command + G` brings Guestpass to the front from any app. Registers `guestpass://pair` and `guestpass://answer?link=...` for handoff from `https://guest.tenuo.ai`.
 
-## Build locally
+## Build and install locally
 
 ```sh
 cargo build --release --bin guestpass
-./apps/macos/build.sh --bundle-cli target/release/guestpass
-open apps/macos/build/Guestpass.app
+./apps/macos/build.sh --bundle-cli target/release/guestpass --install
+open ~/Applications/Guestpass.app
 ```
+
+`--install` copies `Guestpass.app` into `~/Applications` and registers the `guestpass://` URL scheme with macOS LaunchServices (macOS ignores URL handlers for `.app` bundles located in `/tmp`).
 
 To create a signed `.dmg` with an Apple Developer ID certificate:
 

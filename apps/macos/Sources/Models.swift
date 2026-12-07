@@ -136,6 +136,22 @@ struct ControlDescriptor: Codable {
     let token: String
 }
 
+/// Session descriptor written to `~/.guestpass/sessions/<pid>.json` by CLI
+/// `guestpass expose` runs so the macOS app can attach automatically.
+struct RegisteredSession: Decodable {
+    let version: Int?
+    let url: String
+    let token: String
+    let pid: Int32?
+    let root: String?
+    let startedAt: UInt64?
+
+    enum CodingKeys: String, CodingKey {
+        case version, url, token, pid, root
+        case startedAt = "started_at"
+    }
+}
+
 struct SessionState: Decodable {
     let session: String
     let root: String
