@@ -861,6 +861,9 @@ final class GuestpassController: ObservableObject {
     func sharePresetViaWeb(_ item: PresetItem) {
         if activePresetId == item.id, sessionUsesWebBridge, let desc = controlDescriptor {
             let gen = sessionGeneration
+            copiedFeedbackTask?.cancel()
+            copiedFeedbackTask = nil
+            copiedWebLinkPresetId = nil
             isCreatingWebLinkForPresetId = item.id
             Task {
                 await createAndCopyWebLink(desc, presetId: item.id, generation: gen)
@@ -1574,6 +1577,7 @@ final class GuestpassController: ObservableObject {
             }
             if proc.isRunning {
                 kill(proc.processIdentifier, SIGKILL)
+                proc.waitUntilExit()
             }
         }
         stoppingProcesses.removeAll()
