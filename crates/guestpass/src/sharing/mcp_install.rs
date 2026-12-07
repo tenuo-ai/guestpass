@@ -27,6 +27,14 @@ impl McpTarget {
         }
     }
 
+    pub fn reload_hint(self) -> &'static str {
+        match self {
+            McpTarget::Claude => "restart Claude Code to load it",
+            McpTarget::Cursor => "restart Cursor to load it",
+            McpTarget::ProjectMcpJson => "reload your MCP client in this project to load it",
+        }
+    }
+
     pub fn config_path(self, home: &Path, cwd: &Path) -> PathBuf {
         match self {
             McpTarget::Claude => home.join(".claude.json"),
