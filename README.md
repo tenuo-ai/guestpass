@@ -5,7 +5,7 @@
 
 **Your agent can use another machine.**
 
-Only the files, commands and tools you choose. Your credentials stay on that machine.
+Give it a guestpass: the files, commands and tools it may use on that machine, and for how long. It gets no shell, and your credentials stay on that machine.
 
 Debug a failing CI job on the runner itself, or let an agent in a container use your laptop's tools.
 
@@ -16,6 +16,21 @@ npm install -g @tenuo/guestpass
 Works on macOS and Linux (`x64`, `arm64`) with Claude Code, Cursor and any MCP client. No account required.
 
 ![A test fails on the GitHub Actions runner, the job keeps the runner and prints a connect line, your agent reads the listed files and runs the listed commands there, finds the cause, and the job ends with a signed record](docs/media/ci-demo.gif)
+
+## How it works
+
+Two machines are involved. The **host** has the files, commands and credentials. The **agent** runs somewhere else and connects with its own key.
+
+1. **Offer.** On the host, you list the files, commands and MCP tools to offer, and set a deadline. That list is the guestpass.
+2. **Connect.** The agent connects with its key. The host admits only keys it trusts.
+3. **Call.** The host checks every call against the guestpass. Calls you mark for approval wait for you.
+4. **End.** You end the session, or the deadline passes. The host signs a record of every call, which you can verify offline.
+
+| Use case | Agent runs on | Host | How the host learns the agent's key |
+| --- | --- | --- | --- |
+| [CI runner](#debug-the-ci-job-that-only-fails-on-the-runner) | Your laptop | The failed CI runner | The repository variable `GUESTPASS_KEY` |
+| [Container or VPS](#run-your-agent-unattended-in-a-container-with-your-laptops-tools) | The container or VPS | Your laptop | `guestpass pair` on the laptop, `guestpass join` in the box |
+| [A person helping you](docs/multi-user-sharing.md) | Their machine | Your laptop | A link you send; you approve when the key their page shows matches yours |
 
 ## Use cases
 
@@ -80,15 +95,20 @@ Fork [tenuo-ai/guestpass-hold-demo](https://github.com/tenuo-ai/guestpass-hold-d
 - **Files:** Exact paths listed (or non-secret files under `--read-dir`, up to 50), max 16 MiB each, read 32,000 characters at a time. Known secret formats are redacted before leaving the host; redaction reduces risk and does not catch every secret.
 - **MCP servers (`--upstreams`):** Local stdio MCP servers run as you, outside the command sandbox, so they can use your local network and credentials while keeping those credentials off the agent's machine. Guestpass checks pinned arguments and per-call approval gates before forwarding.
 - **Platforms:** macOS and Linux (`x64`, `arm64`). Not native Windows (use WSL on Windows).
-- **Transport:** In key-based modes (`actions/hold`, `--listen` + `--to`, `--admit`), traffic travels end-to-end encrypted over iroh QUIC through the iroh relay (direct IP transports are disabled, so relay connectivity is required). The relay sees only encrypted packets and cannot read calls, results, or forge grants. With `--via https://guest.tenuo.ai` for browser links, the preview bridge sees tool calls and results, holds the browser guest's signing key, and can use it within your grant, but cannot widen your grant. [Self-host the bridge](deploy/gateway/README.md) · [Keys and what is checked where](docs/gateway-architecture.md)
+- **Between host and agent:**
+  - **Relay:** key-based sessions (`actions/hold`, `pair` and `join`, `--listen` + `--to`, `--admit`) travel end-to-end encrypted over iroh QUIC through the iroh relay. Direct IP connections are off, so the relay must be reachable. It sees only encrypted packets: it cannot read calls or results, or forge a guestpass.
+  - **Bridge, for pairing:** `guestpass pair` registers its 6-digit code on the bridge so that `join` can find the host. The 3-word confirmation code is bound to both keys, so a bridge that swapped a key would show different words. `pair --direct` prints a token with the host's address instead and does not use the bridge.
+  - **Bridge, for browser links:** with `--via https://guest.tenuo.ai`, the bridge sees tool calls and results, holds the browser guest's signing key, and can use it within your guestpass, but cannot widen it.
+
+  [Self-host the bridge](deploy/gateway/README.md) · [Keys and what is checked where](docs/gateway-architecture.md)
 - **Record:** Every session produces a hash-chained Ed25519 record verified offline with `guestpass verify-session`. Whatever an agent reads may be sent to its model provider; revoking stops future calls and cannot recall data already sent.
 
-## Also
+## More
 
-- **macOS menu-bar app:** Native SwiftUI companion with global hotkey (`⌃⌥⌘G`), local Docker auto-pair, local MCP tool selection, Touch ID approvals, and `guestpass://` handoff. [macOS app](apps/macos/README.md)
 - **Share a local repro with a teammate:** Send a browser and remote-MCP link with zero install on their side (`npx @tenuo/guestpass expose . --via https://guest.tenuo.ai --open -- npm run build`). [Sharing guide](docs/multi-user-sharing.md)
 - **GitHub issue triage bot:** Label an issue and a GitHub Action asks the reporter for a guestpass, investigates what they approve, and posts a diagnosis they review (`npx @tenuo/guestpass init`). [GitHub guide](docs/github-triage.md)
 - **Kubernetes, headless servers, and MCP upstreams:** [Kubernetes (`k8s-tools`)](docs/kubernetes-support.md) · [Headless servers](docs/multi-user-sharing.md#run-on-a-server) · [MCP servers (`--upstreams`)](docs/multi-user-sharing.md#share-tools-from-an-mcp-server)
+- **macOS menu-bar app:** A companion to the CLI for pairing, presets, local MCP tool selection and approvals. Build it from source: [macOS app](apps/macos/README.md)
 - **Agent skill & MCP Registry:** [`skills/guestpass/SKILL.md`](skills/guestpass/SKILL.md) · [`server.json`](server.json) (`io.github.tenuo-ai/guestpass`)
 
 ---
