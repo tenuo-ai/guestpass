@@ -1066,6 +1066,7 @@ mod tests {
         )
         .unwrap();
         let host = Arc::new(Host {
+            answer_where: std::sync::OnceLock::new(),
             room: tokio::sync::Mutex::new(room),
             never: super::super::NeverList {
                 file: never_file,
@@ -1725,6 +1726,7 @@ mod tests {
         };
         let control = random_id();
         let host = Arc::new(Host {
+            answer_where: std::sync::OnceLock::new(),
             room: tokio::sync::Mutex::new(room),
             tools: std::sync::RwLock::new(tools),
             never: super::super::NeverList {

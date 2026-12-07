@@ -29,7 +29,7 @@ guestpass pair
 
 # Stop MCP clients on the agent box until installation finishes.
 # On the agent box (creates ~/.guestpass/agent.key if absent and wires the MCP config):
-guestpass join 605-271 --claude --clients-stopped    # or --cursor / --mcp-json / --print-config
+guestpass join 605-271 --name my-box --claude --clients-stopped    # or --cursor / --mcp-json / --print-config
 ```
 
 Both terminals display a 3-word confirmation code bound to `(code, host_address, guest_pubkey, host_nonce, guest_nonce)` with commit-reveal. Compare and confirm the code on both machines; the guest saves the host and installs MCP configuration only after guest-side confirmation.

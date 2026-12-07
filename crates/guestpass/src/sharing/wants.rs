@@ -496,6 +496,7 @@ mod tests {
             .unwrap();
         room.decide(&grant_id, true).unwrap();
         let host = Arc::new(Host {
+            answer_where: std::sync::OnceLock::new(),
             room: tokio::sync::Mutex::new(room),
             never: super::super::NeverList {
                 file: root.join("never-share"),

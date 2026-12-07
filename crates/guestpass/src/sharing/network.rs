@@ -827,6 +827,7 @@ mod tests {
         let server = local().await;
         let client = local().await;
         let host = Arc::new(Host {
+            answer_where: std::sync::OnceLock::new(),
             room: Mutex::new(room),
             never: Default::default(),
             tools: std::sync::RwLock::new(guestpass_tools::RunContext {

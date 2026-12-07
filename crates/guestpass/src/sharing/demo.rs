@@ -412,6 +412,7 @@ mod tests {
             owner: None,
             wants: std::sync::Mutex::new(Vec::new()),
             asks_guest: false,
+            answer_where: std::sync::OnceLock::new(),
         });
         let serving = tokio::spawn(network::serve(endpoint.clone(), host.clone()));
         let guest = tokio::spawn(guest(host.clone(), endpoint.addr()));

@@ -615,6 +615,9 @@ pub(super) struct Host {
     /// asked by its guestpass, when started with --allow-requests and no
     /// owner key.
     asks_guest: bool,
+    /// Where the owner answers a request made at this machine's address,
+    /// for the line printed when one arrives.
+    answer_where: std::sync::OnceLock<String>,
 }
 /// Top-level manifest and configuration files offered automatically by
 /// `guestpass expose` when the owner does not pass `--read`, `--upstreams`,
@@ -1418,6 +1421,8 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
                 std::fs::symlink_metadata(&directory)?.is_dir(),
                 "evidence directory must not be a symlink"
             );
+            // The record stays in the project, out of its commits.
+            crate::proof::exclude_from_git(&tools.project_root)?;
             directory.join(format!("sharing-{}.json", room.id))
         }
     };
@@ -1557,6 +1562,7 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
         request,
         listen: args.listen.then_some(room_items),
         asks_guest: args.allow_requests && owner.is_none(),
+        answer_where: std::sync::OnceLock::new(),
         owner,
         wants: std::sync::Mutex::new(Vec::new()),
     });
@@ -1601,6 +1607,18 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
         eprintln!("Owner dashboard (keep private): {url}");
         Some(url)
     };
+    let _ = host.answer_where.set(format!(
+        "{}{}",
+        match &dashboard_url {
+            Some(url) => format!("on the dashboard, {url}"),
+            None => "with `guestpass owner`".to_string(),
+        },
+        if phone.is_some() {
+            ", or in Telegram"
+        } else {
+            ""
+        }
+    ));
     let _session_registration = if interactive_dashboard {
         let (home, project_root) = {
             let tools = host.tools();
@@ -1678,7 +1696,7 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
             );
         }
     } else if args.public_demo.is_none() && !args.demo {
-        if host.gateway.is_none() {
+        if host.gateway.is_none() && host.listen.is_none() {
             eprintln!(
                 "No --via set: guests connect with the guestpass CLI. Pass --via https://guest.tenuo.ai for browser links and QR codes."
             );
@@ -1704,14 +1722,16 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
         }
         if let Some(kept) = kept {
             eprintln!(
-                "Waiting for requests from the {kept} key(s) you keep with `guestpass trust`. Each one waits for your answer; any other key is refused.\nThis machine's address, for them to ask at:"
+                "Waiting for requests from the {kept} agent key(s) this machine keeps (paired with `guestpass pair` or added with `guestpass trust`). Each request waits for your answer; any other key is refused.\nThis machine's address, for them to ask at:"
             );
             let _ = std::io::Write::flush(&mut std::io::stderr());
             println!("{}", host.endpoint);
         }
         eprintln!(
             "{} Ctrl-C ends the session for all guests.",
-            if admitted.is_empty() {
+            if admitted.is_empty() && host.listen.is_some() {
+                "Nothing is shared until you approve a request."
+            } else if admitted.is_empty() {
                 "No guest has access until you create an invitation and approve its claimant."
             } else {
                 "Any other guest needs an invitation and your approval."
@@ -2018,13 +2038,25 @@ impl Host {
             .remove(&holder.0)
             .ok_or_else(|| anyhow::anyhow!("this key is not one the owner keeps"))?;
         let id = self.room.lock().await.ask(
-            name,
+            name.clone(),
             holder.clone(),
             want.to_string(),
             items,
             PASS_SECONDS,
         )?;
         self.save().await?;
+        // Quoted, so nothing in a name or a wish can act on the terminal.
+        eprintln!(
+            "\nRequest from {name:?}{}. Answer it {}.",
+            if want.is_empty() {
+                String::new()
+            } else {
+                format!(", for {want:?}")
+            },
+            self.answer_where
+                .get()
+                .map_or("on the dashboard", String::as_str)
+        );
         Ok(id)
     }
     /// Answers the request without asking, for a key the owner keeps under
