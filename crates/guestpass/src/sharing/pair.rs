@@ -5,7 +5,8 @@
 //! rendezvous code on the bridge (or prints a direct `pair:<addr>:<code>`
 //! token with `--direct`), and waits for one pairing handshake.
 //!
-//! Agent runs `guestpass join <CODE> [--claude] [--cursor] [--mcp-json]`,
+//! Agent runs `guestpass join <CODE>`; MCP installation flags also require
+//! `--clients-stopped` after stopping clients that write their configuration.
 //! which resolves the host's iroh address, connects directly over iroh QUIC
 //! (`guestpass/pair/1`), proves possession of both the 6-digit code and its
 //! own Ed25519 identity key (`~/.guestpass/agent.key`, created automatically
@@ -116,6 +117,9 @@ pub struct Join {
     /// Install `guestpass` into `./.mcp.json` in the current directory.
     #[arg(long)]
     mcp_json: bool,
+    /// Confirm all clients that write this config are stopped until installation finishes.
+    #[arg(long)]
+    clients_stopped: bool,
     /// Print the MCP configuration JSON to stdout after pairing.
     #[arg(long)]
     print_config: bool,
@@ -200,6 +204,10 @@ fn default_machine_name(fallback: &str) -> String {
 }
 
 fn validate_label(name: &str, flag: &str) -> Result<String> {
+    ensure!(
+        guestpass_manifest::is_one_line(name),
+        "{flag} contains unsafe terminal text"
+    );
     let trimmed = name.trim();
     ensure!(
         !trimmed.is_empty()
@@ -514,6 +522,7 @@ fn load_hosts(home: &Path) -> Result<HostStore> {
 fn save_host(home: &Path, name: &str, address: &str) -> Result<PathBuf> {
     use std::os::unix::fs::OpenOptionsExt;
     let dir = trust::store_dir(home)?;
+    let _lock = mcp_install::LockGuard::acquire(dir.join("hosts.lock"))?;
     let mut store = load_hosts(home)?;
     let label = if name.trim().is_empty() {
         "host".to_string()
@@ -553,12 +562,31 @@ fn save_host(home: &Path, name: &str, address: &str) -> Result<PathBuf> {
 /// Prompts on stdin from a detached OS thread so awaiting confirmation never
 /// blocks tokio's Ctrl-C cancellation or hangs runtime shutdown.
 async fn prompt_owner_confirm(guest_name: &str, guest_key: &str, confirm: &str) -> Result<bool> {
+    crate::stderr_reset();
     eprintln!();
     eprintln!("Pairing request from: {guest_name}");
     eprintln!("Guest key:    {guest_key}");
     eprintln!("Confirm code: {confirm}");
-    eprint!("Trust this agent on this machine? [y/N] ");
-    let _ = std::io::stderr().flush();
+    eprint!(
+        "Compare this code with the agent display over a trusted channel. Does it match, and do you trust this agent? [y/N] "
+    );
+    read_confirmation().await
+}
+
+async fn prompt_guest_confirm(outcome: &JoinOutcome) -> Result<bool> {
+    crate::stderr_reset();
+    eprintln!("Host: {} ({})", outcome.host_name, outcome.host_address);
+    eprintln!("Confirm code: {}", outcome.confirm);
+    eprint!(
+        "Compare this code with the host owner's display over a trusted channel. Do they match? [y/N] "
+    );
+    read_confirmation().await
+}
+
+async fn read_confirmation() -> Result<bool> {
+    if std::io::stderr().flush().is_err() || crate::stderr_failed() {
+        return Ok(false);
+    }
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {
         let mut line = String::new();
@@ -808,6 +836,8 @@ where
         "host address mismatch during pairing handshake"
     );
 
+    validate_label(&challenge.host_name, "host name")?;
+
     let proof = pair_proof(
         code_digits,
         &challenge.nonce,
@@ -853,6 +883,7 @@ where
         .ok_or_else(|| anyhow::anyhow!("host disconnected before confirming pairing"))?;
     conn.close(0u32.into(), b"done");
 
+    validate_decision(&decision, &challenge.host_name)?;
     ensure!(
         decision.approved,
         "{}",
@@ -867,6 +898,21 @@ where
         host_address: challenge.address,
         confirm,
     })
+}
+
+fn validate_decision(decision: &PairDecision, host_name: &str) -> Result<()> {
+    validate_label(&decision.host_name, "host name")?;
+    ensure!(
+        decision.host_name == host_name,
+        "host name changed during pairing"
+    );
+    if let Some(message) = &decision.message {
+        ensure!(
+            message.len() <= 1024 && guestpass_manifest::is_one_line(message),
+            "invalid pairing decision message"
+        );
+    }
+    Ok(())
 }
 
 pub async fn run_pair(args: Pair) -> Result<()> {
@@ -892,8 +938,8 @@ pub async fn run_pair(args: Pair) -> Result<()> {
         let token = direct_token(&address, &digits);
         eprintln!("Direct pairing ready (no bridge used).");
         eprintln!();
-        eprintln!("  Run on your agent machine:");
-        eprintln!("    guestpass join {token} --claude");
+        eprintln!("  Stop the MCP clients, then run on your agent machine:");
+        eprintln!("    guestpass join {token} --claude --clients-stopped");
         eprintln!("    (or --cursor / --mcp-json)");
         eprintln!();
         eprintln!(
@@ -914,8 +960,8 @@ pub async fn run_pair(args: Pair) -> Result<()> {
         let wait = args.timeout.min(ttl);
         eprintln!("Pairing code: {pretty}  (expires in {wait}s)");
         eprintln!();
-        eprintln!("  Run on your agent machine:");
-        eprintln!("    guestpass join {pretty}{via_flag} --claude");
+        eprintln!("  Stop the MCP clients, then run on your agent machine:");
+        eprintln!("    guestpass join {pretty}{via_flag} --claude --clients-stopped");
         eprintln!("    (or --cursor / --mcp-json)");
         eprintln!();
         eprintln!("Waiting for the agent to connect...");
@@ -967,6 +1013,10 @@ pub async fn run_pair(args: Pair) -> Result<()> {
 
 pub async fn run_join(args: Join) -> Result<()> {
     ensure!(
+        !(args.claude || args.cursor || args.mcp_json) || args.clients_stopped,
+        "Stop all clients that write this config, then pass --clients-stopped; keep them stopped until installation finishes. Or use --print-config."
+    );
+    ensure!(
         standby::WAIT.contains(&args.timeout),
         "--timeout is {} to {} seconds",
         standby::WAIT.start(),
@@ -1016,6 +1066,14 @@ pub async fn run_join(args: Join) -> Result<()> {
     endpoint.close().await;
     let outcome = outcome?;
 
+    let verified = tokio::select! {
+        result = prompt_guest_confirm(&outcome) => result?,
+        _ = tokio::signal::ctrl_c() => false,
+    };
+    ensure!(
+        verified,
+        "host verification declined; host and MCP configuration were not saved"
+    );
     let hosts_file = save_host(&home, &outcome.host_name, &outcome.host_address)?;
     eprintln!(
         "Paired with \"{}\" ({}). Saved in {}.",
@@ -1065,9 +1123,9 @@ pub async fn run_join(args: Join) -> Result<()> {
         );
     } else if !installed {
         eprintln!();
-        eprintln!("Wire this agent into Claude Code or Cursor anytime with:");
+        eprintln!("Stop MCP clients, then wire this agent into Claude Code or Cursor with:");
         eprintln!(
-            "  guestpass standby --name {} --identity {} --to {} --claude",
+            "  guestpass standby --name {} --identity {} --to {} --claude --clients-stopped",
             agent_name,
             resolved_identity.display(),
             outcome.host_address
@@ -1153,6 +1211,103 @@ mod tests {
             base,
             confirm_words("605271", "host-a", "guest-1", "hn-1", "gn-2")
         );
+    }
+
+    #[test]
+    fn concurrent_pairings_preserve_every_host() {
+        let home = tempfile::tempdir().unwrap();
+        let barrier = std::sync::Barrier::new(16);
+        std::thread::scope(|scope| {
+            for n in 0..16 {
+                let barrier = &barrier;
+                let home = home.path();
+                scope.spawn(move || {
+                    barrier.wait();
+                    save_host(home, &format!("host-{n}"), &format!("address-{n}")).unwrap();
+                });
+            }
+        });
+        let hosts = load_hosts(home.path()).unwrap();
+        assert_eq!(hosts.hosts.len(), 16);
+        for n in 0..16 {
+            assert_eq!(
+                hosts.hosts[&format!("host-{n}")].address,
+                format!("address-{n}")
+            );
+        }
+    }
+
+    #[test]
+    fn peer_labels_reject_terminal_controls_including_trimmed_controls() {
+        for name in ["\x1b[2Jhost", "host\r", "\nhost", "host\u{202e}"] {
+            assert!(validate_label(name, "host name").is_err());
+        }
+        assert_eq!(validate_label("my-mac", "host name").unwrap(), "my-mac");
+    }
+
+    #[tokio::test]
+    async fn unreadable_confirmation_declines_even_with_yes_on_stdin() {
+        const CHILD: &str = "GUESTPASS_TEST_PAIR_STDERR";
+        if std::env::var_os(CHILD).is_some() {
+            assert!(
+                !prompt_owner_confirm("agent", "key", "one-two-three")
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                !prompt_guest_confirm(&JoinOutcome {
+                    host_name: "host".into(),
+                    host_address: "address".into(),
+                    confirm: "one-two-three".into(),
+                })
+                .await
+                .unwrap()
+            );
+            return;
+        }
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "sharing::pair::tests::unreadable_confirmation_declines_even_with_yes_on_stdin",
+            ])
+            .env(CHILD, "1")
+            .stdin(std::process::Stdio::piped())
+            .stderr(writer)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"yes\nyes\n")
+            .unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+    }
+
+    #[test]
+    fn decision_rejects_changed_names_and_terminal_controls() {
+        let mut decision = PairDecision {
+            approved: true,
+            host_name: "host".into(),
+            message: None,
+        };
+        assert!(validate_decision(&decision, "host").is_ok());
+        assert!(validate_decision(&decision, "other").is_err());
+        decision.host_name = "host\x1b[2J".into();
+        assert!(validate_decision(&decision, "host").is_err());
+        decision.host_name = "host".into();
+        for message in ["\x1b[2Japproved", "rejected\rapproved", "\u{202e}rejected"] {
+            decision.message = Some(message.into());
+            assert!(validate_decision(&decision, "host").is_err());
+        }
     }
 
     #[test]

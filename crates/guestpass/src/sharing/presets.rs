@@ -24,6 +24,8 @@ fn is_false(v: &bool) -> bool {
 pub struct PresetSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reads: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_path: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub read_dirs: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -42,6 +44,12 @@ pub struct PresetSpec {
     pub control_file: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github_token_file: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github_api_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr: Option<u64>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -392,6 +400,9 @@ fn resolve_for_cli(home: &Path, cwd: &Path, arg: Option<&str>) -> Result<(String
         if let Some(spec) = store.named.get(trimmed) {
             return Ok((format!("@{trimmed}"), spec.clone()));
         }
+        if let Some(spec) = store.projects.get(raw) {
+            return Ok((raw.to_string(), spec.clone()));
+        }
         if let Ok(key) = project_key(Path::new(raw))
             && let Some(spec) = store.projects.get(&key)
         {
@@ -406,7 +417,7 @@ fn remove_for_cli(home: &Path, cwd: &Path, arg: Option<&str>) -> Result<bool> {
     change_store(home, |store| {
         let removed = if let Some(raw) = arg {
             let trimmed = raw.trim().strip_prefix('@').unwrap_or(raw.trim());
-            if store.named.remove(trimmed).is_some() {
+            if store.named.remove(trimmed).is_some() || store.projects.remove(raw).is_some() {
                 true
             } else if let Ok(key) = project_key(Path::new(raw)) {
                 store.projects.remove(&key).is_some()
@@ -425,6 +436,22 @@ fn remove_for_cli(home: &Path, cwd: &Path, arg: Option<&str>) -> Result<bool> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deleted_project_can_be_shown_and_removed_by_stored_key() {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let key = save_preset(home.path(), project.path(), None, PresetSpec::default()).unwrap();
+        project.close().unwrap();
+        assert_eq!(
+            resolve_for_cli(home.path(), home.path(), Some(&key))
+                .unwrap()
+                .0,
+            key
+        );
+        assert!(remove_for_cli(home.path(), home.path(), Some(&key)).unwrap());
+        assert!(load(home.path()).unwrap().projects.is_empty());
+    }
 
     #[test]
     fn save_load_and_remove_project_and_named_presets() {

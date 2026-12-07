@@ -49,8 +49,9 @@ Run your agent without permission prompts in Docker or on a VPS, and let it use 
 # On your laptop (once): prints a 6-digit pairing code (use --direct to skip the bridge)
 guestpass pair
 
+# Stop the MCP clients first; compare and confirm the pairing code on both machines.
 # In the container or VPS (once): pairs and wires Claude Code (or --cursor / --mcp-json)
-guestpass join 605-271 --claude
+guestpass join 605-271 --claude --clients-stopped
 
 # On your laptop: share a project and save it as a private preset
 guestpass expose . --read package.json --listen --save -- npm test
