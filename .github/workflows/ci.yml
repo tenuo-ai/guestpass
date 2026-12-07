@@ -242,6 +242,25 @@ jobs:
               -target "$arch-apple-macos14.0" apps/macos/Sources/*.swift
           done
       - run: apps/macos/build.sh --arch universal --out "$RUNNER_TEMP/app"
+      - name: Check bundled CLI architectures
+        run: |
+          cli="$RUNNER_TEMP/app/Guestpass.app/Contents/MacOS/Guestpass"
+          thin="$RUNNER_TEMP/guestpass-arm64"
+          lipo "$cli" -thin arm64 -output "$thin"
+          for arch in x86_64 universal; do
+            if apps/macos/build.sh --arch "$arch" --bundle-cli "$thin" --out "$RUNNER_TEMP/rejected"; then
+              echo "::error::accepted an arm64-only CLI for $arch"
+              exit 1
+            fi
+          done
+          if apps/macos/build.sh --arch arm64 --bundle-cli Cargo.toml --out "$RUNNER_TEMP/rejected"; then
+            echo "::error::accepted a non-Mach-O CLI"
+            exit 1
+          fi
+          apps/macos/build.sh --arch arm64 --bundle-cli "$thin" --out "$RUNNER_TEMP/thin-app"
+          lipo "$RUNNER_TEMP/thin-app/Guestpass.app/Contents/Resources/guestpass" -verify_arch arm64
+          apps/macos/build.sh --arch universal --bundle-cli "$cli" --out "$RUNNER_TEMP/universal-app"
+          lipo "$RUNNER_TEMP/universal-app/Guestpass.app/Contents/Resources/guestpass" -verify_arch arm64 x86_64
       - name: Check the bundle
         run: |
           app="$RUNNER_TEMP/app/Guestpass.app"

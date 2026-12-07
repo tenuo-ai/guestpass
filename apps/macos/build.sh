@@ -34,6 +34,11 @@ case "$ARCH" in
   *) echo "Unknown --arch: $ARCH (arm64, x86_64 or universal)" >&2; exit 2 ;;
 esac
 
+if [[ -n "$BUNDLE_CLI" ]] && ! lipo "$BUNDLE_CLI" -verify_arch "${ARCHS[@]}"; then
+  echo "Bundled CLI must support all requested architectures: ${ARCHS[*]} ($BUNDLE_CLI)" >&2
+  exit 1
+fi
+
 VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "${REPO_DIR}/Cargo.toml")"
 if [[ -z "$VERSION" ]]; then
   echo "No workspace version in ${REPO_DIR}/Cargo.toml" >&2
@@ -138,4 +143,3 @@ if [[ "$MAKE_DMG" -eq 1 ]]; then
   hdiutil create -volname "Guestpass" -srcfolder "$APP" -ov -format UDZO "$DMG" >/dev/null
   echo "Created ${DMG} ($(du -sh "$DMG" | awk '{print $1}'))"
 fi
-
