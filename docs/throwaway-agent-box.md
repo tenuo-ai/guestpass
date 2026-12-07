@@ -2,7 +2,7 @@
 
 When you run Claude Code (`--dangerously-skip-permissions`), OpenClaw, or another coding agent inside a disposable Docker container or VPS, you want it to run freely without handing that box your `~/.ssh` keys, Kubernetes API tokens, `gh` sign-in, or full host filesystem.
 
-With `guestpass expose --listen` on your trusted machine and `guestpass standby --to ADDRESS` inside the throwaway box, the agent holds no host access while idle and connects end-to-end encrypted over iroh QUIC (through the iroh relay, with no Guestpass bridge) when it needs a local file, an offline host command, a local MCP server, a scoped Kubernetes API adapter (`k8s-tools`), or a scoped GitHub PR view. Every request and every sensitive tool call waits for your approval, on your machine (`guestpass owner`) or in Telegram, and leaves a signed session record.
+Pair the box with your laptop once. Then run `guestpass expose --listen` on your laptop: the agent in the box has no access while idle, and asks when it needs a file, an offline command, a local MCP server, a read-only Kubernetes view (`k8s-tools`) or a pull request. You approve each request on your laptop or in Telegram, calls you mark wait for your approval, and every session leaves a signed record. The calls travel end-to-end encrypted; [Keys and what is checked where](gateway-architecture.md#pairing) says what sits in between.
 
 ## Which credentials stay home (and which stay on the box)
 
@@ -14,12 +14,6 @@ With `guestpass expose --listen` on your trusted machine and `guestpass standby 
 | Local MCP server credentials and headers | |
 
 Because the model key or login still lives on the throwaway box, this does **not** make the box credential-free. It keeps your **non-LLM host and account credentials** (and the files, commands, and local tools on your machine) off the untrusted box.
-
-## How this differs from credential gateways and in-agent hooks
-
-- **Compared with network credential-injecting gateways (such as OneCLI):** A credential gateway injects API keys into outbound HTTP requests. Guestpass lets a throwaway box use things that need **your machine itself** (selected project files by inode, exact offline sandboxed commands, local MCP servers, a scoped Kubernetes adapter (`k8s-tools`), or a PR-pinned GitHub view), bounded by a 15-minute Tenuo warrant and verified in a signed receipt.
-- **Compared with in-agent `PreToolUse` hooks and agent allowlists:** Hooks running inside the container or VPS share the box's trust boundary. With Guestpass, the warrant check, OS command sandbox, secret redaction, and Telegram `Approve / Deny` gate run **outside** the throwaway box on your trusted machine.
-- **Compared with request links (`--for`):** Using `--listen` and `--to ADDRESS` connects end-to-end encrypted over iroh QUIC through the iroh relay with no Guestpass bridge in the path. Relay access is required (direct IP transports are disabled), and the relay sees only encrypted packets and cannot read tool calls or forge grants. Unknown keys are refused silently without notifying you, and an unattended agent can only talk to your machine's address.
 
 ## Setup
 
@@ -44,16 +38,16 @@ This prints a short-lived 6-digit pairing code (valid for 3 minutes). To skip th
 Inside the Docker container or VPS, run `guestpass join` with the code and your agent flag (`--claude`, `--cursor`, `--mcp-json`, or `--print-config`):
 
 ```sh
-guestpass join 605-271 --claude --clients-stopped
+guestpass join 605-271 --name my-box --claude --clients-stopped
 ```
 
-Stop Claude Code, Cursor, and any other clients that write the selected configuration before installing. `--clients-stopped` acknowledges they will remain stopped until installation completes. Use `--print-config` to configure a running client yourself instead.
+`--name` is how your laptop shows this box; without it, the box's hostname is used, which in a container is a random ID. Stop Claude Code, Cursor and any other client that writes the chosen configuration first: `--clients-stopped` says they stay stopped until `join` finishes. To configure a running client yourself, use `--print-config` instead.
 
-What `pair` + `join` does:
+What `pair` and `join` do:
 
-1. On the throwaway box, creates `~/.guestpass/agent.key` (`0600`) automatically if it does not exist yet.
-2. Connects directly over iroh QUIC (`guestpass/pair/1`) with a commit-reveal handshake and displays a 3-word confirmation code on both terminals (bound to the pairing code, host address, agent public key, and both nonces so a compromised bridge cannot MITM or grind the exchange).
-3. Compare the codes over a trusted channel and confirm on both machines. Only after guest-side confirmation does the box save the host or install MCP configuration. Host-side confirmation saves the agent's public key in `~/.guestpass/known-guests`. Guest-side confirmation saves your laptop's persistent address in `~/.guestpass/hosts.json` on the box, and atomically merges the `mcpServers.guestpass` entry into `~/.claude.json` (`--claude`), `~/.cursor/mcp.json` (`--cursor`), or `./.mcp.json` (`--mcp-json`). Restart Claude Code or Cursor to load the server.
+1. The box makes its key, `~/.guestpass/agent.key`, if it has none.
+2. Both terminals show the same three words. Confirm on each machine that they match; if they differ, answer no.
+3. Your laptop saves the box's key in `~/.guestpass/known-guests`. The box saves your laptop's address in `~/.guestpass/hosts.json` and adds the `guestpass` MCP server to `~/.claude.json` (`--claude`), `~/.cursor/mcp.json` (`--cursor`) or `./.mcp.json` (`--mcp-json`). Restart Claude Code or Cursor to load it.
 
 *(For automated or scripted provisioning without interactive pairing, you can still run `guestpass identity --out ~/.guestpass/agent.key` on the box, `guestpass trust add throwaway-agent AGENT_PUBLIC_KEY` on your laptop, and `guestpass standby --name throwaway-agent --identity ~/.guestpass/agent.key --to HOST_ADDRESS --claude --clients-stopped` or `--print-config` on the box.)*
 
@@ -84,6 +78,8 @@ guestpass expose . \
   --listen --telegram --seconds 28800 --save \
   -- cargo test --lib
 ```
+
+When the agent asks, your laptop's terminal prints the request and where to answer it: the dashboard, `guestpass owner`, or Telegram with `--telegram`.
 
 Next time in this project, start the exact same session with one command:
 

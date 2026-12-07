@@ -615,6 +615,42 @@ pub(super) struct Host {
     /// asked by its guestpass, when started with --allow-requests and no
     /// owner key.
     asks_guest: bool,
+    /// Where the owner answers a request made at this machine's address,
+    /// for the line printed when one arrives.
+    answer_where: std::sync::OnceLock<AnswerWhere>,
+}
+
+/// Where a request made at this machine's address is answered.
+struct AnswerWhere {
+    /// The dashboard's address, or the descriptor `guestpass owner` reads.
+    place: AnswerPlace,
+    telegram: bool,
+}
+
+enum AnswerPlace {
+    Dashboard(String),
+    ControlFile(PathBuf),
+}
+
+impl AnswerWhere {
+    fn say(&self, id: &str, holder: &B64) -> String {
+        let place = match &self.place {
+            AnswerPlace::Dashboard(url) => format!("Answer it on the dashboard, {url}"),
+            AnswerPlace::ControlFile(path) => {
+                // Quoted for the shell, so the command pastes as printed.
+                let path = crate::dev::demo::sh_quote(path);
+                format!(
+                    "Approve it with `guestpass owner --control-file {path} approve --holder {} {id}`, or refuse it with `guestpass owner --control-file {path} deny {id}`",
+                    holder.0
+                )
+            }
+        };
+        if self.telegram {
+            format!("{place}, or in Telegram.")
+        } else {
+            format!("{place}.")
+        }
+    }
 }
 /// Top-level manifest and configuration files offered automatically by
 /// `guestpass expose` when the owner does not pass `--read`, `--upstreams`,
@@ -1418,6 +1454,8 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
                 std::fs::symlink_metadata(&directory)?.is_dir(),
                 "evidence directory must not be a symlink"
             );
+            // The record stays in the project, out of its commits.
+            crate::proof::exclude_from_git(&tools.project_root)?;
             directory.join(format!("sharing-{}.json", room.id))
         }
     };
@@ -1557,6 +1595,7 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
         request,
         listen: args.listen.then_some(room_items),
         asks_guest: args.allow_requests && owner.is_none(),
+        answer_where: std::sync::OnceLock::new(),
         owner,
         wants: std::sync::Mutex::new(Vec::new()),
     });
@@ -1601,6 +1640,16 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
         eprintln!("Owner dashboard (keep private): {url}");
         Some(url)
     };
+    if let Some(place) = match (&dashboard_url, &args.control_file) {
+        (Some(url), _) => Some(AnswerPlace::Dashboard(url.clone())),
+        (None, Some(path)) => Some(AnswerPlace::ControlFile(path.clone())),
+        (None, None) => None,
+    } {
+        let _ = host.answer_where.set(AnswerWhere {
+            place,
+            telegram: phone.is_some(),
+        });
+    }
     let _session_registration = if interactive_dashboard {
         let (home, project_root) = {
             let tools = host.tools();
@@ -1678,7 +1727,7 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
             );
         }
     } else if args.public_demo.is_none() && !args.demo {
-        if host.gateway.is_none() {
+        if host.gateway.is_none() && host.listen.is_none() {
             eprintln!(
                 "No --via set: guests connect with the guestpass CLI. Pass --via https://guest.tenuo.ai for browser links and QR codes."
             );
@@ -1704,14 +1753,16 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
         }
         if let Some(kept) = kept {
             eprintln!(
-                "Waiting for requests from the {kept} key(s) you keep with `guestpass trust`. Each one waits for your answer; any other key is refused.\nThis machine's address, for them to ask at:"
+                "Waiting for requests from the {kept} agent key(s) this machine keeps (paired with `guestpass pair` or added with `guestpass trust`). Each request waits for your answer; any other key is refused.\nThis machine's address, for them to ask at:"
             );
             let _ = std::io::Write::flush(&mut std::io::stderr());
             println!("{}", host.endpoint);
         }
         eprintln!(
             "{} Ctrl-C ends the session for all guests.",
-            if admitted.is_empty() {
+            if admitted.is_empty() && host.listen.is_some() {
+                "Nothing is shared until you approve a request."
+            } else if admitted.is_empty() {
                 "No guest has access until you create an invitation and approve its claimant."
             } else {
                 "Any other guest needs an invitation and your approval."
@@ -2017,14 +2068,31 @@ impl Host {
         let name = trust::load_best_effort(&self.tools().home)
             .remove(&holder.0)
             .ok_or_else(|| anyhow::anyhow!("this key is not one the owner keeps"))?;
-        let id = self.room.lock().await.ask(
-            name,
+        let (id, new) = self.room.lock().await.ask_noting_new(
+            name.clone(),
             holder.clone(),
             want.to_string(),
             items,
             PASS_SECONDS,
         )?;
         self.save().await?;
+        // Only a request that now waits for the owner is announced: asking
+        // again, or with access already, is the same request. Quoted, so
+        // nothing in a name or a wish can act on the terminal.
+        if new {
+            eprintln!(
+                "\nRequest from {name:?}{}. {}",
+                if want.is_empty() {
+                    String::new()
+                } else {
+                    format!(", for {want:?}")
+                },
+                self.answer_where.get().map_or_else(
+                    || "Answer it on the dashboard.".to_string(),
+                    |answer| answer.say(&id, holder)
+                )
+            );
+        }
         Ok(id)
     }
     /// Answers the request without asking, for a key the owner keeps under
@@ -3898,6 +3966,29 @@ mod result_tests {
                 "demo.json",
             ])
             .is_err()
+        );
+    }
+
+    #[test]
+    fn a_control_file_request_notice_pastes_as_printed() {
+        let answer = super::AnswerWhere {
+            place: super::AnswerPlace::ControlFile("ctl-$(printf x) it's.json".into()),
+            telegram: false,
+        };
+        let said = answer.say("ID", &guestpass_session::messages::B64("KEY".into()));
+        assert!(
+            said.contains(r"--control-file 'ctl-$(printf x) it'\''s.json' approve --holder KEY ID"),
+            "{said}"
+        );
+        assert!(said.contains(r"--control-file 'ctl-$(printf x) it'\''s.json' deny ID"));
+        let plain = super::AnswerWhere {
+            place: super::AnswerPlace::ControlFile("/tmp/ctl.json".into()),
+            telegram: true,
+        };
+        assert!(
+            plain
+                .say("ID", &guestpass_session::messages::B64("KEY".into()))
+                .ends_with("--control-file /tmp/ctl.json deny ID`, or in Telegram.")
         );
     }
 

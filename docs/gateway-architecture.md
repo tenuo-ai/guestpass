@@ -15,6 +15,14 @@ A guestpass involves your machine, the connected agent, and optionally a bridge 
 
 In key-based modes (`actions/hold`, `--listen` + `standby --to`, `--admit`, or `guestpass connect`), the agent holds its own signing key, no gateway or sign-in service takes part, and traffic travels end-to-end encrypted over iroh QUIC through the iroh relay. See [Guests who hold their own key](multi-user-sharing.md#guests-who-hold-their-own-key).
 
+## Pairing
+
+`guestpass pair` and `guestpass join` connect the two machines over iroh QUIC through the iroh relay. So that `join` can find the host, `pair` registers the 6-digit code on the bridge, which keeps it with the host's guestpass address, its name and the IP address it registered from until the code expires, after three minutes. `pair --direct` prints a `pair:<address>:<code>` token instead, and the bridge takes no part.
+
+The handshake proves both the code and the box's key, with commitments revealed in turn, and both machines show three words derived from the code, the host's address, the box's key and both sides' nonces. A bridge that swapped an address or a key would make the words differ.
+
+Each side saves only after its own confirmation: the host saves the box's key when you confirm there, and the box saves the host's address and its MCP configuration when you confirm there. Declining on the box does not remove a key the host already saved; `guestpass trust remove` does.
+
 ## The grant is a Tenuo warrant
 
 When you approve a guest, your machine signs a grant for the key that will sign their calls. The grant is a [Tenuo warrant](https://tenuo.ai/concepts#what-a-warrant-changes). It names the exact tools, the argument values you fixed, and the deadline.

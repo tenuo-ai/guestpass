@@ -172,6 +172,7 @@ for line in sys.stdin:
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let host = Arc::new(Host {
+        answer_where: std::sync::OnceLock::new(),
         room: Mutex::new(room),
         never: Default::default(),
         tools: std::sync::RwLock::new(guestpass_tools::RunContext {
@@ -1101,6 +1102,7 @@ async fn public_demo_visit_end_to_end() {
     .unwrap();
     let host_for = |room: Room, endpoint: &Endpoint, origin: &str| {
         Arc::new(Host {
+            answer_where: std::sync::OnceLock::new(),
             room: Mutex::new(room),
             never: Default::default(),
             tools: std::sync::RwLock::new(guestpass_tools::RunContext {
@@ -1471,6 +1473,7 @@ async fn a_known_key_is_answered_without_asking_for_what_was_named() {
     assert!(may(true, &named, Some("laptop"), &agent_key.0).is_ok());
 
     let host = Arc::new(Host {
+        answer_where: std::sync::OnceLock::new(),
         room: Mutex::new(Room::new(manifest, 3600).unwrap()),
         never: Default::default(),
         tools: std::sync::RwLock::new(guestpass_tools::RunContext {
@@ -1750,6 +1753,7 @@ async fn a_request_becomes_a_guestpass() {
     assert!(crate::sharing::asked(&origin, "nosuchcode").await.is_err());
     let asked = crate::sharing::asked(&origin, &code).await.unwrap();
     let host = Arc::new(Host {
+        answer_where: std::sync::OnceLock::new(),
         room: Mutex::new(Room::new(manifest, 600).unwrap()),
         never: Default::default(),
         tools: std::sync::RwLock::new(guestpass_tools::RunContext {
@@ -2111,6 +2115,7 @@ async fn guest_claim_distinguishes_invalid_and_already_used_invitations() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let host = Arc::new(Host {
+        answer_where: std::sync::OnceLock::new(),
         room: Mutex::new(room),
         never: Default::default(),
         tools: std::sync::RwLock::new(guestpass_tools::RunContext {

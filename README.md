@@ -64,9 +64,9 @@ Run your agent without permission prompts in Docker or on a VPS, and let it use 
 # On your laptop (once): prints a 6-digit pairing code (use --direct to skip the bridge)
 guestpass pair
 
-# Stop the MCP clients first; compare and confirm the pairing code on both machines.
-# In the container or VPS (once): pairs and wires Claude Code (or --cursor / --mcp-json)
-guestpass join 605-271 --claude --clients-stopped
+# In the container or VPS (once), with its MCP clients stopped: pairs, names the box
+# as your laptop shows it, and wires Claude Code (or --cursor / --mcp-json)
+guestpass join 605-271 --name my-box --claude --clients-stopped
 
 # On your laptop: share a project and save it as a private preset
 guestpass expose . --read package.json --listen --save -- npm test
@@ -75,11 +75,13 @@ guestpass expose . --read package.json --listen --save -- npm test
 guestpass expose --preset
 ```
 
-Both terminals show a 3-word confirmation code before your laptop trusts the agent's key. Presets live privately in `~/.guestpass/presets.json` (`chmod 600`), never inside the repository. [Container and VPS guide](docs/throwaway-agent-box.md), with recipes for `gh`, `k8s-tools`, `postgres-mcp` and Telegram approvals.
+Both terminals show the same three words; confirm on each that they match before your laptop trusts the agent's key. When the agent asks for your laptop, its terminal prints the request and where to answer it: the dashboard, `guestpass owner`, or Telegram. Presets live privately in `~/.guestpass/presets.json` (`chmod 600`), never inside the repository. [Container and VPS guide](docs/throwaway-agent-box.md), with recipes for `gh`, `k8s-tools`, `postgres-mcp` and Telegram approvals.
 
 ## Try it
 
-Fork [tenuo-ai/guestpass-hold-demo](https://github.com/tenuo-ai/guestpass-hold-demo). The test passes on your machine and fails on the runner, and the job log does not say why.
+Run `guestpass demo` to see both sides of a session on a sample project: it opens the dashboard, a script plays the agent, and nothing is sent anywhere.
+
+For CI, fork [tenuo-ai/guestpass-hold-demo](https://github.com/tenuo-ai/guestpass-hold-demo). The test passes on your machine and fails on the runner, and the job log does not say why.
 
 ## Compared with
 

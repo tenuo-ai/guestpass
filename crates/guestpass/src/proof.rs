@@ -92,9 +92,21 @@ pub(crate) fn exclude_from_git(project: &Path) -> std::io::Result<()> {
     // wherever the project sits: a subdirectory, a worktree, a submodule.
     let dir = project.join(".guestpass");
     std::fs::create_dir_all(&dir)?;
-    let ignore = dir.join(".gitignore");
-    if !ignore.exists() {
-        std::fs::write(&ignore, "*\n")?;
+    // Made new and never through a link, so a link a project ships there
+    // cannot point the write elsewhere.
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(dir.join(".gitignore"))
+        {
+            Ok(mut file) => file.write_all(b"*\n")?,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
     }
     // And the repository's own exclude file, which git names for any of
     // those layouts, so `git status` stays quiet too.
@@ -929,6 +941,36 @@ mod tests {
     const SHARER: [u8; 32] = [1; 32];
     const BOT: [u8; 32] = [2; 32];
     const NONCE: [u8; 16] = [3; 16];
+
+    #[test]
+    fn the_git_ignore_is_made_new_and_never_through_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("p");
+        std::fs::create_dir_all(project.join(".guestpass")).unwrap();
+        // A link a project ships, to a file that does not exist yet.
+        let target = dir.path().join("elsewhere");
+        std::os::unix::fs::symlink(&target, project.join(".guestpass/.gitignore")).unwrap();
+        // Nothing is written through it, whether or not the call succeeds.
+        let _ = super::exclude_from_git(&project);
+        assert!(!target.exists());
+        // An ignore file already there is kept as it is.
+        let other = dir.path().join("q");
+        std::fs::create_dir_all(other.join(".guestpass")).unwrap();
+        std::fs::write(other.join(".guestpass/.gitignore"), "kept\n").unwrap();
+        super::exclude_from_git(&other).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(other.join(".guestpass/.gitignore")).unwrap(),
+            "kept\n"
+        );
+        // And a new one ignores everything in the folder.
+        let fresh = dir.path().join("r");
+        std::fs::create_dir_all(&fresh).unwrap();
+        super::exclude_from_git(&fresh).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(fresh.join(".guestpass/.gitignore")).unwrap(),
+            "*\n"
+        );
+    }
 
     fn jwks() -> guestpass_claims::JwkSet {
         serde_json::from_str(TEST_JWKS).unwrap()

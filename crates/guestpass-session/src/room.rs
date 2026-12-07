@@ -1058,6 +1058,19 @@ impl Room {
         items: BTreeSet<u32>,
         ttl: u64,
     ) -> Result<String> {
+        self.ask_noting_new(name, holder, asked_for, items, ttl)
+            .map(|(id, _)| id)
+    }
+    /// As [`Room::ask`], and whether this made a new request: false when
+    /// the key already waits or already has access.
+    pub fn ask_noting_new(
+        &mut self,
+        name: String,
+        holder: B64,
+        asked_for: String,
+        items: BTreeSet<u32>,
+        ttl: u64,
+    ) -> Result<(String, bool)> {
         self.live()?;
         parse_key(&holder)?;
         // A request nobody answered in its time is over: asking again
@@ -1066,7 +1079,7 @@ impl Room {
         self.pending
             .retain(|_, p| p.holder != holder || p.expires > now);
         if let Some(waiting) = self.pending.values().find(|p| p.holder == holder) {
-            return Ok(waiting.id.clone());
+            return Ok((waiting.id.clone(), false));
         }
         let has = self
             .grants
@@ -1074,7 +1087,7 @@ impl Room {
             .find(|grant| grant.holder == holder && self.active(&grant.id).is_ok())
             .map(|grant| grant.id.clone());
         if let Some(has) = has {
-            return Ok(has);
+            return Ok((has, false));
         }
         ensure!(
             self.refused_asks.get(&holder.0).copied().unwrap_or(0) < MAX_REFUSED_ASKS,
@@ -1095,7 +1108,7 @@ impl Room {
         if let Some(pending) = self.pending.get_mut(&id) {
             pending.asked_for = Some(asked_for);
         }
-        Ok(id)
+        Ok((id, true))
     }
     /// As [`decide`](Self::decide), for an answer given somewhere other
     /// than the machine: the record says where.
@@ -2593,6 +2606,29 @@ mod tests {
         assert!(room.access_state(&forgotten.0, &last_holder).is_err());
         room.close().unwrap();
         assert!(room.evidence().verify(&room.root()).unwrap());
+    }
+    /// Only the first ask is a new request: asking again while it waits,
+    /// or once it is granted, is the same one.
+    #[test]
+    fn only_the_first_ask_is_new() {
+        let mut room = room();
+        let key = SigningKey::generate();
+        let holder = public(&key.public_key());
+        let ask = |room: &mut Room| {
+            room.ask_noting_new(
+                "my-vps-agent".into(),
+                holder.clone(),
+                "the build log".into(),
+                BTreeSet::from([1]),
+                900,
+            )
+            .unwrap()
+        };
+        let (id, new) = ask(&mut room);
+        assert!(new);
+        assert_eq!(ask(&mut room), (id.clone(), false), "still waiting");
+        room.decide(&id, true).unwrap();
+        assert_eq!(ask(&mut room), (id, false), "already granted");
     }
     /// A guest who asks the machine itself waits like one who claimed an
     /// invitation, for what the owner fixed. Asking twice is asking once,
