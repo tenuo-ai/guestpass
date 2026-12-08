@@ -89,7 +89,7 @@ jobs:
 
       - name: Hold runner on failure
         if: failure()
-        uses: tenuo-ai/guestpass/actions/hold@aef9f4381a3e52543949781c6e98e1fcd70dff2c # v0.1.13
+        uses: tenuo-ai/guestpass/actions/hold@ff60f7810c39493d0c290e352c53f4e0385639b4 # v0.1.14
         with:
           admit: ${{ vars.GUESTPASS_KEY }}
           read: |
@@ -104,7 +104,7 @@ jobs:
           minutes: 15
 ```
 
-`uses: tenuo-ai/guestpass-hold@v0.1.13` is the same action from its own repository, with the same inputs, for a shorter line that pins a tag instead of a commit.
+`uses: tenuo-ai/guestpass-hold@v0.1.14` is the same action from its own repository, with the same inputs, for a shorter line that pins a tag instead of a commit.
 
 Notes on the workflow inputs:
 
