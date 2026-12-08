@@ -40,6 +40,7 @@ A profile holds nothing else. It cannot name commands, credentials, a gateway or
 ## Review and start
 
 ```sh
+npm install -g @tenuo/guestpass   # on the machine with the cluster credentials, once
 guestpass support acme.json
 ```
 

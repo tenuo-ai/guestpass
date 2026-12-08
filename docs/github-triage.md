@@ -13,6 +13,7 @@ To share with a person and their agent instead of a repository's bot, see [Send 
 ## Try it first
 
 ```bash
+npm install -g @tenuo/guestpass
 guestpass demo --bot
 ```
 

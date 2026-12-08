@@ -515,7 +515,7 @@ else if(kind==='denied'){line=name(d.grant)+' tried to '+what(d.item,true)+'.';o
 else if(kind==='completed'||kind==='failed_or_cancelled'){const at=calls[d.authorization_sequence];outcome=kind==='completed'?(d.tool_error?'tool error':'done'):'failed or stopped';bad=kind!=='completed'||!!d.tool_error;if(at!==undefined){rows[at].result=outcome;rows[at].bad=bad;continue}
 // Its call is older than the entries listed: say whose it was.
 line=name(d.grant)+(d.item===undefined?' made a call':' '+what(d.item))+', started earlier.'}
-else if(kind==='revoked')line='You ended access for '+(who[d.id]||'guestpass '+d.id)+'.';
+else if(kind==='revoked')line=d.by==='guest'?(who[d.id]||'The guest')+' ended their access.':'You ended access for '+(who[d.id]||'guestpass '+d.id)+'.';
 else if(kind==='invitation_cancelled')line='You cancelled the guestpass '+(who[d.id]?'for '+who[d.id]:d.id)+'.';
 else if(kind==='reissued')line='You changed access for '+(who[d.old]||'guestpass '+d.old)+'.';
 else if(kind==='item_added'){const it=item(d.item);line='You added '+(it?describe(it.target)[2]+' ('+describe(it.target)[0].toLowerCase()+')':'item '+d.item)+' to the session.'}
