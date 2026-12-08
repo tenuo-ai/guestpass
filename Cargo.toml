@@ -48,9 +48,12 @@ rand = "0.8"
 iroh = "1.4"
 jsonwebtoken = { version = "11", features = ["rust_crypto"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "net", "io-util", "io-std", "signal", "process"] }
-# Same TLS stack iroh already pulls in: rustls with ring, platform root store.
+# Same TLS stack iroh already pulls in: rustls with ring, platform root store
+# with bundled Mozilla WebPKI roots fallback when no system CA store is present.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls-native-certs = "0.8"
+webpki-root-certs = "1"
 clap = { version = "4", features = ["derive"] }
 rmcp = { version = "3.7", default-features = false, features = ["server", "transport-io"] }
 tracing = "0.1"

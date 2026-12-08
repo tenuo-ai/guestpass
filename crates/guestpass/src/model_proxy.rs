@@ -464,9 +464,7 @@ pub async fn start_authenticated(
     upstream: &str,
     listen: Listen,
 ) -> anyhow::Result<ModelProxy> {
-    // Installs the TLS provider the client below needs.
-    guestpass_github::http_client()?;
-    let client = reqwest::Client::builder()
+    let client = guestpass_github::http_client_builder()
         .user_agent(concat!("guestpass/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(Duration::from_secs(300))
