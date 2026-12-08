@@ -31,21 +31,29 @@ button.ink { background: var(--ink); border-color: var(--ink); }
 button.ink:hover { background: #000; }
 button.text { background: none; border: 0; padding: 0; color: var(--ink); text-decoration: underline; text-underline-offset: 4px; font-size: 13px; }
 button.text:hover { background: none; color: var(--accent); }
-.masthead { display: flex; align-items: end; justify-content: space-between; gap: 24px; padding: 34px 0 26px; }
+.masthead { display: flex; align-items: end; justify-content: space-between; gap: 24px; padding: 26px 0 18px; }
 .sheet { background: var(--navy); color: #f9f7f0; border-top: 3px solid #d96a4b; display: grid; grid-template-columns: repeat(4,1fr); margin: 0; }
-.sheet div { padding: 18px 26px 20px; border-right: 1px solid #425166; }
+.sheet div { padding: 12px 22px 14px; border-right: 1px solid #425166; }
 .sheet div:last-child { border: 0; }
 .sheet dt { color: #b7c2cf; margin-bottom: 6px; }
-.sheet dd { margin: 0; font-size: 22px; letter-spacing: -.4px; line-height: 1.25; }
+.sheet dd { margin: 0; font-size: 18px; letter-spacing: -.3px; line-height: 1.25; }
 .sheet dd small { display: block; font-size: 13px; letter-spacing: 0; color: #c3cdd8; }
 .sheet .live::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #6fcf97; margin-right: 9px; vertical-align: 2px; }
 .sheet .over::before { background: #e5a18d; }
 #message:not(:empty), #offline:not(:empty) { background: #f9edda; color: #674619; border-left: 3px solid #ad7323; padding: 14px 18px; margin: 20px 0 0; white-space: pre-wrap; }
 #pilot:not(:empty) { margin: 20px 0 0; color: var(--muted); font-size: 14px; }
 .layout { display: grid; grid-template-columns: minmax(0,1.15fr) minmax(0,1fr); gap: 28px; align-items: start; margin-top: 28px; }
+.layout.solo { grid-template-columns: minmax(0,760px); }
+.layout.solo > .col:last-child { display: none; }
+.session-details { margin-top: 28px; border-top: 1px solid var(--line); padding-top: 14px; font-size: 14px; }
+.session-details > summary { cursor: pointer; color: var(--muted); }
+.session-details .trust-bar { margin-top: 14px; }
 .panel { background: #fff; border: 1px solid var(--line); padding: 26px 28px 28px; }
 .col { display: grid; gap: 20px; align-content: start; min-width: 0; }
-.fields { display: grid; grid-template-columns: minmax(0,2fr) minmax(0,1fr) minmax(0,1.4fr); gap: 16px; margin: 20px 0 6px; }
+.fields { display: grid; grid-template-columns: minmax(0,2fr) minmax(0,1fr); gap: 16px; margin: 20px 0 6px; }
+.more-options { margin: 4px 0 8px; font-size: 13px; color: var(--muted); }
+.more-options summary { cursor: pointer; }
+.more-options .field { max-width: 260px; margin-top: 8px; }
 label.field { display: block; font-size: 13px; color: var(--muted); }
 input, select, textarea { display: block; width: 100%; font: 15px/1.4 "Helvetica Neue", Helvetica, Arial, sans-serif; color: var(--ink); background: #f9f8f4; border: 1px solid #b8bbb0; border-radius: 0; padding: 10px 12px; margin-top: 6px; }
 input[type=checkbox] { display: inline-block; width: 17px; height: 17px; margin: 0; accent-color: var(--accent); flex: none; }
@@ -57,6 +65,7 @@ input[type=checkbox] { display: inline-block; width: 17px; height: 17px; margin:
 .duration-presets button { padding: 4px 10px; font-size: 12px; font-family: var(--mono); }
 .duration-presets button.active { background: var(--ink); color: #fff; border-color: var(--ink); }
 .item-filter { margin: 8px 0 10px; padding: 8px 10px; font-size: 13px; }
+.keycheck p.warn { background: #f9edda; color: #674619; border-left: 3px solid #ad7323; padding: 8px 12px; }
 .key-verify-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
 .key-verify-row input { margin-top: 0; flex: 1 1 200px; font: 12px/1.4 var(--mono); padding: 7px 10px; }
 .key-match { font: 11px/1.4 var(--mono); padding: 3px 9px; border-radius: 99px; white-space: nowrap; }
@@ -241,7 +250,7 @@ footer { border-top: 1px solid var(--ink); margin-top: 48px; padding-top: 18px; 
   <button class="ink" id="stop">End session</button>
 </header>
 <div class="masthead">
-  <div><span class="label" id="where">YOUR SESSION · THIS MACHINE</span><h1>Who can use what, and for how long.</h1></div>
+  <div><span class="label" id="where">YOUR SESSION · THIS MACHINE</span><h1 id="title">Your session</h1></div>
 </div>
 <dl class="sheet" aria-label="Session">
   <div><dt>STATUS</dt><dd id="fact-status" class="live">Starting</dd></div>
@@ -249,13 +258,8 @@ footer { border-top: 1px solid var(--ink); margin-top: 48px; padding-top: 18px; 
   <div><dt>GUESTS</dt><dd id="fact-guests">–</dd></div>
   <div><dt>ON OFFER</dt><dd id="fact-items">–</dd></div>
 </dl>
-<details class="trust-bar" id="gateway-trust" hidden>
-  <summary>
-    <span class="trust-head"><span class="trust-tag" id="trust-tag">BRIDGE</span><span class="trust-origin" id="trust-origin"></span><span class="pill" id="trust-pill"></span></span>
-    <span class="trust-toggle">Trust &amp; custody details</span>
-  </summary>
-  <div class="trust-body" id="trust-body"></div>
-</details>
+<div id="trust-slot"></div>
+
 <p id="clock" hidden></p>
 <p id="pilot"></p>
 <p id="offline" role="status"></p>
@@ -280,10 +284,9 @@ footer { border-top: 1px solid var(--ink); margin-top: 48px; padding-top: 18px; 
       <div class="pass-stub">
         <span class="pass-stub-tag">BOARDING STUB</span>
         <dl>
-          <div><dt>FOR</dt><dd id="result-for">–</dd></div>
           <div><dt>LASTS UP TO</dt><dd class="pass-valid" id="pass-valid">–</dd></div>
           <div><dt>OPEN BY</dt><dd id="pass-open">–</dd></div>
-          <div><dt>PASSING IT ON</dt><dd id="pass-depth">–</dd></div>
+          <div id="pass-depth-row"><dt>PASSING IT ON</dt><dd id="pass-depth">–</dd></div>
         </dl>
         <div class="pass-bars" aria-hidden="true"></div>
         <div id="qr-box" hidden><span class="qr-frame"><canvas id="qr" width="308" height="308" role="img" aria-label="QR code of the guestpass"></canvas></span><p id="qr-caption">Scan to open it on another device.</p></div>
@@ -302,16 +305,15 @@ footer { border-top: 1px solid var(--ink); margin-top: 48px; padding-top: 18px; 
   </div>
 </div>
 
-<div class="layout">
+<div class="layout solo" id="layout">
   <div class="col">
     <section class="panel" aria-labelledby="share-title">
       <span class="label" id="share-step">NEW GUESTPASS</span>
       <h2 id="share-title">Invite a guest</h2>
-      <p class="lede" id="share-lede">Choose what this guest may use and for how long. The link only lets them ask: nothing is shared until you approve them here.</p>
+      <p class="lede" id="share-lede">Pick what they may use. Nothing is shared until you approve them.</p>
       <div class="fields">
         <label class="field" id="name-row">Guest's name <input id="name" maxlength="80" placeholder="Dana" autocomplete="off"></label>
         <label class="field">Minutes <input id="minutes" type="number" min="1" max="1440" step="1" value="15"></label>
-        <label class="field" id="depth-row">Passing it on <select id="depth"><option value="0">Not allowed</option><option value="1">One step on</option><option value="2">Two steps on</option></select></label>
       </div>
       <div class="duration-presets" id="duration-presets" aria-label="Quick duration">
         <button type="button" class="secondary" data-min="15">15m</button>
@@ -319,6 +321,7 @@ footer { border-top: 1px solid var(--ink); margin-top: 48px; padding-top: 18px; 
         <button type="button" class="secondary" data-min="60">1h</button>
         <button type="button" class="secondary" data-min="120">2h</button>
       </div>
+      <details class="more-options" id="more-options"><summary>More options</summary><label class="field" id="depth-row">Passing it on <select id="depth"><option value="0">Not allowed</option><option value="1">One step on</option><option value="2">Two steps on</option></select></label></details>
       <div class="pick-head"><span>What they may use</span><span class="pick-meta"><span id="selected-count"></span><button type="button" class="text" id="all">Select all</button></span></div>
       <input id="item-filter" class="item-filter" type="search" placeholder="Filter files, commands, or tools…" autocomplete="off" aria-label="Filter items" hidden>
       <div id="items"></div>
@@ -364,17 +367,13 @@ footer { border-top: 1px solid var(--ink); margin-top: 48px; padding-top: 18px; 
       <div class="go">
         <button id="fulfil" hidden>Approve this request</button>
         <button id="invite">Create guestpass</button>
-        <p class="small" id="go-note">The link must be opened within 15 minutes. The guestpass's time runs from when your guest opens it. Everything ends when the session ends.</p>
+        <p class="small" id="go-note">The link works for 15 min. Access lasts 15 min from when it is opened.</p>
       </div>
     </section>
     <section class="panel" id="record-panel" aria-labelledby="activity-title">
       <div class="activity-head">
-        <div><span class="label">RECORD</span><h2 id="activity-title">What happened</h2><p class="lede">Every approval and every call, signed by this machine and saved on disk.</p></div>
+        <div><span class="label">RECORD</span><h2 id="activity-title">What happened</h2><p class="lede">Every approval and call, signed by this machine.</p></div>
         <button class="secondary" id="export">Download the record</button>
-      </div>
-      <div class="storage-box" id="storage-box" hidden>
-        <div><strong>Saved on disk:</strong> <code id="evidence-path"></code></div>
-        <div>Closing this tab keeps the session running in your terminal — reopen this page from the private URL printed there. Stopping <code>guestpass expose</code> ends all access and seals this record; restarting starts a fresh session while past records stay on disk.</div>
       </div>
       <div class="event-filters" id="event-filters" role="group" aria-label="Filter activity">
         <button type="button" class="secondary" data-filter="all" aria-pressed="true">All</button>
@@ -382,10 +381,6 @@ footer { border-top: 1px solid var(--ink); margin-top: 48px; padding-top: 18px; 
         <button type="button" class="secondary" data-filter="errors" aria-pressed="false">Errors &amp; refusals</button>
       </div>
       <div id="events"></div>
-      <div class="verify-box" id="verify-box" hidden>
-        <span class="small">Verify this record offline:</span>
-        <div class="verify-row"><code id="verify-cmd"></code><button type="button" class="secondary" id="copy-verify">Copy</button></div>
-      </div>
       <details class="history-details" id="history-details">
         <summary>Past sessions on this project <span class="small" id="history-count"></span></summary>
         <p class="small" id="history-note">Read-only signed records saved from previous runs of <code>guestpass expose</code> in this folder. Past grants cannot be resumed after a restart.</p>
@@ -395,12 +390,12 @@ footer { border-top: 1px solid var(--ink); margin-top: 48px; padding-top: 18px; 
   </div>
 
   <div class="col">
-    <section class="panel" id="pending-panel" aria-labelledby="pending-title">
+    <section class="panel" id="pending-panel" aria-labelledby="pending-title" hidden>
       <span class="label">WAITING FOR YOU</span>
       <h2 id="pending-title">Approve or refuse</h2>
       <div id="pending"></div>
     </section>
-    <section class="panel" aria-labelledby="grants-title">
+    <section class="panel" id="grants-panel" aria-labelledby="grants-title" hidden>
       <span class="label">GUESTS</span>
       <h2 id="grants-title">Who has access</h2>
       <p class="small" id="access-note">Ending someone's access also ends what they passed on. It does not undo what was already read or run.</p>
@@ -416,7 +411,25 @@ footer { border-top: 1px solid var(--ink); margin-top: 48px; padding-top: 18px; 
 
 
 
-<footer>Keep this page's URL private. Closing the tab does not end the session — reopen it anytime from the URL printed in your terminal, or stop <code>guestpass expose</code> with Ctrl-C.</footer>
+<details class="session-details" id="session-details">
+  <summary>Session details</summary>
+  <details class="trust-bar" id="gateway-trust" hidden>
+  <summary>
+    <span class="trust-head"><span class="trust-tag" id="trust-tag">BRIDGE</span><span class="trust-origin" id="trust-origin"></span><span class="pill" id="trust-pill"></span></span>
+    <span class="trust-toggle">Trust &amp; custody details</span>
+  </summary>
+  <div class="trust-body" id="trust-body"></div>
+</details>
+  <div class="storage-box" id="storage-box" hidden>
+    <div><strong>Record on disk:</strong> <code id="evidence-path"></code></div>
+    <div>Closing this tab does not end the session: reopen it from the address in your terminal. Ctrl-C there ends all access and seals the record.</div>
+  </div>
+  <div class="verify-box" id="verify-box" hidden>
+    <span class="small">Verify the record offline:</span>
+    <div class="verify-row"><code id="verify-cmd"></code><button type="button" class="secondary" id="copy-verify">Copy</button></div>
+  </div>
+</details>
+<footer>Keep this page's address private.</footer>
 </main>
 
 <dialog id="change" aria-labelledby="change-title">
@@ -481,6 +494,8 @@ async function action(op,id,extra={}){try{const r=await api('/action',{op,id,...
 function button(parent,label,op,id,cls){const b=text(parent,'button',label,cls);b.dataset.key=op+':'+id;b.onclick=()=>action(op,id).catch(()=>{});return b}
 function disclose(parent,key,summary,cls){const d=text(parent,'details','',cls);d.dataset.key=key;d.open=opened.has(key);d.ontoggle=()=>{d.open?opened.add(key):opened.delete(key)};text(d,'summary',summary);return d}
 function minutes(t){return Math.max(0,Math.ceil((t-Date.now()/1000)/60))}
+// The note under Create guestpass: how long the link and the access can last, both at most until the session ends.
+function goNote(){const asked=Number(el('minutes').value)||15,left=state?minutes(state.deadline):Infinity;el('go-note').textContent='The link works for up to '+Math.min(15,left)+' min. Access lasts up to '+Math.min(asked,left)+' min from when it is opened.'+(state&&left<Math.max(15,asked)?' Your session ends at '+clock(state.deadline)+'.':'')}
 function left(t){const m=minutes(t);return m>=120?Math.round(m/60)+' h left':m+' min left'}
 function clock(t){return new Date(t*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}
 function clockSeconds(t){return new Date(t*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'})}
@@ -555,7 +570,8 @@ async function addRun(payload,label){setAddStatus('');try{const r=await api('/ac
 function renderEvents(){const box=el('events');box.replaceChildren();const all=activity();const rows=all.filter(r=>eventFilter==='all'?true:eventFilter==='calls'?r.isCall:(r.bad||r.refusal));if(!rows.length){text(box,'p',all.length?'No matching entries for this filter.':'No activity yet.','empty');return}for(const r of rows){const row=text(box,'div','','row'+(r.quiet?' quiet':''));text(row,'span',clockSeconds(r.time),'when');text(row,'span',r.line);text(row,'span',r.result||'','result'+(r.bad?' bad':''));if(r.details){const d=disclose(row,'call:'+r.sequence,'Arguments');text(d,'pre',JSON.stringify(r.details,null,2))}}}
 function syncPresets(containerId,inputId){const input=el(inputId),max=Number(input.max)||1440,cur=Number(input.value);for(const b of el(containerId).querySelectorAll('button[data-min]')){const m=Number(b.dataset.min);b.disabled=m>max;b.classList.toggle('active',cur===m)}}
 function wirePresets(containerId,inputId){const input=el(inputId);for(const b of el(containerId).querySelectorAll('button[data-min]')){b.onclick=()=>{input.value=b.dataset.min;syncPresets(containerId,inputId)}}input.addEventListener('input',()=>syncPresets(containerId,inputId));syncPresets(containerId,inputId)}
-function renderGatewayTrust(origin,data){
+function renderGatewayTrust(origin,data){renderTrustBody(origin,data);const box=el('gateway-trust'),warn=!box.hidden&&(el('trust-pill').classList.contains('waiting')||!!(origin&&data&&!data.reachable));(warn?el('trust-slot'):el('session-details')).insertBefore(box,warn?null:el('storage-box'))}
+function renderTrustBody(origin,data){
   if(DEMO&&!origin){el('gateway-trust').hidden=true;return}
   const box=el('gateway-trust'),tag=el('trust-tag'),orig=el('trust-origin'),pill=el('trust-pill'),body=el('trust-body');
   box.hidden=false;body.replaceChildren();
@@ -676,9 +692,9 @@ async function loadHistory(){
 }
 let asked=0,shownAnswer=0;
 async function refresh(){const mine=++asked;const answer=await api('/state');if(mine<shownAnswer)return;shownAnswer=mine;state=answer;
-renderNever();
+renderNever();goNote();
 // The project folder for this session, shown in the header and file picker.
-if(state.project&&state.project.root){el('where').textContent='YOUR SESSION · '+state.project.root;const note=el('root-note');note.hidden=false;note.replaceChildren();text(note,'span','Files are picked from ');text(note,'code',state.project.root);text(note,'span','. Nothing outside this folder can be added here. To share files from another folder, end this session and run guestpass expose there.')}el('offline').textContent='';items=new Map(state.manifest.items.map(i=>[i.id,i]));summary();
+if(state.project&&state.project.root){el('where').textContent='YOUR SESSION · '+state.project.root;if(state.project.name&&!DEMO)el('title').textContent=state.project.name;const note=el('root-note');note.hidden=false;note.replaceChildren();text(note,'span','Files are picked from ');text(note,'code',state.project.root);text(note,'span','. Nothing outside this folder can be added here. To share files from another folder, end this session and run guestpass expose there.')}el('offline').textContent='';items=new Map(state.manifest.items.map(i=>[i.id,i]));summary();
 if(state.evidence_path){el('storage-box').hidden=false;el('evidence-path').textContent=state.evidence_path}
 if(state.root){el('verify-box').hidden=false;const sealed=!!state.closed||ended;el('verify-cmd').textContent=verifyCommand(state.evidence_path||'guestpass-record.json',state.root,sealed)}
 const primaryGw=state.gateway||(state.request&&state.request.gateway)||null;
@@ -687,8 +703,8 @@ const gwCached=primaryGw?gatewayInfoCache.get(primaryGw):null;
 if(gwKey!==gatewayInfoKey||(primaryGw&&(!gwCached||Date.now()>=gwCached.expiresAt))){gatewayInfoKey=gwKey;ensureGatewayInfo(primaryGw,true)}
 if(!historyLoaded)loadHistory();
 el('pilot').textContent=state.single_guest?'Support session for one application. One guest, and their guestpass cannot be passed on. After a restart, start a new session.':'';
-if(state.single_guest){el('depth').value='0';el('depth').disabled=true;el('invite').disabled=state.invitation_used;const field=el('minutes'),most=Math.max(1,minutes(state.deadline));field.max=most;if(Number(field.value)>most)field.value=most;syncPresets('duration-presets','minutes');const cfield=el('change-minutes');cfield.max=most;if(el('change').open&&Number(cfield.value)>most)cfield.value=most;syncPresets('change-duration-presets','change-minutes')}
-if(state.request){const q=state.request;el('share-step').textContent=q.trusted_label?'REQUEST · KNOWN KEY ('+q.trusted_label+')':'REQUEST';el('share-title').textContent=q.name+' asked for a guestpass';const custodyInfo=q.self_held?'Self-held key: direct P2P session (the bridge never holds this key or sees tool calls).':'Bridge-custodied request through '+q.gateway+'.';const trustInfo=q.trusted_label?' Key matches your trusted entry "'+q.trusted_label+'".':' The name is self-reported and unverified: continue only if you expect this request.';const wantInfo=q.want?' Requested hint: '+q.want+'.':'';el('share-lede').textContent=q.grant?'Approved. '+(q.self_held?'Their CLI received the direct P2P ticket.':'Their page now shows the guestpass.')+' You can end it under Who has access at any time.':custodyInfo+trustInfo+wantInfo+' Tick what they may use, set how long, and approve. Nothing is shared before that.';for(const id of ['name-row','depth-row','invite-only','invite','go-note'])el(id).hidden=true;el('fulfil').hidden=false;el('fulfil').disabled=!!q.grant||approving;el('fulfil').textContent=q.grant?'Approved':q.undelivered?'Send the approval again':'Approve this request'}
+if(state.single_guest){el('depth').value='0';el('depth').disabled=true;el('invite').disabled=state.invitation_used;const field=el('minutes'),most=Math.max(1,minutes(state.deadline));field.max=most;if(Number(field.value)>most)field.value=most;syncPresets('duration-presets','minutes');goNote();const cfield=el('change-minutes');cfield.max=most;if(el('change').open&&Number(cfield.value)>most)cfield.value=most;syncPresets('change-duration-presets','change-minutes')}
+if(state.request){const q=state.request;el('share-step').textContent=q.trusted_label?'REQUEST · KNOWN KEY ('+q.trusted_label+')':'REQUEST';el('share-title').textContent=q.name+' asked for a guestpass';const custodyInfo=q.self_held?'Self-held key: direct P2P session (the bridge never holds this key or sees tool calls).':'Bridge-custodied request through '+q.gateway+'.';const trustInfo=q.trusted_label?' Key matches your trusted entry "'+q.trusted_label+'".':' The name is self-reported and unverified: continue only if you expect this request.';const wantInfo=q.want?' Requested hint: '+q.want+'.':'';el('share-lede').textContent=q.grant?'Approved. '+(q.self_held?'Their CLI received the direct P2P ticket.':'Their page now shows the guestpass.')+' You can end it under Who has access at any time.':custodyInfo+trustInfo+wantInfo+' Tick what they may use, set how long, and approve. Nothing is shared before that.';for(const id of ['name-row','more-options','invite-only','invite','go-note'])el(id).hidden=true;el('fulfil').hidden=false;el('fulfil').disabled=!!q.grant||approving;el('fulfil').textContent=q.grant?'Approved':q.undelivered?'Send the approval again':'Approve this request'}
 const canAdd=!!state.can_add_items&&!ended;
 // The never-share list only narrows, so it stays within reach where nothing can be added. A support session offers no files or commands for it to cover.
 const canNever=!ended&&!state.single_guest;canAddNow=canAdd;el('add-bar').hidden=!canNever;if(!canNever)el('add-panel').hidden=true;el('tab-files').hidden=el('tab-commands').hidden=!canAdd;if(canNever&&!canAdd&&el('pane-never').hidden)showTab('never');el('toggle-add').textContent=addLabel(!el('add-panel').hidden);
@@ -702,13 +718,13 @@ const activeEl=document.activeElement;const held=activeEl&&activeEl.closest('[da
 for(const id of ['pending','grants','invitations'])el(id).replaceChildren();
 const who=names();
 const pendingIds=new Set(state.pending.map(p=>p.id));for(const id of [...keyVerify.keys()])if(!pendingIds.has(id))keyVerify.delete(id);
-if(!state.pending.length)text(el('pending'),'p',DEMO?'Nobody is waiting. The agent appears here when it opens its guestpass.':'Nobody is waiting. A guest appears here when they open their link.','empty');
-for(const p of state.pending){const d=text(el('pending'),'article','','person');const h=text(d,'div','','person-head');text(h,'h3',p.name);if(!answerable(p)){text(h,'span','EXPIRED','pill');scope(d,[...p.items]);text(d,'p','This request can no longer be approved: its time is up, or the access it came from has ended.','small');const a=text(d,'div','','actions');button(a,'Remove','deny',p.id,'secondary');continue}text(h,'span','WAITING','pill waiting');scope(d,[...p.items]);text(d,'p',(p.parent?'Passed on by '+(who[p.parent]||'another guest')+' · ':'')+'Access would last until '+clock(p.expires)+'.','small');const k=text(d,'div','','keycheck');text(k,'span',p.trusted_label?'THEIR KEY · KNOWN ('+p.trusted_label+')':'THEIR KEY','label');text(k,'code',p.holder);if(p.trusted_label){const tp=text(k,'span','Matches trusted key: '+p.trusted_label,'pill active');tp.style.display='inline-block';tp.style.marginBottom='8px'}let custodyNote='';if(p.custody){const matchNote=p.custody===primaryGw?'matches your configured bridge; self-reported by the claimant and not cryptographically bound to this key':'self-reported by the claimant; does not match your configured bridge';custodyNote='Their page shows this key. Ask them to read or send it to you, and approve only if it matches: a name is not proof of who someone is. Claim reports bridge custody at '+p.custody+' ('+matchNote+').'}else{custodyNote='Ask them to read or send you their key, and approve only if it matches: a name is not proof of who someone is.'}text(k,'p',custodyNote);const vrow=text(k,'div','','key-verify-row');const vinp=document.createElement('input');vinp.type='text';vinp.placeholder='Paste guest\u2019s key to check match\u2026';vinp.autocomplete='off';vinp.spellcheck=false;vinp.setAttribute('aria-label','Paste guest key to verify '+p.name);vinp.dataset.key='verify:'+p.id;vinp.value=keyVerify.get(p.id)||'';const badge=text(vrow,'span','','key-match');const updateMatch=()=>{const typed=vinp.value.trim();keyVerify.set(p.id,vinp.value);if(!typed){badge.hidden=true;badge.textContent='';badge.className='key-match';return}badge.hidden=false;const ok=typed===p.holder;badge.textContent=ok?'Keys match':'Does not match';badge.className='key-match '+(ok?'ok':'bad')};vinp.oninput=updateMatch;vrow.append(vinp,badge);updateMatch();const a=text(d,'div','','actions');button(a,'Approve','approve',p.id);button(a,'Refuse','deny',p.id,'secondary')}
+el('pending-panel').hidden=!state.pending.length;
+for(const p of state.pending){const d=text(el('pending'),'article','','person');const h=text(d,'div','','person-head');text(h,'h3',p.name);if(!answerable(p)){text(h,'span','EXPIRED','pill');scope(d,[...p.items]);text(d,'p','This request can no longer be approved: its time is up, or the access it came from has ended.','small');const a=text(d,'div','','actions');button(a,'Remove','deny',p.id,'secondary');continue}text(h,'span','WAITING','pill waiting');scope(d,[...p.items]);text(d,'p',(p.parent?'Passed on by '+(who[p.parent]||'another guest')+' · ':'')+'Access would last until '+clock(p.expires)+'.','small');const k=text(d,'div','','keycheck');text(k,'span',p.trusted_label?'THEIR KEY · KNOWN ('+p.trusted_label+')':'THEIR KEY','label');text(k,'code',p.holder);if(p.trusted_label){const tp=text(k,'span','Matches trusted key: '+p.trusted_label,'pill active');tp.style.display='inline-block';tp.style.marginBottom='8px'}text(k,'p','Approve only if it matches the key on their page.');if(p.custody&&p.custody!==primaryGw)text(k,'p','Their page names a different bridge, '+p.custody+', than this session. Check with them before you approve.','warn');const why=disclose(k,'why:'+p.id,'Why check the key');text(why,'p','A name is not proof of who someone is. Ask them to read or send you the key their page shows.'+(p.custody?' They came through the bridge at '+p.custody+', as their own request says; that is not bound to the key.':''),'small');const vrow=text(k,'div','','key-verify-row');const vinp=document.createElement('input');vinp.type='text';vinp.placeholder='Paste guest\u2019s key to check match\u2026';vinp.autocomplete='off';vinp.spellcheck=false;vinp.setAttribute('aria-label','Paste guest key to verify '+p.name);vinp.dataset.key='verify:'+p.id;vinp.value=keyVerify.get(p.id)||'';const badge=text(vrow,'span','','key-match');const updateMatch=()=>{const typed=vinp.value.trim();keyVerify.set(p.id,vinp.value);if(!typed){badge.hidden=true;badge.textContent='';badge.className='key-match';return}badge.hidden=false;const ok=typed===p.holder;badge.textContent=ok?'Keys match':'Does not match';badge.className='key-match '+(ok?'ok':'bad')};vinp.oninput=updateMatch;vrow.append(vinp,badge);updateMatch();const a=text(d,'div','','actions');button(a,'Approve','approve',p.id);button(a,'Refuse','deny',p.id,'secondary')}
 const grants=[...state.grants].sort((a,b)=>b.active-a.active);
-if(!grants.some(g=>g.active))text(el('grants'),'p','No one has access right now.','empty');
+el('grants-panel').hidden=!grants.length;if(grants.length&&!grants.some(g=>g.active))text(el('grants'),'p','No one has access right now.','empty');
 const past=grants.some(g=>!g.active)?disclose(el('grants'),'past','Ended ('+grants.filter(g=>!g.active).length+')','past'):null;
 for(const {grant:g,active} of grants){const d=text(active?el('grants'):past,'article','','person'+(active?'':' ended'));const h=text(d,'div','','person-head');text(h,'h3',g.name);text(h,'span',active?'ACTIVE':'ENDED','pill'+(active?' active':''));scope(d,g.items);text(d,'p',(g.parent?'Passed on by '+(who[g.parent]||'another guest')+' · ':'')+(active?left(g.expires)+', until '+clock(g.expires):'No longer has access.'),'small');if(active){const a=text(d,'div','','actions');button(a,'End access','revoke',g.id,'secondary');if(!g.parent){const b=text(a,'button','Change access','secondary');b.dataset.key='change:'+g.id;b.onclick=()=>change(g)}}const more=disclose(d,'keys:'+g.id,'Keys and ids');text(more,'pre','Guestpass: '+g.id+'\nKey: '+g.holder+(g.trusted_label?'\nTrusted label: '+g.trusted_label:'')+(g.parent?'\nPassed on from: '+g.parent:''))}
-el('invitations-panel').hidden=!state.invitations.length;
+el('invitations-panel').hidden=!state.invitations.length;el('layout').classList.toggle('solo',['pending-panel','grants-panel','invitations-panel'].every(id=>el(id).hidden));
 for(const i of state.invitations){const d=text(el('invitations'),'article','','person');const h=text(d,'div','','person-head');text(h,'h3',i.name);const live=i.claim_by>Date.now()/1000&&!state.closed&&!ended;text(h,'span',live?'NOT OPENED':'EXPIRED','pill');scope(d,i.items);text(d,'p',live?'The link works for another '+minutes(i.claim_by)+' min.':(state.closed||ended)?'This session has ended, so this link no longer works.':'This link was not opened in time and no longer works.','small');const a=text(d,'div','','actions');if(live){const showBtn=text(a,'button','Show pass & QR','secondary');showBtn.type='button';showBtn.dataset.key='show:'+i.id;showBtn.onclick=()=>reopenInvitation(i.id)}button(a,'Cancel this guestpass','cancel_invitation',i.id,'secondary')}
 renderEvents();
 if(focus){const again=[...document.querySelectorAll('[data-key]')].find(n=>n.dataset.key===focus);if(again){const target=again.tagName==='DETAILS'?again.querySelector('summary'):again;target.focus();if(target.tagName==='INPUT'&&selStart!=null)try{target.setSelectionRange(selStart,selEnd)}catch{}}}}
@@ -742,10 +758,11 @@ el('all').onclick=()=>{const boxes=[...el('items').querySelectorAll('.item-block
 for(const id of ['name','minutes']){el(id).addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();(el('fulfil').hidden?el('invite'):el('fulfil')).click()}})}
 for(const b of el('event-filters').querySelectorAll('button[data-filter]')){b.onclick=()=>{eventFilter=b.dataset.filter;for(const x of el('event-filters').querySelectorAll('button[data-filter]'))x.setAttribute('aria-pressed',String(x===b));if(state)renderEvents()}}
 wirePresets('duration-presets','minutes');
-if(DEMO){el('share-title').textContent='Make a guestpass for the agent';el('share-lede').textContent='Choose what the agent may use and for how long. Nothing is shared until you approve it here.';el('name-row').firstChild.textContent="Agent's name ";el('name').placeholder='my-agent';el('depth-row').hidden=true;el('access-note').textContent='Ending access stops the agent\'s next call. It does not undo what was already read or run.'}
+el('minutes').addEventListener('input',goNote);for(const b of el('duration-presets').querySelectorAll('button'))b.addEventListener('click',goNote);
+if(DEMO){el('title').textContent='Sample project';el('share-title').textContent='Make a guestpass for the agent';el('share-lede').textContent='Pick what the agent may use. Nothing is shared until you approve it.';el('name-row').firstChild.textContent="Agent's name ";el('name').placeholder='my-agent';el('more-options').hidden=true;el('access-note').textContent='Ending access stops the agent\'s next call. It does not undo what was already read or run.'}
 wirePresets('change-duration-presets','change-minutes');
 // The pass shows what was just made: who for, what it gives, how long, and how to send it.
-function showPass(r,name,ids,minutesAsked,depth){const command='guestpass connect '+r.ticket;el('ticket').value=r.link||command;el('command').textContent=command;el('result-label').textContent=r.link?'READY TO SEND':'CLI GUESTPASS';el('pass-title').textContent=name?'Guestpass for '+name:'Guestpass';el('pass-story').textContent=r.link?'Send '+(name||'your guest')+' this link or QR code. It only lets them ask: nothing is shared until you approve them here.':'Send '+(name||'your guest')+' this command or QR code. Nothing is shared until you approve their key here. Start with --via https://guest.tenuo.ai for a browser link.';el('result-for').textContent=name||'Your guest';const ttl=r.ttl??minutesAsked*60,claimBy=r.claim_by??Math.min(Math.floor(Date.now()/1000)+900,state.deadline);const most=Math.min(Math.round(ttl/60),minutes(state.deadline));el('pass-valid').replaceChildren(document.createTextNode(most+' min'));text(el('pass-valid'),'small',state.deadline<claimBy+ttl?'after it is opened, and not past '+clock(state.deadline)+', when your session ends':'after it is opened');el('pass-open').replaceChildren(document.createTextNode(clock(claimBy)));text(el('pass-open'),'small',minutes(claimBy)+' min from now');el('pass-depth').textContent=['Not allowed','One step on','Two steps on'][depth]||depth+' steps on';const list=el('pass-items');list.replaceChildren();const shown=ids.slice(0,6);for(const id of shown){const i=item(id);if(!i)continue;const [,cls,what]=describe(i.target);const li=text(list,'li','');text(li,'span',cls==='read'?'Read':cls==='run'?'Run':'Use','verb');text(li,'span',what)}if(ids.length>shown.length)text(list,'li','and '+(ids.length-shown.length)+' more','more');el('copy').textContent=r.link?'Copy link':'Copy command';el('copy').dataset.label=el('copy').textContent;el('qr-caption').textContent=r.link?'Scan to open this guestpass on another device.':'Scan for the CLI connect command. Use --via for a browser link.';el('result').hidden=false;el('qr-box').hidden=true}
+function showPass(r,name,ids,minutesAsked,depth){const command='guestpass connect '+r.ticket;el('ticket').value=r.link||command;el('command').textContent=command;el('result-label').textContent=r.link?'READY TO SEND':'CLI GUESTPASS';el('pass-title').textContent=name?'Guestpass for '+name:'Guestpass';el('pass-story').textContent=r.link?'Send '+(name||'your guest')+' this link. Nothing is shared until you approve them.':'Send '+(name||'your guest')+' this command or QR code. Nothing is shared until you approve their key here. Start with --via https://guest.tenuo.ai for a browser link.';const ttl=r.ttl??minutesAsked*60,claimBy=r.claim_by??Math.min(Math.floor(Date.now()/1000)+900,state.deadline);const most=Math.min(Math.round(ttl/60),minutes(state.deadline));el('pass-valid').replaceChildren(document.createTextNode(most+' min'));text(el('pass-valid'),'small',state.deadline<claimBy+ttl?'once opened; your session ends at '+clock(state.deadline):'once opened');el('pass-open').replaceChildren(document.createTextNode(clock(claimBy)));text(el('pass-open'),'small',minutes(claimBy)+' min from now');el('pass-depth').textContent=['Not allowed','One step on','Two steps on'][depth]||depth+' steps on';el('pass-depth-row').hidden=!Number(depth);const list=el('pass-items');list.replaceChildren();const shown=ids.slice(0,6);for(const id of shown){const i=item(id);if(!i)continue;const [,cls,what]=describe(i.target);const li=text(list,'li','');text(li,'span',cls==='read'?'Read':cls==='run'?'Run':'Use','verb');text(li,'span',what)}if(ids.length>shown.length)text(list,'li','and '+(ids.length-shown.length)+' more','more');el('copy').textContent=r.link?'Copy link':'Copy command';el('copy').dataset.label=el('copy').textContent;el('qr-caption').textContent=r.link?'Scan to open this guestpass on another device.':'Scan for the CLI connect command. Use --via for a browser link.';el('result').hidden=false;el('qr-box').hidden=true}
 async function renderPassQr(r){const target=r.link||('guestpass connect '+r.ticket);try{const q=await api('/action',{op:'qr',id:'',text:target});if(lastTicket===r.ticket)drawQr(q)}catch{}}
 async function reopenInvitation(id){try{const r=await api('/action',{op:'invitation_ticket',id});say('');lastTicket=r.ticket;lastInviteId=r.id||id;showPass(r,r.name,r.items||[],Math.round((r.ttl||900)/60),r.depth||0);renderPassQr(r);el('result').scrollIntoView({behavior:'smooth',block:'nearest'})}catch(e){say(e.message)}}
 el('pass-close').onclick=()=>{el('result').hidden=true;lastInviteId=''};
