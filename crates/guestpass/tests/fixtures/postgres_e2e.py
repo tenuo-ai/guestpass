@@ -124,12 +124,22 @@ def wait_for(predicate, timeout=10):
     raise AssertionError("condition not reached")
 
 
+def connection_count():
+    logs = subprocess.check_output(["docker", "logs", container], stderr=subprocess.STDOUT, text=True)
+    return logs.count("connection received:")
+
+
 def direct_tests():
     client = connector()
     names = {t["name"] for t in client.ask("tools/list", {})["result"]["tools"]}
     assert names == {"postgres_schema", "postgres_query"}
+    before = connection_count()
     result, error = client.call("postgres_query", {"sql": "SELECT * FROM sample ORDER BY id"})
     assert not error and result["rows"] == [{"id": 1, "label": "first"}, {"id": 2, "label": "second"}], result
+    # Allow the cancellation-attempt deadline to pass. Successful calls must
+    # open only their query connection, with no detached cancellation socket.
+    time.sleep(2.2)
+    assert connection_count() == before + 1, "successful query opened a cancellation connection"
     result, error = client.call("postgres_query", {"sql": "SELECT 1 AS guestpass_row, 2 AS other"})
     assert not error and result["rows"] == [{"guestpass_row": 1, "other": 2}], result
     result, error = client.call("postgres_query", {"sql": "SELECT ROW(1,2) AS guestpass_row, 3 AS other"})

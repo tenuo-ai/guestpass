@@ -17,6 +17,7 @@ printf '%s\n' 'WrongPublicFixtureValue' > "$fixture/wrong-password"
 chmod 600 "$fixture/password" "$fixture/wrong-password" "$fixture/sqlstate-password"
 cat > "$fixture/init.sql" <<'SQL'
 ALTER SYSTEM SET ssl = on;
+ALTER SYSTEM SET log_connections = on;
 ALTER SYSTEM SET ssl_cert_file = '/var/lib/postgresql/server.crt';
 ALTER SYSTEM SET ssl_key_file = '/var/lib/postgresql/server.key';
 CREATE ROLE gp_reader LOGIN PASSWORD 'PublicPostgresFixtureValue9382';

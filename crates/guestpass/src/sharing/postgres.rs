@@ -70,16 +70,18 @@ struct Connector {
 // guest. The server's independent statement_timeout is the final backstop.
 struct ConnectionGuard {
     task: tokio::task::JoinHandle<()>,
-    cancel: tokio_postgres::CancelToken,
+    cancel: Option<tokio_postgres::CancelToken>,
     tls: MakeRustlsConnect,
 }
 impl Drop for ConnectionGuard {
     fn drop(&mut self) {
-        let cancel = self.cancel.clone();
-        let tls = self.tls.clone();
-        tokio::spawn(async move {
-            let _ = tokio::time::timeout(Duration::from_secs(2), cancel.cancel_query(tls)).await;
-        });
+        if let Some(cancel) = self.cancel.take() {
+            let tls = self.tls.clone();
+            tokio::spawn(async move {
+                let _ =
+                    tokio::time::timeout(Duration::from_secs(2), cancel.cancel_query(tls)).await;
+            });
+        }
         self.task.abort();
     }
 }
@@ -251,8 +253,8 @@ impl Connector {
             self.db.connect(self.tls.clone()).await.map_err(|_| {
                 anyhow::anyhow!("Postgres connection, authentication, or TLS verification failed")
             })?;
-        let _connection = ConnectionGuard {
-            cancel: client.cancel_token(),
+        let mut connection_guard = ConnectionGuard {
+            cancel: Some(client.cancel_token()),
             tls: self.tls.clone(),
             task: tokio::spawn(async move {
                 // Poll explicitly: Connection's Future implementation logs server
@@ -331,6 +333,9 @@ impl Connector {
         }
         drop(stream);
         tx.rollback().await.map_err(db_error)?;
+        // The backend acknowledged completion; no cancellation connection is
+        // needed. Failed rollback and interrupted requests remain armed.
+        connection_guard.cancel = None;
         Ok(json!({"rows":rows,"truncated":truncated}))
     }
 }
