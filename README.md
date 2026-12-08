@@ -58,7 +58,7 @@ When a Linux or macOS job fails, `actions/hold` keeps the runner up for your age
 
 Run your agent without permission prompts in Docker or on a VPS, and let it use what is on your laptop: the files and commands you list, your local MCP servers, and read-only tools for GitHub, Kubernetes and your staging database. Your credentials stay on your laptop. Calls that change things can wait for your approval in Telegram or the terminal.
 
-![On your laptop you choose what to offer. An agent running unattended in a container asks for your laptop, you approve on your dashboard, it runs your tests and reads your file there, and your laptop keeps a signed record.](docs/media/container-demo.gif)
+![On your laptop you choose what to offer. An agent running unattended in a container asks for your laptop, you approve on your dashboard, it reads your file and runs your tests there, and your laptop keeps a signed record.](docs/media/container-demo.gif)
 
 ```sh
 # On your laptop (once): prints a 6-digit pairing code (use --direct to skip the bridge)
