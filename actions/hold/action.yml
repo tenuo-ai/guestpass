@@ -318,6 +318,8 @@ runs:
             echo '```sh'
             echo "guestpass verify-session record.json --root HOST_EVIDENCE_KEY"
             echo '```'
+            echo ""
+            echo 'This step is [guestpass hold](https://github.com/tenuo-ai/guestpass/blob/main/docs/ci-debugging.md). To install guestpass: `npm install -g @tenuo/guestpass`.'
           } >> "$GITHUB_STEP_SUMMARY"
         fi
 
