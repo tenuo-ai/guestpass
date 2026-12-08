@@ -1159,9 +1159,14 @@ struct PopoverView: View {
                         .help("Rename this agent")
                         .accessibilityLabel("Rename \(guest.label)")
                         Button(action: {
+                            let hasAccess = controller.sessionState?.grants.contains {
+                                $0.active && $0.grant.holder == guest.pubkey
+                            } == true
                             if confirm(
                                 "Forget \(guest.label)?",
-                                "This Mac will refuse its requests until you pair it again.",
+                                hasAccess
+                                    ? "This Mac will refuse its new requests until you pair it again. The access it has now continues: use End Access in Activity, or Stop Sharing, to end it."
+                                    : "This Mac will refuse its requests until you pair it again.",
                                 action: "Forget"
                             ) {
                                 controller.removeTrustedGuest(guest)

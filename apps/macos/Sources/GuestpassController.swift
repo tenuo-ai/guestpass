@@ -369,7 +369,7 @@ final class GuestpassController: ObservableObject {
     /// Saving a kept key under a new name renames it.
     func renameTrustedGuest(_ guest: TrustedGuest, to name: String) {
         guard let bin = binaryPath else { return }
-        let result = runCapture(bin, args: ["trust", "add", name, guest.pubkey])
+        let result = runCapture(bin, args: ["trust", "add", "--", name, guest.pubkey])
         if result.code != 0 {
             sessionError = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         }
@@ -378,7 +378,7 @@ final class GuestpassController: ObservableObject {
 
     func removeTrustedGuest(_ guest: TrustedGuest) {
         guard let bin = binaryPath else { return }
-        _ = runCapture(bin, args: ["trust", "remove", guest.pubkey])
+        _ = runCapture(bin, args: ["trust", "remove", "--", guest.pubkey])
         loadTrustedGuests()
     }
 
