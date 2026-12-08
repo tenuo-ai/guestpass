@@ -47,6 +47,8 @@ final class GuestpassController: ObservableObject {
     @Published var sessionError: String?
     @Published var countdownText: String = ""
     @Published var sharedWebLink: String?
+    @Published var isCreatingWebLinkForPresetId: String?
+    @Published var copiedWebLinkPresetId: String?
     @Published var lastReceiptPath: String?
     @Published var lastRootKey: String?
     @Published var receiptVerificationOutput: String?
@@ -82,6 +84,8 @@ final class GuestpassController: ObservableObject {
 
     private var sessionGeneration = 0
     private var shutdownTask: Task<Void, Never>?
+    private var stoppingProcesses: [ObjectIdentifier: Process] = [:]
+    private var stoppingControlFiles: Set<String> = []
     private var answerProcesses: [UUID: Process] = [:]
     private var exposeProcess: Process?
     private var controlFilePath: String?
@@ -91,6 +95,12 @@ final class GuestpassController: ObservableObject {
     private var sessionDiscoveryTimer: Timer?
     private var externalSessionMisses: Int = 0
     private var autoInviteWebGuest: Bool = false
+    private var sessionUsesWebBridge: Bool = false
+    private var activeSessionPresetSpec: PresetSpec?
+    private var activeSessionProjectPath: String?
+    private var activeSessionUpstreamsData: Data?
+    private var activeSessionInitialItemIds: [UInt32]?
+    private var copiedFeedbackTask: Task<Void, Never>?
 
     private var pairProcess: Process?
     private var pairStdin: FileHandle?
@@ -860,10 +870,152 @@ final class GuestpassController: ObservableObject {
         }
     }
 
+    private func readUpstreamsData(_ rawPath: String, projectPath: String) -> Data? {
+        let expanded = (rawPath as NSString).expandingTildeInPath
+        let url: URL = expanded.hasPrefix("/")
+            ? URL(fileURLWithPath: expanded)
+            : URL(fileURLWithPath: projectPath, isDirectory: true).appendingPathComponent(expanded)
+        return try? Data(contentsOf: url)
+    }
+
+    private func upstreamsMatch(for spec: PresetSpec, projectPath: String) -> Bool {
+        guard let rawPath = spec.upstreams else {
+            return activeSessionPresetSpec?.upstreams == nil && activeSessionUpstreamsData == nil
+        }
+        guard let launched = activeSessionUpstreamsData,
+              let current = readUpstreamsData(rawPath, projectPath: projectPath)
+        else {
+            return false
+        }
+        return launched == current
+    }
+
+    private func fetchSessionState(_ desc: ControlDescriptor) async -> SessionState? {
+        guard let url = URL(string: desc.url)?.appendingPathComponent("state") else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.setValue("Bearer \(desc.token)", forHTTPHeaderField: "Authorization")
+        req.timeoutInterval = 3
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse,
+              http.statusCode == 200,
+              let state = try? JSONDecoder().decode(SessionState.self, from: data)
+        else { return nil }
+        return state
+    }
+
     /// Starts a preset with `--via https://guest.tenuo.ai` and copies a ready-to-send
-    /// 15-minute browser link directly to the clipboard.
+    /// 15-minute browser link directly to the clipboard. If the preset is already
+    /// running with the web bridge and its configuration matches what was launched,
+    /// issues a fresh one-shot invitation on the live session without restarting.
     func sharePresetViaWeb(_ item: PresetItem) {
+        let currentProject: String? = item.isNamed
+            ? (item.spec.projectPath ?? (activePresetId == item.id ? activeSessionProjectPath : nil))
+            : item.key
+        let configMatches = currentProject.map { project in
+            activeSessionPresetSpec == item.spec
+                && activeSessionProjectPath == project
+                && upstreamsMatch(for: item.spec, projectPath: project)
+        } ?? false
+        if activePresetId == item.id,
+           sessionUsesWebBridge,
+           sessionState?.closed != true,
+           configMatches,
+           let desc = controlDescriptor
+        {
+            let gen = sessionGeneration
+            copiedFeedbackTask?.cancel()
+            copiedFeedbackTask = nil
+            copiedWebLinkPresetId = nil
+            isCreatingWebLinkForPresetId = item.id
+            Task {
+                guard let freshState = await fetchSessionState(desc) else {
+                    guard gen == sessionGeneration else { return }
+                    if isCreatingWebLinkForPresetId == item.id {
+                        isCreatingWebLinkForPresetId = nil
+                    }
+                    sessionError = "Could not inspect the active session. Try Copy Web Link again."
+                    return
+                }
+                guard gen == sessionGeneration else { return }
+                if freshState.closed {
+                    if isCreatingWebLinkForPresetId == item.id {
+                        isCreatingWebLinkForPresetId = nil
+                    }
+                    startSession(preset: item, viaWebBridge: true)
+                    return
+                }
+                if activeSessionInitialItemIds == nil {
+                    activeSessionInitialItemIds = freshState.manifest?.items.map(\.id)
+                }
+                let excluded = Set(freshState.never?.items ?? [])
+                let shareableIds = (activeSessionInitialItemIds ?? []).filter { !excluded.contains($0) }
+                guard !shareableIds.isEmpty else {
+                    if isCreatingWebLinkForPresetId == item.id {
+                        isCreatingWebLinkForPresetId = nil
+                    }
+                    sessionError = "No shareable items remain in this preset after never-share exclusions."
+                    return
+                }
+                await createAndCopyWebLink(
+                    desc,
+                    presetId: item.id,
+                    generation: gen,
+                    itemIds: shareableIds
+                )
+            }
+            return
+        }
         startSession(preset: item, viaWebBridge: true)
+    }
+
+    private func flashCopiedWebLink(presetId: String) {
+        copiedFeedbackTask?.cancel()
+        copiedWebLinkPresetId = presetId
+        copiedFeedbackTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled, self?.copiedWebLinkPresetId == presetId else { return }
+            self?.copiedWebLinkPresetId = nil
+        }
+    }
+
+    private func createAndCopyWebLink(
+        _ desc: ControlDescriptor,
+        presetId: String,
+        generation: Int,
+        itemIds: [UInt32]? = nil
+    ) async {
+        var body: [String: Any] = [
+            "op": "invite",
+            "name": "Web guest",
+            "seconds": 900,
+            "depth": 0,
+        ]
+        if let itemIds {
+            body["items"] = itemIds
+        } else {
+            body["all"] = true
+        }
+        let resp = await sendActionReturningJSON(desc, body: body)
+        guard generation == sessionGeneration else { return }
+        if isCreatingWebLinkForPresetId == presetId {
+            isCreatingWebLinkForPresetId = nil
+        }
+        if let link = resp?["link"] as? String, !link.isEmpty {
+            sessionError = nil
+            sharedWebLink = link
+            copyToClipboard(link)
+            flashCopiedWebLink(presetId: presetId)
+            sendNotification(
+                title: "Web guestpass link copied",
+                body: "Paste the link to your teammate. Approve them here when they open it."
+            )
+        } else {
+            let detail = (resp?["error_description"] as? String)
+                ?? (resp?["error"] as? String)
+                ?? "Could not create web guestpass link."
+            sessionError = detail
+        }
     }
 
     // MARK: - Live Session (`guestpass expose --preset --listen --control-file`)
@@ -890,6 +1042,9 @@ final class GuestpassController: ObservableObject {
         let generation = sessionGeneration
         let shutdown = shutdownTask
         isStartingSession = true
+        if viaWebBridge {
+            isCreatingWebLinkForPresetId = preset.id
+        }
         Task {
             await shutdown?.value
             guard self.sessionGeneration == generation else { return }
@@ -902,6 +1057,7 @@ final class GuestpassController: ObservableObject {
 
         guard let bin = binaryPath else {
             isStartingSession = false
+            isCreatingWebLinkForPresetId = nil
             sessionError = "guestpass CLI binary not found"
             return
         }
@@ -910,6 +1066,14 @@ final class GuestpassController: ObservableObject {
         sessionError = nil
         sharedWebLink = nil
         autoInviteWebGuest = viaWebBridge
+        sessionUsesWebBridge = viaWebBridge
+        activeSessionPresetSpec = preset.spec
+        activeSessionProjectPath = project
+        activeSessionUpstreamsData = preset.spec.upstreams.flatMap { readUpstreamsData($0, projectPath: project) }
+        activeSessionInitialItemIds = nil
+        if viaWebBridge {
+            isCreatingWebLinkForPresetId = preset.id
+        }
         receiptVerificationOutput = nil
         notifiedPendingIds.removeAll()
         notifiedAskingIds.removeAll()
@@ -969,6 +1133,12 @@ final class GuestpassController: ObservableObject {
                 self.countdownTimer?.invalidate()
                 self.activePresetId = nil
                 self.isStartingSession = false
+                self.isCreatingWebLinkForPresetId = nil
+                self.sessionUsesWebBridge = false
+                self.activeSessionPresetSpec = nil
+                self.activeSessionProjectPath = nil
+                self.activeSessionUpstreamsData = nil
+                self.activeSessionInitialItemIds = nil
                 self.exposeProcess = nil
                 self.controlDescriptor = nil
                 self.controlFilePath = nil
@@ -993,6 +1163,12 @@ final class GuestpassController: ObservableObject {
             startPollingControlFile(path: ctlPath, generation: gen)
         } catch {
             isStartingSession = false
+            isCreatingWebLinkForPresetId = nil
+            sessionUsesWebBridge = false
+            activeSessionPresetSpec = nil
+            activeSessionProjectPath = nil
+            activeSessionUpstreamsData = nil
+            activeSessionInitialItemIds = nil
             sessionError = "Failed to start guestpass expose: \(error.localizedDescription)"
         }
     }
@@ -1117,6 +1293,9 @@ final class GuestpassController: ObservableObject {
             notifiedPendingIds.removeAll()
             notifiedAskingIds.removeAll()
             sessionState = state
+            if activePresetId != nil, activeSessionInitialItemIds == nil {
+                activeSessionInitialItemIds = state.manifest?.items.map(\.id)
+            }
             lastRootKey = state.root
             if let ev = attachedEvidencePath ?? normalizedReceiptPath(state.evidencePath) {
                 lastReceiptPath = ev
@@ -1141,6 +1320,7 @@ final class GuestpassController: ObservableObject {
         recentlyStoppedExternalPids[external.pid] = nil
         // A preset waiting on this shutdown sees the new generation and does not start.
         isStartingSession = false
+        isCreatingWebLinkForPresetId = nil
         sessionGeneration += 1
         let gen = sessionGeneration
         controlDescriptor = desc
@@ -1187,6 +1367,20 @@ final class GuestpassController: ObservableObject {
                 self?.updateCountdown()
             }
         }
+        if let path {
+            Task { @MainActor [weak self] in
+                for _ in 0..<60 {
+                    guard let self,
+                          generation == self.sessionGeneration,
+                          self.controlFilePath == path,
+                          self.controlDescriptor == nil
+                    else { return }
+                    await self.pollOnce(controlPath: path, generation: generation)
+                    if self.controlDescriptor != nil { return }
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                }
+            }
+        }
     }
 
     private func pollOnce(controlPath: String?, generation: Int) async {
@@ -1203,20 +1397,15 @@ final class GuestpassController: ObservableObject {
 
             if autoInviteWebGuest {
                 autoInviteWebGuest = false
-                if let resp = await sendActionReturningJSON(desc, body: [
-                    "op": "invite",
-                    "name": "Web guest",
-                    "all": true,
-                    "seconds": 900,
-                    "depth": 0,
-                ]), generation == sessionGeneration, self.controlFilePath == controlPath, let link = resp["link"] as? String {
-                    sharedWebLink = link
-                    copyToClipboard(link)
-                    sendNotification(
-                        title: "Web guestpass link copied",
-                        body: "Paste the link to your teammate. Approve them here when they open it."
-                    )
+                let presetId = activePresetId ?? ""
+                if activeSessionInitialItemIds == nil,
+                   let initialState = await fetchSessionState(desc),
+                   generation == sessionGeneration,
+                   self.controlFilePath == controlPath
+                {
+                    activeSessionInitialItemIds = initialState.manifest?.items.map(\.id)
                 }
+                await createAndCopyWebLink(desc, presetId: presetId, generation: generation)
             }
         }
         guard generation == sessionGeneration,
@@ -1246,6 +1435,9 @@ final class GuestpassController: ObservableObject {
                 sessionError = nil
             }
             sessionState = state
+            if activePresetId != nil, activeSessionInitialItemIds == nil {
+                activeSessionInitialItemIds = state.manifest?.items.map(\.id)
+            }
             lastRootKey = state.root
             if let ev = normalizedReceiptPath(state.evidencePath) {
                 lastReceiptPath = ev
@@ -1426,12 +1618,28 @@ final class GuestpassController: ObservableObject {
         externalSessionMisses = 0
         isStartingSession = false
         sharedWebLink = nil
+        isCreatingWebLinkForPresetId = nil
+        copiedWebLinkPresetId = nil
+        copiedFeedbackTask?.cancel()
+        copiedFeedbackTask = nil
         autoInviteWebGuest = false
+        sessionUsesWebBridge = false
+        activeSessionPresetSpec = nil
+        activeSessionProjectPath = nil
+        activeSessionUpstreamsData = nil
+        activeSessionInitialItemIds = nil
         controlDescriptor = nil
         controlFilePath = nil
         exposeProcess = nil
         sessionState = nil
         countdownText = ""
+
+        if let proc {
+            stoppingProcesses[ObjectIdentifier(proc)] = proc
+        }
+        if let ctl {
+            stoppingControlFiles.insert(ctl)
+        }
 
         shutdownTask = Task {
             await previousShutdown?.value
@@ -1447,17 +1655,21 @@ final class GuestpassController: ObservableObject {
                !(external.pid > 0 && isProcessGone(external.pid)) {
                 restoreExternalSession(external, desc: desc)
             }
-            if let proc, proc.isRunning {
-                proc.interrupt()
-                try? await Task.sleep(nanoseconds: 400_000_000)
-                if proc.isRunning { proc.terminate() }
-                let deadline = Date().addingTimeInterval(2)
-                while proc.isRunning && Date() < deadline { try? await Task.sleep(nanoseconds: 50_000_000) }
-                if proc.isRunning { kill(proc.processIdentifier, SIGKILL) }
-                proc.waitUntilExit()
+            if let proc {
+                if proc.isRunning {
+                    proc.interrupt()
+                    try? await Task.sleep(nanoseconds: 400_000_000)
+                    if proc.isRunning { proc.terminate() }
+                    let deadline = Date().addingTimeInterval(2)
+                    while proc.isRunning && Date() < deadline { try? await Task.sleep(nanoseconds: 50_000_000) }
+                    if proc.isRunning { kill(proc.processIdentifier, SIGKILL) }
+                    proc.waitUntilExit()
+                }
+                stoppingProcesses.removeValue(forKey: ObjectIdentifier(proc))
             }
             if let ctl {
                 try? FileManager.default.removeItem(atPath: ctl)
+                stoppingControlFiles.remove(ctl)
             }
         }
     }
@@ -1478,17 +1690,43 @@ final class GuestpassController: ObservableObject {
     }
 
     func cleanupBeforeQuit() {
+        sessionGeneration += 1
+        shutdownTask?.cancel()
         sessionDiscoveryTimer?.invalidate()
         pollTimer?.invalidate()
         countdownTimer?.invalidate()
+        copiedFeedbackTask?.cancel()
         stopPairProcessSync()
-        if let proc = exposeProcess, proc.isRunning {
+
+        var toStop: [Process] = Array(stoppingProcesses.values)
+        if let proc = exposeProcess {
+            toStop.append(proc)
+        }
+        toStop.append(contentsOf: answerProcesses.values)
+        for proc in toStop where proc.isRunning {
             proc.interrupt()
             proc.terminate()
         }
+        let deadline = Date().addingTimeInterval(1.0)
+        for proc in toStop where proc.isRunning {
+            while proc.isRunning && Date() < deadline {
+                usleep(25_000)
+            }
+            if proc.isRunning {
+                kill(proc.processIdentifier, SIGKILL)
+                proc.waitUntilExit()
+            }
+        }
+        stoppingProcesses.removeAll()
+        answerProcesses.removeAll()
+
         if let ctl = controlFilePath {
             try? FileManager.default.removeItem(atPath: ctl)
         }
+        for ctl in stoppingControlFiles {
+            try? FileManager.default.removeItem(atPath: ctl)
+        }
+        stoppingControlFiles.removeAll()
     }
 
     // MARK: - Helpers
