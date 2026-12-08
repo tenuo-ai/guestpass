@@ -98,8 +98,14 @@ mod tests {
         apply_fallback_roots(reqwest::Client::builder(), false)
             .build()
             .expect("client with merged WebPKI fallback roots should build");
-        apply_fallback_roots(reqwest::Client::builder(), true)
+        apply_fallback_roots(
+            reqwest::Client::builder().add_root_certificate(certs[0].clone()),
+            true,
+        )
+        .build()
+        .expect("client with explicit root and platform roots enabled should build");
+        http_client_builder()
             .build()
-            .expect("client with platform roots should build");
+            .expect("http_client_builder should build regardless of host CA store");
     }
 }
