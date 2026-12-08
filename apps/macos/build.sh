@@ -34,10 +34,12 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$DMG_NAME" in
-  ""|*/*|*..*)
+  ""|.dmg|*/*|*..*)
     echo "Invalid --dmg-name: $DMG_NAME (must be a plain filename)" >&2
     exit 2
     ;;
+  *.dmg) ;;
+  *) DMG_NAME="${DMG_NAME}.dmg" ;;
 esac
 
 case "$ARCH" in
