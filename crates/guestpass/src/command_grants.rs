@@ -93,7 +93,8 @@ impl CommandGrants {
                 "secret source exceeds 16384 bytes plus a trailing newline"
             );
             let mut value = String::new();
-            file.take(16_387)
+            (&file)
+                .take(16_387)
                 .read_to_string(&mut value)
                 .context("secret must be UTF-8")?;
             if value.ends_with('\n') {
@@ -106,7 +107,9 @@ impl CommandGrants {
                 !value.is_empty() && value.len() <= 16_384 && !value.contains('\0'),
                 "secret must contain 1 to 16384 UTF-8 bytes and no NUL"
             );
-            files.push(path);
+            files.push(guestpass_tools::host_grant::SecretSource::capture(
+                path, file,
+            )?);
             environment.insert(name.to_owned(), value);
         }
         if let Target::Run { host_grants, .. } = target {

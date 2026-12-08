@@ -249,6 +249,9 @@ pub(crate) async fn run_binary(
     grant: Option<&crate::host_grant::HostGrant>,
     ctx: &RunContext,
 ) -> Result<RunOutput, RunError> {
+    if let Some(grant) = &ctx.host_grant {
+        grant.validate_sources().map_err(SandboxError::BadPolicy)?;
+    }
     let mut env = ctx.env.clone();
     env.extend(
         FIXED_RUN_ENV
@@ -330,7 +333,7 @@ pub(crate) async fn run_binary(
         hidden: ctx
             .host_grant
             .as_ref()
-            .map(|g| g.files.clone())
+            .map(|g| g.files.iter().map(|source| source.path.clone()).collect())
             .unwrap_or_default(),
         network: match network {
             Network::Offline => guestpass_sandbox::Network::Offline,

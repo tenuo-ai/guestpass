@@ -764,3 +764,39 @@ async fn host_grants_match_the_entire_pinned_target() {
     ctx.host_grant = None;
     assert!(run(&target, &ctx).await.is_err());
 }
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn every_run_revalidates_explicit_sources_inside_and_outside_the_project() {
+    use guestpass_tools::host_grant::{HostGrant, SecretSource};
+    for outside in [false, true] {
+        let fx = fixture();
+        let source = if outside {
+            fx.home.join("source")
+        } else {
+            fx.project.join("source")
+        };
+        std::fs::write(&source, "fixture-value").unwrap();
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let captured =
+            SecretSource::capture(source.clone(), std::fs::File::open(&source).unwrap()).unwrap();
+        let sha = fx.script("tools/check.sh", "echo executed");
+        let target = item(&["tools/check.sh"], &sha, ".", 10);
+        let mut ctx = fx.ctx();
+        // This command has no capability grant, but must still hide every source.
+        ctx.host_grant = Some(std::sync::Arc::new(HostGrant::new(
+            Target::EnvInfo,
+            Vec::new(),
+            vec![captured],
+            Default::default(),
+        )));
+        assert_eq!(run(&target, &ctx).await.unwrap().exit_code, Some(0));
+        let alias = fx.project.join("alias");
+        std::fs::hard_link(&source, &alias).unwrap();
+        assert!(run(&target, &ctx).await.is_err());
+        std::fs::remove_file(&alias).unwrap();
+        std::fs::rename(&source, &alias).unwrap();
+        std::fs::write(&source, "replacement").unwrap();
+        assert!(run(&target, &ctx).await.is_err());
+    }
+}

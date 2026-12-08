@@ -50,6 +50,25 @@ fn read_manifest(path: &std::path::Path) -> Option<Vec<u8>> {
 }
 
 pub(crate) async fn env_info(ctx: &RunContext) -> EnvInfo {
+    // Version readers extract fields from many project and installation files.
+    // A credential can be an entire structured file, so redacting its complete
+    // value cannot protect those fragments. With explicit sources, avoid all
+    // filesystem-derived facts, including files outside the project.
+    if ctx
+        .host_grant
+        .as_ref()
+        .is_some_and(|grant| !grant.files.is_empty())
+    {
+        return EnvInfo {
+            os: std::env::consts::OS.into(),
+            os_version: None,
+            arch: std::env::consts::ARCH.into(),
+            versions: BTreeMap::new(),
+            lockfiles: Vec::new(),
+            package_manager: None,
+        };
+    }
+
     // No program is run for this: an environment summary is not a grant to
     // run anything. Versions are read from the files of each installation.
     let mut versions = BTreeMap::new();

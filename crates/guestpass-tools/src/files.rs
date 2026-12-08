@@ -199,13 +199,10 @@ fn never_covers(ctx: &RunContext, rel: &Path) -> bool {
         || ctx.host_grant.as_ref().is_some_and(|grant| {
             let full = ctx.project_root.join(rel);
             grant.files.iter().any(|source| {
-                if full == *source {
+                if full == source.path {
                     return true;
                 }
-                match (full.metadata(), source.metadata()) {
-                    (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
-                    _ => false,
-                }
+                full.metadata().is_ok_and(|meta| source.matches(&meta))
             })
         })
 }

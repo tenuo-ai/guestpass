@@ -1175,3 +1175,60 @@ async fn multicall_symlink_preserves_argv0_inside_sandbox() {
         "expected argv[0] to keep symlink name cargo-alias, got: {stdout:?}"
     );
 }
+
+#[test]
+fn renamed_explicit_secret_sources_remain_unshareable() {
+    use guestpass_tools::host_grant::{HostGrant, SecretSource};
+    let fx = fixture();
+    let source = fx.project.join("private-password");
+    std::fs::write(&source, "fixture-value").unwrap();
+    let captured =
+        SecretSource::capture(source.clone(), std::fs::File::open(&source).unwrap()).unwrap();
+    let mut ctx = fx.ctx();
+    ctx.host_grant = Some(std::sync::Arc::new(HostGrant::new(
+        Target::EnvInfo,
+        Vec::new(),
+        vec![captured],
+        Default::default(),
+    )));
+    std::fs::rename(&source, fx.project.join("password-backup")).unwrap();
+    std::fs::write(&source, "replacement").unwrap();
+    assert!(guestpass_tools::offered(&ctx, "private-password").is_err());
+    assert!(guestpass_tools::offered(&ctx, "password-backup").is_err());
+}
+
+#[tokio::test]
+async fn env_info_does_not_extract_fragments_of_explicit_secret_sources() {
+    use guestpass_tools::host_grant::{HostGrant, SecretSource};
+    let fx = fixture();
+    let source = fx.project.join("package.json");
+    std::fs::write(&source, r#"{"packageManager":"OpaqueToken"}"#).unwrap();
+    let captured =
+        SecretSource::capture(source.clone(), std::fs::File::open(&source).unwrap()).unwrap();
+    let mut ctx = fx.ctx();
+    ctx.host_grant = Some(std::sync::Arc::new(HostGrant::new(
+        Target::EnvInfo,
+        Vec::new(),
+        vec![captured],
+        Default::default(),
+    )));
+    for renamed in [false, true] {
+        if renamed {
+            std::fs::rename(&source, fx.home.join("private-backup")).unwrap();
+            std::fs::write(&source, r#"{"packageManager":"OpaqueToken"}"#).unwrap();
+        }
+        let ToolOutput::EnvInfo(info) = execute(&Target::EnvInfo, &ctx).await.unwrap() else {
+            panic!()
+        };
+        assert_eq!(info.os, std::env::consts::OS);
+        assert!(info.package_manager.is_none());
+        assert!(info.os_version.is_none());
+        assert!(info.versions.is_empty());
+        assert!(info.lockfiles.is_empty());
+        assert!(
+            !serde_json::to_string(&info)
+                .unwrap()
+                .contains("OpaqueToken")
+        );
+    }
+}
