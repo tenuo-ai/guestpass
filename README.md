@@ -42,7 +42,7 @@ When a Linux or macOS job fails, `actions/hold` keeps the runner up for your age
 
 ```yaml
 - if: failure()
-  uses: tenuo-ai/guestpass/actions/hold@COMMIT_OF_A_RELEASE
+  uses: tenuo-ai/guestpass/actions/hold@da3fb2b47693ffd364edbedb4eab80d206858488 # v0.1.12
   with:
     admit: ${{ vars.GUESTPASS_KEY }}
     list: .
