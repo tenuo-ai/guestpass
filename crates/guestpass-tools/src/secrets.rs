@@ -35,7 +35,7 @@ pub enum Strength {
     Credential,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct SecretValues {
     /// Where each value came from, such as `STRIPE_KEY in .env`. Never
     /// the value.
@@ -274,6 +274,28 @@ impl SecretValues {
             values: b.finish(),
             notes: b.notes,
         }
+    }
+
+    /// Explicit credentials are mandatory, including short or common values.
+    /// Unlike discovery, this never silently skips a value or matcher failure.
+    pub fn register_explicit(&mut self, label: &str, value: &str) -> Result<(), String> {
+        if value.is_empty() || value.len() > 16_384 {
+            return Err("secret values must contain 1 to 16384 bytes".into());
+        }
+        let index = self.labels.len();
+        self.labels.push((label.to_owned(), Strength::Credential));
+        self.sources.push("command grant".into());
+        for form in std::iter::once(value.to_owned()).chain(forms(value)) {
+            self.forms.push(form);
+            self.owner.push(index);
+        }
+        self.matcher = Some(
+            AhoCorasickBuilder::new()
+                .match_kind(MatchKind::Standard)
+                .build(&self.forms)
+                .map_err(|_| "could not register command secret".to_string())?,
+        );
+        Ok(())
     }
 
     pub fn len(&self) -> usize {
@@ -2054,6 +2076,16 @@ mod tests {
         let s = SecretValues::load(&project, &home, Vec::new(), Vec::new()).values;
         assert!(s.in_name("cache-Zq8vL2mN4pR7sT1w.json"));
         assert!(!s.in_name("Kq2Lm9Zp.txt"));
+    }
+
+    #[test]
+    fn explicit_values_include_short_and_common_credentials() {
+        let mut values = SecretValues::default();
+        for value in ["x", "postgres", "OpaqueValue1234"] {
+            values.register_explicit("explicit", value).unwrap();
+            assert_eq!(values.scrub(value, false).text, "[redacted]");
+        }
+        assert!(values.register_explicit("empty", "").is_err());
     }
 
     #[test]

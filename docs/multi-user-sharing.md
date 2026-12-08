@@ -207,6 +207,32 @@ A long file, such as a build log, is read a part at a time. Each answer says whe
 
 **Commands** are written as JSON arrays, one program and its arguments: `--run-json '["npm","run","build"]'`. A command runs offline, for at most 60 seconds, in a sandbox that hides credential files and limits where it can write. It can use `localhost` for a server it starts itself, and cannot reach what was already running on your machine, such as a database or a proxy. It cannot change what acts later on its own: Git hooks, editor and coding-agent settings, or CI pipelines. Where a machine cannot provide that sandbox, guestpass refuses to share commands. Four commands can run at the same time.
 
+On macOS, `--reach` and `--secret-env` attach additional capabilities to exactly one offered command:
+
+```sh
+chmod 600 "$HOME/.db-password"
+guestpass expose . --no-auto \
+  --reach 127.0.0.1:5432 \
+  --secret-env PGPASSWORD="$HOME/.db-password" \
+  --run-json '["psql","-h","127.0.0.1","-p","5432","-U","app","-d","app","-c","SELECT current_database()"]'
+```
+
+`--reach` is repeatable and accepts `localhost:PORT`, `127.0.0.1:PORT`, `[::1]:PORT`, or `unix:/absolute/socket`. TCP grants authorize the named **local-host port**, including IPv4 and IPv6; Seatbelt cannot distinguish individual addresses belonging to this machine. Other ports, UDP, remote hosts, and unlisted Unix sockets stay blocked. Remote host grants and both flags on Linux are rejected because the current sandbox cannot enforce them. Without `--reach`, the existing offline restrictions apply. A grant does not enable DNS or listen/bind access.
+
+`--secret-env NAME=FILE` reads an owner-owned private regular UTF-8 file at session startup, removes one trailing LF or CRLF, and injects that snapshot only into the exact pinned command. Files with hard links, empty values, NUL bytes, values larger than 16 KiB, duplicate variable names, and reserved execution variables are rejected. The file stays hidden from every sandboxed command and from file tools, including when its name would otherwise be shareable. The parent process's environment is not a source for this binding.
+
+Explicit values are registered for session-wide redaction before any command runs. Stdout, stderr, later file reads, and recorded tool output use the existing redaction path. Manifests and signed records describe the granted destinations and variable names, but contain no secret values or secret source paths. These flags require exactly one command and cannot be combined with saving a preset or public-demo mode. Other commands added to the session do not inherit the grant. Changes to arguments, binary hash, working directory, timeout, environment settings, or network mode also do not inherit it.
+
+The same flags are available for a local check:
+
+```sh
+GUESTPASS_DEV=1 guestpass dev sandbox-run --project . \
+  --reach 127.0.0.1:5432 --secret-env PGPASSWORD="$HOME/.db-password" \
+  -- psql -h 127.0.0.1 -p 5432 -U app -d app -c 'SELECT current_database()'
+```
+
+`--online` cannot be combined with command grants. Network and secret grants are independent: neither implies the other. A program receiving a secret can transform or transmit it; output redaction is not an information-flow guarantee. The executable is pinned, but scripts and dependencies it reads can change. Use this with commands and code you trust to handle the credential.
+
 The sandbox hides secret files by their names. If one of your secret files has a second name on the disk (a hard link), guestpass runs no commands in that project and says which file. Remove one of the two names, or share files only. The same holds for a file commands may not change, such as a Git hook or a coding agent's settings.
 
 A command can read more of the project than the files you listed, and on macOS it can read files in your home folder that are not credentials. Offer only commands you would run for this guest yourself.

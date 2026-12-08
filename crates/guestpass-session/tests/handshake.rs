@@ -1731,6 +1731,7 @@ async fn the_shim_never_signs_what_the_ceiling_denies() {
     };
     let run = |argv: &[&str], cwd: &str| Target::Run {
         argv: argv.iter().map(|a| a.to_string()).collect(),
+        host_grants: None,
         binary_sha256: "9f2c".into(),
         cwd: cwd.into(),
         timeout_s: 10,

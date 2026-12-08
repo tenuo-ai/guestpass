@@ -45,6 +45,9 @@ jobs:
       - run: cargo clippy -p guestpass --features evals --all-targets -- -D warnings
       - run: python3 -m unittest discover -s evals/tests
       - run: cargo test --workspace
+      - name: Command endpoint and secret grants through a live session
+        if: runner.os == 'macOS'
+        run: cargo test -p guestpass --test host_login -- --ignored --nocapture
       - run: cargo test -p guestpass live_oauth_sdk -- --ignored
       # The bot as a release that publishes to npm builds it: its offer
       # names `npx @tenuo/guestpass@<version>`.

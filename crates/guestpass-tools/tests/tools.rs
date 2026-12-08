@@ -74,6 +74,7 @@ impl Fixture {
             launcher,
             env: run_env(std::env::vars()),
             max_output: DEFAULT_MAX_OUTPUT,
+            host_grant: None,
             secrets: Default::default(),
             never: None,
         }
@@ -744,6 +745,7 @@ async fn reads_leave_out_the_sharers_values_and_provider_tokens() {
     );
     std::fs::write(fx.project.join("long.txt"), long).unwrap();
     let ctx = RunContext {
+        host_grant: None,
         secrets: std::sync::Arc::new(
             guestpass_tools::secrets::SecretValues::load(
                 &fx.project,
@@ -1088,6 +1090,7 @@ fn a_part_counts_redactions_made_not_marks_the_file_already_held() {
     let fx = fixture();
     std::fs::write(fx.project.join(".env"), "API_TOKEN=Zq8vL2mN4pR7sT1wXy\n").unwrap();
     let ctx = RunContext {
+        host_grant: None,
         secrets: std::sync::Arc::new(
             guestpass_tools::secrets::SecretValues::load(
                 &fx.project,

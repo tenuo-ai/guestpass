@@ -670,6 +670,7 @@ mod tests {
         Target::Run {
             argv: argv.iter().map(|a| a.to_string()).collect(),
             cwd: ".".into(),
+            host_grants: None,
             binary_sha256: String::new(),
             timeout_s: 60,
             network: Network::Offline,

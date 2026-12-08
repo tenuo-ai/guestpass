@@ -54,6 +54,8 @@ pub enum DevCommand {
 
 #[derive(Args)]
 pub struct SandboxRunArgs {
+    #[command(flatten)]
+    grants: crate::command_grants::CommandGrants,
     /// The project root (default: the current directory).
     #[arg(long)]
     project: Option<std::path::PathBuf>,
@@ -897,10 +899,14 @@ fn covers(kept: &Target, target: &Target) -> bool {
         (Target::List { depth: a, .. }, Target::List { depth: b, .. }) => a >= b,
         (
             Target::Run {
-                binary_sha256: a, ..
+                host_grants: None,
+                binary_sha256: a,
+                ..
             },
             Target::Run {
-                binary_sha256: b, ..
+                host_grants: None,
+                binary_sha256: b,
+                ..
             },
         ) => a == b,
         (Target::Stat { .. }, Target::Stat { .. }) => true,
@@ -1076,11 +1082,13 @@ fn same_subject(a: &Target, b: &Target) -> bool {
         (
             Target::Run {
                 argv: x,
+                host_grants: None,
                 binary_sha256: p,
                 ..
             },
             Target::Run {
                 argv: y,
+                host_grants: None,
                 binary_sha256: q,
                 ..
             },
@@ -2153,7 +2161,7 @@ pub(crate) fn run_item(
 
 async fn sandbox_run(args: SandboxRunArgs) -> anyhow::Result<()> {
     use guestpass_tools::run;
-    let ctx = tool_context(args.project)?;
+    let mut ctx = tool_context(args.project)?;
     eprintln!("On this machine: {}.", ctx.isolation.describe());
     let project = ctx.project_root.clone();
 
@@ -2171,7 +2179,8 @@ async fn sandbox_run(args: SandboxRunArgs) -> anyhow::Result<()> {
         true => Network::Online,
         false => Network::Offline,
     };
-    let item = run_item(argv, &project, args.timeout, network)?;
+    let mut item = run_item(argv, &project, args.timeout, network)?;
+    args.grants.attach(&mut item, &mut ctx)?;
 
     // Ending on Ctrl-C, SIGTERM or the terminal closing drops the run,
     // which kills its process group, rather than leaving it behind.
@@ -2187,8 +2196,23 @@ async fn sandbox_run(args: SandboxRunArgs) -> anyhow::Result<()> {
         _ = hung_up.recv() => bail!("stopped: the terminal closed"),
     };
     use std::io::Write;
-    std::io::stdout().write_all(&out.stdout)?;
-    std::io::stderr().write_all(&out.stderr)?;
+    if ctx.secrets.is_empty() {
+        std::io::stdout().write_all(&out.stdout)?;
+        std::io::stderr().write_all(&out.stderr)?;
+    } else {
+        std::io::stdout().write_all(
+            ctx.secrets
+                .scrub(&String::from_utf8_lossy(&out.stdout), out.stopped.is_some())
+                .text
+                .as_bytes(),
+        )?;
+        std::io::stderr().write_all(
+            ctx.secrets
+                .scrub(&String::from_utf8_lossy(&out.stderr), out.stopped.is_some())
+                .text
+                .as_bytes(),
+        )?;
+    }
     eprintln!("exited with {:?}", out.exit_code);
     if out.exit_code != Some(0) {
         bail!("command failed");
@@ -2482,6 +2506,7 @@ pub(crate) fn tool_context(
         launcher,
         env: guestpass_tools::run_env(std::env::vars()),
         max_output: guestpass_tools::DEFAULT_MAX_OUTPUT,
+        host_grant: None,
         secrets: Default::default(),
         never,
     })
@@ -4411,6 +4436,7 @@ mod preview_tests {
             launcher,
             env: Default::default(),
             max_output: guestpass_tools::DEFAULT_MAX_OUTPUT,
+            host_grant: None,
             secrets: Arc::new(secrets),
             never: None,
         };
@@ -4434,6 +4460,7 @@ mod preview_tests {
                 "commands".into(),
                 vec![Target::Run {
                     argv: vec!["npm".into(), "test".into()],
+                    host_grants: None,
                     binary_sha256: "9f2c".into(),
                     cwd: ".".into(),
                     timeout_s: 10,
@@ -4540,6 +4567,7 @@ mod preview_tests {
             },
             env: Default::default(),
             max_output: guestpass_tools::DEFAULT_MAX_OUTPUT,
+            host_grant: None,
             secrets: Default::default(),
             never: None,
         };
@@ -4633,6 +4661,7 @@ mod study_tests {
             },
             env: Default::default(),
             max_output: guestpass_tools::DEFAULT_MAX_OUTPUT,
+            host_grant: None,
             secrets: Default::default(),
             never: None,
         }

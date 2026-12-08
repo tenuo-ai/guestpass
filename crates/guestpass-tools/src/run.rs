@@ -75,6 +75,8 @@ pub fn run_env(parent: impl IntoIterator<Item = (String, String)>) -> HashMap<St
 /// Where and how runs execute. Built once per session.
 #[derive(Debug, Clone)]
 pub struct RunContext {
+    /// Owner-only capabilities bound to one exact pinned target.
+    pub host_grant: Option<std::sync::Arc<crate::host_grant::HostGrant>>,
     pub project_root: PathBuf,
     pub home: PathBuf,
     pub isolation: Isolation,
@@ -146,6 +148,7 @@ pub enum RunError {
 /// Runs an approved `run` item.
 pub async fn run(target: &Target, ctx: &RunContext) -> Result<RunOutput, RunError> {
     let Target::Run {
+        host_grants,
         argv,
         binary_sha256,
         cwd,
@@ -156,6 +159,16 @@ pub async fn run(target: &Target, ctx: &RunContext) -> Result<RunOutput, RunErro
     else {
         return Err(RunError::NotARun);
     };
+    if host_grants.is_some()
+        && ctx
+            .host_grant
+            .as_deref()
+            .is_none_or(|g| &g.target != target)
+    {
+        return Err(RunError::Sandbox(SandboxError::BadPolicy(
+            "the host has no matching command grant".into(),
+        )));
+    }
     let (argv0, args) = argv.split_first().ok_or(RunError::EmptyArgv)?;
     if *timeout_s > MAX_TIMEOUT_SECS {
         return Err(RunError::TimeoutTooLong(*timeout_s));
@@ -190,6 +203,7 @@ pub async fn run(target: &Target, ctx: &RunContext) -> Result<RunOutput, RunErro
         Duration::from_secs(u64::from(*timeout_s)),
         *network,
         env,
+        ctx.host_grant.as_deref().filter(|g| &g.target == target),
         ctx,
     )
     .await
@@ -211,6 +225,7 @@ pub fn pin_run(
     }
     let resolved = resolve_binary(argv0, project, path)?;
     Ok(Target::Run {
+        host_grants: None,
         binary_sha256: sha256_hex(&resolved.canonical)?,
         argv,
         cwd: ".".into(),
@@ -231,6 +246,7 @@ pub(crate) async fn run_binary(
     timeout: Duration,
     network: Network,
     extra_env: &std::collections::BTreeMap<String, String>,
+    grant: Option<&crate::host_grant::HostGrant>,
     ctx: &RunContext,
 ) -> Result<RunOutput, RunError> {
     let mut env = ctx.env.clone();
@@ -240,6 +256,9 @@ pub(crate) async fn run_binary(
             .map(|(k, v)| (k.to_string(), v.to_string())),
     );
     env.extend(extra_env.iter().map(|(k, v)| (k.clone(), v.clone())));
+    if let Some(grant) = grant {
+        env.extend(grant.environment().clone());
+    }
     // The warrant already pins the exact argv; these rules re-check it at
     // the process boundary, so nothing but the approved arguments is passed.
     let (flags, positionals) = split_args(args);
@@ -307,6 +326,12 @@ pub(crate) async fn run_binary(
     }
 
     let sandbox_policy = Policy {
+        reach: grant.map(|g| g.reach.clone()).unwrap_or_default(),
+        hidden: ctx
+            .host_grant
+            .as_ref()
+            .map(|g| g.files.clone())
+            .unwrap_or_default(),
         network: match network {
             Network::Offline => guestpass_sandbox::Network::Offline,
             Network::Online => guestpass_sandbox::Network::Online,
@@ -604,11 +629,13 @@ mod tests {
             },
             env: HashMap::new(),
             max_output: 1000,
+            host_grant: None,
             secrets: Default::default(),
             never: None,
         };
         let target = Target::Run {
             argv: vec!["true".into()],
+            host_grants: None,
             binary_sha256: String::new(),
             cwd: ".".into(),
             timeout_s: 10,

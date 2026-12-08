@@ -606,6 +606,7 @@ mod tests {
                             "--debug".into(),
                             "hmr".into(),
                         ],
+                        host_grants: None,
                         binary_sha256: "9f2c".into(),
                         cwd: ".".into(),
                         timeout_s: 10,

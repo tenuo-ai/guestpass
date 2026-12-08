@@ -345,6 +345,31 @@ pub(crate) fn profile(
     }
 
     match policy.network {
+        Network::Offline if !policy.reach.is_empty() => {
+            // A destination grant replaces loopback discovery. No DNS, UDP,
+            // other host services, or run-created listeners are opened.
+            for destination in &policy.reach {
+                match destination {
+                    crate::Destination::Tcp(address) => {
+                        if !address.ip().is_loopback() || address.port() == 0 {
+                            return Err(SandboxError::BadPolicy(
+                                "Seatbelt destination must be a local TCP port".into(),
+                            ));
+                        }
+                        p.push_str(&format!(
+                            "(allow network-outbound (remote tcp \"localhost:{}\"))\n",
+                            address.port()
+                        ));
+                    }
+                    crate::Destination::Unix(path) => {
+                        p.push_str(&format!(
+                            "(allow network-outbound (remote unix-socket {}))\n",
+                            lit(path)?
+                        ));
+                    }
+                }
+            }
+        }
         Network::Offline => {
             // Servers may bind any port but only accept local connections;
             // outbound connections reach only loopback and Unix sockets the
@@ -495,6 +520,8 @@ udp6       0      0  2607:f8b0::1.60000     2607:f8b0::2.443\n";
         std::fs::create_dir_all(&project).unwrap();
         std::fs::create_dir_all(&run_dir).unwrap();
         let policy = super::Policy {
+            reach: Vec::new(),
+            hidden: Vec::new(),
             network: super::Network::Offline,
             project_root: project.clone(),
             home: home.clone(),
