@@ -272,13 +272,15 @@ runs:
         fi
         # The lines are also in $STATE/connect.txt, for a program on this
         # runner that hands them on.
-        echo "The runner is kept for up to $MINUTES minutes. On the machine that holds a named key, run its line, with the file of that key:"
+        echo "The runner is kept for up to $MINUTES minutes. On the machine with the key named in admit, run:"
+        echo ""
         (grep '^guestpass connect ' "$STATE/connect.txt" || true) \
-          | sed -e 's/^/  /' -e 's/$/ --identity KEY_FILE/'
+          | sed -e 's/^/  /' -e 's|$| --identity ~/.guestpass/ci.key --claude|'
+        echo ""
         while IFS= read -r line; do
-          [ -n "$line" ] && echo "::notice title=Guestpass hold ($GITHUB_JOB)::${line} --identity KEY_FILE"
+          [ -n "$line" ] && echo "::notice title=Guestpass hold ($GITHUB_JOB)::${line} --identity ~/.guestpass/ci.key --claude"
         done < <(grep '^guestpass connect ' "$STATE/connect.txt" || true)
-        echo "Add --claude to open Claude Code on it. The step ends when the guest calls guestpass_done."
+        echo "That opens Claude Code on the runner. For another agent, leave out --claude; for a key kept elsewhere, change --identity. The step ends when the agent calls guestpass_done."
         if [ "$ALLOW_REQUESTS" = true ] && [ -z "$owner" ]; then
           echo "Your agent can ask for one more file, folder listing or command. You answer in its window."
         fi

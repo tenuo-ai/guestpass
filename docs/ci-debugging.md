@@ -10,12 +10,11 @@ No interactive shell is opened, no Guestpass bridge is required, and no job secr
 
    ```sh
    npm install -g @tenuo/guestpass
-   mkdir -m 700 -p ~/.guestpass
-   guestpass identity --out ~/.guestpass/ci.key
+   guestpass identity
    ```
 
-2. Save the public key it prints as the repository variable `GUESTPASS_KEY`, and add the [`actions/hold` step](#2-add-a-failing-test-and-the-actionshold-step) after your tests with `if: failure()`.
-3. When the job fails, run the `guestpass connect` line its log prints, with `--identity ~/.guestpass/ci.key --claude`, and ask your agent why the test fails.
+2. Run the `gh variable set GUESTPASS_KEY …` line it prints, in your repository, and add the [`actions/hold` step](#2-add-a-failing-test-and-the-actionshold-step) after your tests with `if: failure()`.
+3. When the job fails, run the `guestpass connect` line its log prints, and ask your agent why the test fails.
 
 The rest of this guide explains what fits, walks through a complete example and lists every input. To start from a repository that already fails on the runner, fork [tenuo-ai/guestpass-hold-demo](https://github.com/tenuo-ai/guestpass-hold-demo).
 
@@ -42,13 +41,12 @@ On the machine where you run Claude Code (or another MCP client), install guestp
 
 ```sh
 npm install -g @tenuo/guestpass
-mkdir -m 700 -p ~/.guestpass
-guestpass identity --out ~/.guestpass/ci.key
+guestpass identity
 ```
 
-The private key stays in `~/.guestpass/ci.key` (mode `0600`). The command prints one base64url **public key** to stdout.
+The private key stays in `~/.guestpass/ci.key` (mode `0600`); running `guestpass identity` again reuses it. The command prints one base64url **public key** to stdout, and on stderr the `gh variable set GUESTPASS_KEY --body …` line that saves it in your repository.
 
-Add that public key to your repository as a **Variables** entry named `GUESTPASS_KEY` (**Settings → Secrets and variables → Actions → Variables**). A public key is not a secret.
+Run that line in your repository, or add the key by hand as a **Variables** entry named `GUESTPASS_KEY` (**Settings → Secrets and variables → Actions → Variables**). A public key is not a secret.
 
 ### 2. Add a failing test and the `actions/hold` step
 
@@ -105,6 +103,8 @@ jobs:
             ["node","test.mjs"]
           minutes: 15
 ```
+
+`uses: tenuo-ai/guestpass-hold@v0.1.13` is the same action from its own repository, with the same inputs, for a shorter line that pins a tag instead of a commit.
 
 Notes on the workflow inputs:
 
@@ -170,15 +170,11 @@ After three refusals the session takes no more requests from that agent. Keep th
 1. Dispatch the **CI hold example** workflow from the **Actions** tab.
 2. When `Run test` fails, open the **Hold runner on failure** step log. It prints one connect line for your key:
 
-   ```text
-   guestpass connect guestpass2:... --identity KEY_FILE
-   ```
-
-3. Run that line on your machine with your private key and `--claude` (or `--print-config` for Cursor / another MCP client):
-
    ```sh
    guestpass connect guestpass2:... --identity ~/.guestpass/ci.key --claude
    ```
+
+3. Run that line on your machine. It opens Claude Code on the runner. For Cursor or another MCP client, replace `--claude` with `--print-config`; for a key kept elsewhere, change `--identity`.
 
    `guestpass connect` prints `Host evidence key: <SESSION_ROOT_KEY>` on stderr; keep that key to verify the artifact afterward.
 

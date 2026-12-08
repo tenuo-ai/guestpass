@@ -457,9 +457,10 @@ pub struct Connect {
 }
 #[derive(Args)]
 pub struct Identity {
-    /// Where to write the key: a new file only you can read.
+    /// Where to write a new key, in a file only you can read. Without it the
+    /// key is `~/.guestpass/ci.key`, made the first time and reused after.
     #[arg(long, value_name = "FILE")]
-    out: PathBuf,
+    out: Option<PathBuf>,
 }
 #[derive(Args)]
 pub struct RequestPass {
@@ -1672,7 +1673,9 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
         );
         None
     } else {
-        let url = format!("http://{address}/#{}", host.control);
+        // The demo's page says "the agent" rather than "a guest", and has no bridge.
+        let demo = if args.demo { "?demo" } else { "" };
+        let url = format!("http://{address}/{demo}#{}", host.control);
         eprintln!("Owner dashboard (keep private): {url}");
         Some(url)
     };
@@ -2436,10 +2439,62 @@ fn register_local_session(
     Ok(SessionRegistration { path: target })
 }
 pub fn identity(args: Identity) -> Result<()> {
-    let key = SigningKey::generate();
-    private_write(&args.out, B64::encode(&key.secret_key_bytes()).0.as_bytes())?;
-    println!("{}", public(&key.public_key()).0);
+    let custom = args.out.is_some();
+    let (key, path, created) = match args.out {
+        Some(out) => {
+            if let Some(parent) = out.parent()
+                && !parent.as_os_str().is_empty()
+                && !parent.exists()
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(parent)?;
+            }
+            let key = SigningKey::generate();
+            private_write(&out, B64::encode(&key.secret_key_bytes()).0.as_bytes())?;
+            (key, out, true)
+        }
+        None => {
+            pair::load_or_create_identity(&trust::home_dir()?.join(".guestpass").join("ci.key"))?
+        }
+    };
+    let public_key = public(&key.public_key()).0;
+    println!("{public_key}");
+    eprintln!(
+        "{}",
+        identity_next_steps(&public_key, &path, custom, created)
+    );
     Ok(())
+}
+
+/// What `guestpass identity` says on stderr after the public key: where the
+/// private key is, and how a GitHub Actions job is told to admit it.
+fn identity_next_steps(
+    public_key: &str,
+    path: &std::path::Path,
+    custom: bool,
+    created: bool,
+) -> String {
+    let made = if created {
+        "Made a key in"
+    } else {
+        "Your key is already in"
+    };
+    let mut out = format!(
+        "\n{made} {}. It stays on this machine; the line above is its public half.\n\n\
+         For a GitHub Actions job, name that key in the repository (a public key is not a secret):\n\n    \
+         gh variable set GUESTPASS_KEY --body {public_key}\n",
+        path.display()
+    );
+    if custom {
+        out.push_str(&format!(
+            "\nFor a CI job: its `guestpass connect` line expects ~/.guestpass/ci.key, so change its --identity to {}.\n",
+            path.display()
+        ));
+    }
+    out
 }
 fn format_session_summary(evidence: &Evidence, header: String) -> String {
     let mut grants = 0usize;
@@ -4121,7 +4176,10 @@ mod result_tests {
         use clap::CommandFactory;
         let help = crate::Cli::command().render_help().to_string();
         assert!(help.contains("owner, bridge, support"), "{help}");
-        assert!(help.contains("identity, trust, telegram"), "{help}");
+        assert!(help.contains("trust, telegram"), "{help}");
+        // The CI flow starts with `guestpass identity`: it is listed with
+        // the main commands.
+        assert!(help.contains("\n  identity "), "{help}");
         assert!(help.contains("request, standby"), "{help}");
         assert!(!help.contains("owner, gateway"), "{help}");
     }

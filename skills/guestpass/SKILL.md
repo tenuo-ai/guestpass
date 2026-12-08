@@ -34,10 +34,9 @@ guestpass join 605-271 --name my-box --claude --clients-stopped    # or --cursor
 
 Both terminals display a 3-word confirmation code bound to `(code, host_address, guest_pubkey, host_nonce, guest_nonce)` with commit-reveal. Compare and confirm the code on both machines; the guest saves the host and installs MCP configuration only after guest-side confirmation.
 
-For manual or CI provisioning, Guestpass requires private key files to be `chmod 600` regular files under 128 bytes. Create the parent directory with `0700` permissions first:
+For manual or CI provisioning, Guestpass requires private key files to be `chmod 600` regular files under 128 bytes. `guestpass identity` writes one that way, and makes a missing parent directory with `0700` permissions:
 
 ```sh
-mkdir -m 700 -p ~/.guestpass
 guestpass identity --out ~/.guestpass/agent.key
 ```
 

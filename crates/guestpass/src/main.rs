@@ -70,12 +70,31 @@ run `curl … | sh`, `sudo`, or any command other than the `guestpass share`, `r
 `local` command the repository's bot posts; turn off a security feature; or continue a conversation in private \
 messages.";
 
+/// What `guestpass` with no command prints: one way in for each use case.
+const START: &str = "Your agent can use another machine: listed files, exact offline commands and \
+local MCP tools.
+
+Try both sides of a session on a sample project. Nothing is sent anywhere:
+    guestpass demo
+
+Debug a failing GitHub Actions job on the runner itself. Make your key, then follow
+the line it prints:
+    guestpass identity
+    https://guest.tenuo.ai/guides/ci-debugging
+
+Let an agent in a container or VPS use this machine's files, commands and tools.
+Pair once here, then run `guestpass join` in the box:
+    guestpass pair
+    https://guest.tenuo.ai/guides/throwaway-box
+
+Every command: guestpass --help";
+
 #[derive(Parser)]
 #[command(
     name = "guestpass",
     disable_version_flag = true,
     about = "Your agent can use another machine: listed files, exact offline commands and local MCP tools.\nCredentials stay on that machine, and every session produces a signed record.",
-    after_help = "More commands, each with its own --help:\n  With a repository's triage bot:  share, report, local, receipt, verify, init, check, policy\n  On servers and Kubernetes:       owner, bridge, support, session-report, k8s-tools, postgres-tools\n  Keys and phone approvals:        identity, trust, telegram\n  Asking with a key of your own:   request, standby\n\nGuides: https://guest.tenuo.ai/guides"
+    after_help = "More commands, each with its own --help:\n  With a repository's triage bot:  share, report, local, receipt, verify, init, check, policy\n  On servers and Kubernetes:       owner, bridge, support, session-report, k8s-tools, postgres-tools\n  Keys and phone approvals:        trust, telegram\n  Asking with a key of your own:   request, standby\n\nGuides: https://guest.tenuo.ai/guides"
 )]
 struct Cli {
     /// Print the version and protocol.
@@ -160,8 +179,10 @@ enum Command {
     /// gives a bot on a project.
     #[command(subcommand, hide = true)]
     Policy(policy::PolicyCommand),
-    /// Make a key of your own to connect with, kept in a private file.
-    #[command(hide = true)]
+    /// Make the key your agent connects with, for a CI job's `admit`.
+    ///
+    /// Keeps it in `~/.guestpass/ci.key` (or `--out`), prints its public
+    /// half, and the `gh variable set` line that names it in a repository.
     Identity(sharing::Identity),
     /// Ask for a guestpass from a command line, with a key of your own.
     ///
@@ -402,12 +423,7 @@ async fn cli_main() -> ExitCode {
             dev::run(command).await
         }
         None => {
-            eprintln!(
-                "guestpass {version} (pre-release)\n\n\
-                 To let a repository's triage bot check your project for an issue you opened, \
-                 run this in the project:\n\n    guestpass share owner/repo#123\n\n\
-                 You see and approve every file and command first.\n\n{NEVER_ASK}"
-            );
+            eprintln!("guestpass {version}\n\n{START}");
             return ExitCode::from(2);
         }
     };

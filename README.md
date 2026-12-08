@@ -11,9 +11,10 @@ Debug a failing CI job on the runner itself, or let an agent in a container use 
 
 ```sh
 npm install -g @tenuo/guestpass
+guestpass demo
 ```
 
-Works on macOS and Linux (`x64`, `arm64`) with Claude Code, Cursor and any MCP client. No account required.
+`guestpass demo` runs a whole session on a sample project: it opens the dashboard, a script plays the agent, and nothing is sent anywhere. Works on macOS and Linux (`x64`, `arm64`) with Claude Code, Cursor and any MCP client. No account required.
 
 ![A test fails on the GitHub Actions runner, the job keeps the runner and prints a connect line, your agent reads the listed files and runs the listed commands there, finds the cause, and the job ends with a signed record](docs/media/ci-demo.gif)
 
@@ -38,11 +39,11 @@ Two machines are involved. The **host** has the files, commands and credentials.
 
 Your agent looks and tries things on the runner itself. You stop pushing debug commits and waiting for each run.
 
-When a Linux or macOS job fails, `actions/hold` keeps the runner up for your agent instead of shutting down. Your agent sees the project layout and tool versions, reads the files you listed, reruns the exact commands you listed (offline, without the job's secrets), and can ask you for one more file or command in its own window. When it calls `guestpass_done`, the step ends, writes a summary to the job page and uploads the signed record.
+When a Linux or macOS job fails, the hold step keeps the runner up for your agent instead of shutting down. Your agent sees the project layout and tool versions, reads the files you listed, reruns the exact commands you listed (offline, without the job's secrets), and can ask you for one more file or command in its own window. When it calls `guestpass_done`, the step ends, writes a summary to the job page and uploads the signed record.
 
 ```yaml
 - if: failure()
-  uses: tenuo-ai/guestpass/actions/hold@aef9f4381a3e52543949781c6e98e1fcd70dff2c # v0.1.13
+  uses: tenuo-ai/guestpass-hold@v0.1.13
   with:
     admit: ${{ vars.GUESTPASS_KEY }}
     list: .
@@ -52,7 +53,9 @@ When a Linux or macOS job fails, `actions/hold` keeps the runner up for your age
     run: '["npm","test"]'
 ```
 
-`GUESTPASS_KEY` is a repository variable holding your agent's public key, which `mkdir -m 700 -p ~/.guestpass && guestpass identity --out ~/.guestpass/ci.key` prints. Only that key can connect, so the connect line is safe in a public log. [CI debugging guide](docs/ci-debugging.md)
+`GUESTPASS_KEY` is a repository variable holding your agent's public key: `guestpass identity` makes the key and prints the `gh variable set` line. When the job fails, its log prints a `guestpass connect` line to run on your machine. Only your key can use it, so it is safe in a public log. [CI debugging guide](docs/ci-debugging.md)
+
+To try it first, fork [tenuo-ai/guestpass-hold-demo](https://github.com/tenuo-ai/guestpass-hold-demo): its test passes on your machine and fails on the runner, and the job log does not say why.
 
 ### Run your agent unattended in a container, with your laptop's tools
 
@@ -76,12 +79,6 @@ guestpass expose --preset
 ```
 
 Both terminals show the same three words; confirm on each that they match before your laptop trusts the agent's key. When the agent asks for your laptop, its terminal prints the request and where to answer it: the dashboard, `guestpass owner`, or Telegram. Presets live privately in `~/.guestpass/presets.json` (`chmod 600`), never inside the repository. [Container and VPS guide](docs/throwaway-agent-box.md), with recipes for `gh`, `k8s-tools`, `postgres-mcp` and Telegram approvals.
-
-## Try it
-
-Run `guestpass demo` to see both sides of a session on a sample project: it opens the dashboard, a script plays the agent, and nothing is sent anywhere.
-
-For CI, fork [tenuo-ai/guestpass-hold-demo](https://github.com/tenuo-ai/guestpass-hold-demo). The test passes on your machine and fails on the runner, and the job log does not say why.
 
 ## Compared with
 

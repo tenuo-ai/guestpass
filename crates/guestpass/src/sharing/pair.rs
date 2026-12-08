@@ -439,7 +439,7 @@ async fn lookup_code_on_bridge(
 
 /// Ensures an Ed25519 identity key exists at `path` (creating it with chmod 600
 /// if absent) and returns `(key, canonical_or_absolute_path, created)`.
-fn load_or_create_identity(path: &Path) -> Result<(SigningKey, PathBuf, bool)> {
+pub(super) fn load_or_create_identity(path: &Path) -> Result<(SigningKey, PathBuf, bool)> {
     match std::fs::symlink_metadata(path) {
         Ok(_) => {
             let key = super::load_private_identity(path)?;

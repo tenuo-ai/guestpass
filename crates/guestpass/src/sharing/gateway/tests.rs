@@ -525,6 +525,18 @@ for line in sys.stdin:
         .await
         .unwrap();
     assert_eq!(connections["connections"], json!([second_id]));
+    // A browser that never opened an invitation holds none, and is told so
+    // without an error: every page asks.
+    let none = http
+        .get(format!("{origin}/guest/connections"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(none.status(), 200);
+    assert_eq!(
+        none.json::<Value>().await.unwrap(),
+        json!({"connections": []})
+    );
     // Browser A cannot consent to browser B's connection.
     if live {
         let second_token = live_token(&issuer, &origin, second_id, &second_cookie, false).await;
