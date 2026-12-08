@@ -4,7 +4,8 @@ set -euo pipefail
 # Build Guestpass.app (native SwiftUI macOS menu-bar + window app).
 # Usage:
 #   ./apps/macos/build.sh [--out DIR] [--arch arm64|x86_64|universal]
-#                         [--bundle-cli PATH] [--sign-id IDENTITY] [--dmg] [--install]
+#                         [--bundle-cli PATH] [--sign-id IDENTITY]
+#                         [--dmg] [--dmg-name NAME] [--install]
 #
 # --arch defaults to this Mac's architecture. The app's version is the
 # workspace version in Cargo.toml.
@@ -16,6 +17,7 @@ ARCH="$(uname -m)"
 BUNDLE_CLI=""
 SIGN_ID="-"
 MAKE_DMG=0
+DMG_NAME="Guestpass.dmg"
 INSTALL_APP=0
 
 while [[ $# -gt 0 ]]; do
@@ -25,10 +27,20 @@ while [[ $# -gt 0 ]]; do
     --bundle-cli) BUNDLE_CLI="$2"; shift 2 ;;
     --sign-id) SIGN_ID="$2"; shift 2 ;;
     --dmg) MAKE_DMG=1; shift ;;
+    --dmg-name) DMG_NAME="$2"; shift 2 ;;
     --install) INSTALL_APP=1; shift ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
+
+case "$DMG_NAME" in
+  ""|.dmg|*/*|*..*)
+    echo "Invalid --dmg-name: $DMG_NAME (must be a plain filename)" >&2
+    exit 2
+    ;;
+  *.dmg) ;;
+  *) DMG_NAME="${DMG_NAME}.dmg" ;;
+esac
 
 case "$ARCH" in
   arm64|x86_64) ARCHS=("$ARCH") ;;
@@ -130,11 +142,20 @@ if [[ -n "$BUNDLE_CLI" ]]; then
   install -m 0755 "$BUNDLE_CLI" "${RESOURCES}/guestpass"
 fi
 
+# Sign nested Mach-O executables explicitly before signing the outer bundle
+# (Apple notarization requires inside-out signing rather than --deep).
 if [[ "$SIGN_ID" == "-" ]]; then
-  codesign --force --deep --sign - "$APP"
+  if [[ -f "${RESOURCES}/guestpass" ]]; then
+    codesign --force --sign - "${RESOURCES}/guestpass"
+  fi
+  codesign --force --sign - "$APP"
 else
-  codesign --force --deep --options runtime --timestamp --sign "$SIGN_ID" "$APP"
+  if [[ -f "${RESOURCES}/guestpass" ]]; then
+    codesign --force --options runtime --timestamp --sign "$SIGN_ID" "${RESOURCES}/guestpass"
+  fi
+  codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$APP"
 fi
+codesign --verify --deep --strict "$APP"
 
 echo "Built ${APP} ($(du -sh "$APP" | awk '{print $1}'))"
 
@@ -162,8 +183,19 @@ else
 fi
 
 if [[ "$MAKE_DMG" -eq 1 ]]; then
-  DMG="${OUT_DIR}/Guestpass.dmg"
+  DMG="${OUT_DIR}/${DMG_NAME}"
+  DMG_STAGE="$(mktemp -d "${OUT_DIR}/dmg-stage.XXXXXX")"
+  cleanup_dmg_stage() { rm -rf "$DMG_STAGE"; }
+  trap cleanup_dmg_stage EXIT
+  cp -R "$APP" "${DMG_STAGE}/Guestpass.app"
+  ln -s /Applications "${DMG_STAGE}/Applications"
   rm -f "$DMG"
-  hdiutil create -volname "Guestpass" -srcfolder "$APP" -ov -format UDZO "$DMG" >/dev/null
+  hdiutil create -volname "Guestpass" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG" >/dev/null
+  rm -rf "$DMG_STAGE"
+  trap - EXIT
+  if [[ "$SIGN_ID" != "-" ]]; then
+    codesign --force --timestamp --sign "$SIGN_ID" "$DMG"
+    codesign --verify --verbose=1 "$DMG"
+  fi
   echo "Created ${DMG} ($(du -sh "$DMG" | awk '{print $1}'))"
 fi
