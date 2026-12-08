@@ -417,7 +417,7 @@ A test that fails only in CI can be looked at where it failed. Add one step to t
 
 ```yaml
 - if: failure()
-  uses: tenuo-ai/guestpass/actions/hold@aef9f4381a3e52543949781c6e98e1fcd70dff2c # v0.1.13
+  uses: tenuo-ai/guestpass/actions/hold@ff60f7810c39493d0c290e352c53f4e0385639b4 # v0.1.14
   with:
     admit: ${{ vars.GUESTPASS_KEY }}
     read: |
