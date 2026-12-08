@@ -836,6 +836,7 @@ mod tests {
                     },
                     Target::Run {
                         argv: vec!["echo".into(), "ok".into()],
+                        host_grants: None,
                         binary_sha256: "0".repeat(64),
                         cwd: ".".into(),
                         timeout_s: 60,

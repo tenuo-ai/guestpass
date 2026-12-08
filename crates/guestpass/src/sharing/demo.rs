@@ -77,6 +77,7 @@ part of it.\n",
     );
     expose_session(
         Expose {
+            grants: Default::default(),
             project,
             reads: SAMPLE.iter().map(|(file, _)| file.to_string()).collect(),
             runs: Vec::new(),
@@ -368,6 +369,7 @@ mod tests {
             },
             env: Default::default(),
             max_output: 1000,
+            host_grant: None,
             secrets: Default::default(),
             never: None,
         };

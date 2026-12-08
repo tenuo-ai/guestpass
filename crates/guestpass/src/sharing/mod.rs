@@ -33,6 +33,8 @@ use tokio::sync::Mutex;
 #[derive(Args)]
 #[command(group(clap::ArgGroup::new("github_source").multiple(true)))]
 pub struct Expose {
+    #[command(flatten)]
+    grants: crate::command_grants::CommandGrants,
     /// The project folder to share from.
     #[arg(default_value = ".")]
     project: PathBuf,
@@ -370,7 +372,15 @@ fn named_items(
         .map(|item| {
             let what = match &item.target {
                 Target::Read { path, .. } => format!("read {path}"),
-                Target::Run { argv, .. } => format!("run {}", argv.join(" ")),
+                Target::Run {
+                    argv, host_grants, ..
+                } => {
+                    let mut description = format!("run {}", argv.join(" "));
+                    if let Some(grants) = host_grants {
+                        description.push_str(&format!(" ({})", grants.describe()));
+                    }
+                    description
+                }
                 Target::Mcp { server, tool, .. } => format!("tool {server}/{tool}"),
                 Target::List { path, .. } => format!("list {path}"),
                 Target::Stat { path, .. } => format!("stat {path}"),
@@ -1156,6 +1166,10 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
         apply_preset(&mut args, spec);
     }
     validate_merged_expose(&args)?;
+    ensure!(
+        args.grants.is_empty() || (args.save.is_none() && args.public_demo.is_none()),
+        "command grants cannot be saved in presets or used in public demos"
+    );
     let session_seconds = args.seconds.unwrap_or(1800);
     let preset_to_save = match args.save.clone() {
         Some(save_arg) => {
@@ -1246,6 +1260,14 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
         loaded.notes.join("; ")
     );
     tools.secrets = Arc::new(loaded.values);
+    if !args.grants.is_empty() {
+        ensure!(
+            run_argvs.len() == 1,
+            "--reach and --secret-env require exactly one command"
+        );
+        let mut target = validate_run_target(&tools, run_argvs[0].clone())?;
+        args.grants.attach(&mut target, &mut tools)?;
+    }
     let mut targets = Vec::new();
     for path in &args.reads {
         targets.push(
@@ -1310,9 +1332,17 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
     }
     if !run_argvs.is_empty() {
         validate_command_isolation(&tools)?;
-        eprintln!("Command isolation: {}", tools.isolation.describe());
+        if args.grants.reach.is_empty() {
+            eprintln!("Command isolation: {}", tools.isolation.describe());
+        } else {
+            eprintln!("Command isolation: Seatbelt with the named local destinations.");
+        }
     }
     for argv in run_argvs {
+        if let Some(grant) = &tools.host_grant {
+            targets.push(grant.target.clone());
+            continue;
+        }
         targets.push(guestpass_tools::pin_run(
             argv,
             &tools.project_root,
@@ -1374,6 +1404,11 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
         );
         ensure!(loaded.notes.is_empty(), "secret scan incomplete");
         tools.secrets = Arc::new(loaded.values);
+        if let Some(grant) = &tools.host_grant {
+            grant
+                .register(Arc::make_mut(&mut tools.secrets))
+                .map_err(anyhow::Error::msg)?;
+        }
     }
     let manifest = Manifest::from_groups(
         PolicyRef {
@@ -3548,6 +3583,7 @@ mod result_tests {
             },
             env: Default::default(),
             max_output: 1000,
+            host_grant: None,
             secrets: Default::default(),
             never: None,
         }

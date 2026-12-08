@@ -7,6 +7,7 @@
 
 mod env_info;
 mod files;
+pub mod host_grant;
 mod leak_rules;
 pub mod redact;
 pub mod run;

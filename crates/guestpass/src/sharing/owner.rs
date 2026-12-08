@@ -1082,6 +1082,7 @@ mod tests {
                 },
                 env: std::env::vars().filter(|(k, _)| k == "PATH").collect(),
                 max_output: 1000,
+                host_grant: None,
                 secrets: Default::default(),
                 never: None,
             }),
@@ -1721,6 +1722,7 @@ mod tests {
             },
             env: std::env::vars().filter(|(k, _)| k == "PATH").collect(),
             max_output: 1000,
+            host_grant: None,
             secrets: Default::default(),
             never: None,
         };

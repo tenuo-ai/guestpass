@@ -42,6 +42,27 @@ pub enum Network {
     Online,
 }
 
+/// Public description of owner-bound command capabilities. Secret values and
+/// source paths are held only in the host's execution context.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostGrants {
+    pub destinations: Vec<String>,
+    pub secret_env: Vec<String>,
+}
+
+impl HostGrants {
+    pub fn describe(&self) -> String {
+        let mut parts = Vec::new();
+        if !self.destinations.is_empty() {
+            parts.push(format!("reach {}", self.destinations.join(", ")));
+        }
+        if !self.secret_env.is_empty() {
+            parts.push(format!("secret env {}", self.secret_env.join(", ")));
+        }
+        parts.join("; ")
+    }
+}
+
 /// The exact thing an item grants. Paths are canonical, project-relative,
 /// `/`-separated.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +90,8 @@ pub enum Target {
         path: String,
     },
     Run {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_grants: Option<HostGrants>,
         argv: Vec<String>,
         binary_sha256: String,
         cwd: String,

@@ -63,6 +63,7 @@ impl Fixture {
             launcher: launcher(),
             env: run_env(parent),
             max_output: 64 * 1024,
+            host_grant: None,
             secrets: Default::default(),
             never: None,
         }
@@ -76,6 +77,7 @@ fn hash(path: &Path) -> String {
 fn item(argv: &[&str], sha: &str, cwd: &str, timeout_s: u32) -> Target {
     Target::Run {
         argv: argv.iter().map(|s| s.to_string()).collect(),
+        host_grants: None,
         binary_sha256: sha.into(),
         cwd: cwd.into(),
         timeout_s,
@@ -660,6 +662,7 @@ async fn a_noisy_run_finishes_and_keeps_its_last_lines() {
     );
     let ctx = RunContext {
         max_output: guestpass_tools::DEFAULT_MAX_OUTPUT,
+        host_grant: None,
         secrets: Default::default(),
         never: None,
         ..fx.ctx()
@@ -711,4 +714,128 @@ async fn runs_get_the_fixed_variables_and_the_items_own() {
     env.insert("NODE_OPTIONS".into(), "--require ./x.js".into());
     let err = run(&target, &fx.ctx()).await.unwrap_err();
     assert!(matches!(err, RunError::BadEnv(_)), "{err}");
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn host_grants_match_the_entire_pinned_target() {
+    let fx = fixture();
+    let sha = fx.script("tools/granted.sh", "printf '%s' \"${PGPASSWORD:-absent}\"");
+    let mut target = item(&["tools/granted.sh"], &sha, ".", 10);
+    if let Target::Run { host_grants, .. } = &mut target {
+        *host_grants = Some(guestpass_manifest::HostGrants {
+            destinations: Vec::new(),
+            secret_env: vec!["PGPASSWORD".into()],
+        });
+    }
+    let mut ctx = fx.ctx();
+    ctx.host_grant = Some(std::sync::Arc::new(
+        guestpass_tools::host_grant::HostGrant::new(
+            target.clone(),
+            Vec::new(),
+            Vec::new(),
+            [("PGPASSWORD".into(), "exact-command-only".into())].into(),
+        ),
+    ));
+    assert_eq!(
+        run(&target, &ctx).await.unwrap().stdout,
+        b"exact-command-only"
+    );
+    let mut other = target.clone();
+    if let Target::Run { timeout_s, .. } = &mut other {
+        *timeout_s = 11;
+    }
+    assert!(run(&other, &ctx).await.is_err());
+    let mut other = target.clone();
+    if let Target::Run { argv, .. } = &mut other {
+        argv.push("extra".into());
+    }
+    assert!(run(&other, &ctx).await.is_err());
+    let mut other = target.clone();
+    if let Target::Run { cwd, .. } = &mut other {
+        *cwd = "sub".into();
+    }
+    assert!(run(&other, &ctx).await.is_err());
+    let mut unprivileged = target.clone();
+    if let Target::Run { host_grants, .. } = &mut unprivileged {
+        *host_grants = None;
+    }
+    assert_eq!(run(&unprivileged, &ctx).await.unwrap().stdout, b"absent");
+    ctx.host_grant = None;
+    assert!(run(&target, &ctx).await.is_err());
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn every_run_revalidates_explicit_sources_inside_and_outside_the_project() {
+    use guestpass_tools::host_grant::{HostGrant, SecretSource};
+    for outside in [false, true] {
+        let fx = fixture();
+        let source = if outside {
+            fx.home.join("source")
+        } else {
+            fx.project.join("source")
+        };
+        std::fs::write(&source, "fixture-value").unwrap();
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let captured =
+            SecretSource::capture(source.clone(), std::fs::File::open(&source).unwrap()).unwrap();
+        let sha = fx.script("tools/check.sh", "echo executed");
+        let target = item(&["tools/check.sh"], &sha, ".", 10);
+        let mut ctx = fx.ctx();
+        // This command has no capability grant, but must still hide every source.
+        ctx.host_grant = Some(std::sync::Arc::new(HostGrant::new(
+            Target::EnvInfo,
+            Vec::new(),
+            vec![captured],
+            Default::default(),
+        )));
+        assert_eq!(run(&target, &ctx).await.unwrap().exit_code, Some(0));
+        let alias = fx.project.join("alias");
+        std::fs::hard_link(&source, &alias).unwrap();
+        assert!(run(&target, &ctx).await.is_err());
+        std::fs::remove_file(&alias).unwrap();
+        std::fs::rename(&source, &alias).unwrap();
+        std::fs::write(&source, "replacement").unwrap();
+        assert!(run(&target, &ctx).await.is_err());
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn ungranted_commands_cannot_read_copied_explicit_npm_credentials() {
+    use guestpass_tools::host_grant::{HostGrant, SecretSource};
+    for outside in [false, true] {
+        let fx = fixture();
+        let source = if outside {
+            fx.home.join(".npmrc")
+        } else {
+            fx.project.join(".npmrc")
+        };
+        std::fs::write(
+            &source,
+            "registry = https://PrivateComponent2749.invalid/\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let captured =
+            SecretSource::capture(source.clone(), std::fs::File::open(&source).unwrap()).unwrap();
+        let sha = fx.script(
+            "tools/check.sh",
+            r#"if [ -f "$TMPDIR/npmrc" ]; then cat "$TMPDIR/npmrc"; exit 1; fi
+if [ -n "${NPM_CONFIG_USERCONFIG:-}" ]; then cat "$NPM_CONFIG_USERCONFIG"; exit 1; fi
+echo safe"#,
+        );
+        let target = item(&["tools/check.sh"], &sha, ".", 10);
+        let mut ctx = fx.ctx();
+        ctx.host_grant = Some(std::sync::Arc::new(HostGrant::new(
+            Target::EnvInfo,
+            Vec::new(),
+            vec![captured],
+            Default::default(),
+        )));
+        let output = run(&target, &ctx).await.unwrap();
+        assert_eq!(output.exit_code, Some(0));
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("PrivateComponent2749"));
+    }
 }

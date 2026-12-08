@@ -256,6 +256,7 @@ mod tests {
             &never,
             &Target::Run {
                 argv: vec!["cat".into(), "package.json".into()],
+                host_grants: None,
                 binary_sha256: String::new(),
                 cwd: ".".into(),
                 timeout_s: 60,

@@ -42,14 +42,17 @@ fn manifest() -> Manifest {
             ),
             (
                 "scripts".into(),
-                vec![Target::Run {
-                    argv: crate::RUN_ARGV.map(String::from).to_vec(),
-                    binary_sha256: "9f2c".into(),
-                    cwd: ".".into(),
-                    timeout_s: 60,
-                    network: Network::Offline,
-                    env: Default::default(),
-                }],
+                // Decode the legacy wire shape so this fixture compiles with
+                // releases both before and after optional run fields are added.
+                vec![serde_json::from_value(json!({
+                    "kind": "run",
+                    "argv": crate::RUN_ARGV,
+                    "binary_sha256": "9f2c",
+                    "cwd": ".",
+                    "timeout_s": 60,
+                    "network": Network::Offline,
+                    "env": {},
+                })).expect("legacy run target is valid")],
             ),
         ],
     )

@@ -19,6 +19,8 @@
 //! command. A run whose launcher did not record that never counts as having
 //! run sandboxed ([`Wrapped::check_applied`]).
 
+mod destination;
+pub use destination::Destination;
 mod deny;
 mod keeper;
 mod launcher;
@@ -56,6 +58,8 @@ pub enum Network {
 
 #[derive(Debug, Clone)]
 pub struct Policy {
+    pub reach: Vec<Destination>,
+    pub hidden: Vec<PathBuf>,
     pub network: Network,
     /// The shared project. Readable and writable, except secrets and
     /// [`PROJECT_READ_ONLY`] entries.
@@ -341,6 +345,11 @@ fn wrap_inner(
     probe: bool,
 ) -> Result<Wrapped, SandboxError> {
     let policy = canonical(policy)?;
+    if !policy.reach.is_empty() && policy.network != Network::Offline {
+        return Err(SandboxError::BadPolicy(
+            "destination grants cannot be combined with full network access".into(),
+        ));
+    }
     let dir = tempfile::Builder::new()
         .prefix("guestpass-run-")
         .tempdir()?;
@@ -349,13 +358,24 @@ fn wrap_inner(
     std::fs::create_dir(&tmp)?;
     // Found now, for this run: what the list covers as the project is when
     // the command starts.
-    let hidden = match &policy.never {
+    if !policy.reach.is_empty() && isolation != Isolation::Seatbelt {
+        return Err(SandboxError::Unavailable(
+            "named destinations require macOS Seatbelt".into(),
+        ));
+    }
+    if !policy.hidden.is_empty() && isolation != Isolation::Seatbelt {
+        return Err(SandboxError::Unavailable(
+            "secret environment grants require macOS Seatbelt".into(),
+        ));
+    }
+    let mut hidden = match &policy.never {
         Some(never) if isolation.protects_project_secrets() => {
             deny::covered(&policy.project_root, never).map_err(SandboxError::Setup)?
         }
         _ => Vec::new(),
     };
 
+    hidden.extend(policy.hidden.iter().cloned());
     let config = launcher::Config {
         mode: launcher::Mode::for_isolation(isolation),
         network: policy.network,
@@ -393,7 +413,11 @@ fn wrap_inner(
     };
     let mut env: Vec<(OsString, OsString)> = Vec::new();
     // npm settings without credentials, since `.npmrc` itself is a secret.
-    if let Some(npmrc) = npm_config::write(&policy.project_root, &policy.home, &tmp)? {
+    // Explicit sources may be structured files. Copying selected fields from
+    // an npmrc can expose fragments that whole-value redaction cannot match.
+    if policy.hidden.is_empty()
+        && let Some(npmrc) = npm_config::write(&policy.project_root, &policy.home, &tmp)?
+    {
         env.push((npm_config::USERCONFIG_VAR.into(), npmrc.into_os_string()));
     }
     env.push(("TMPDIR".into(), tmp.into_os_string()));
@@ -456,6 +480,8 @@ fn canonical(policy: &Policy) -> Result<Policy, SandboxError> {
         }
     }
     Ok(Policy {
+        reach: policy.reach.clone(),
+        hidden: policy.hidden.clone(),
         network: policy.network,
         project_root,
         home,
@@ -484,6 +510,8 @@ pub fn probe(launcher: &Launcher) -> Result<Isolation, SandboxError> {
     let project = home.join("project");
     std::fs::create_dir_all(&project)?;
     let policy = Policy {
+        reach: Vec::new(),
+        hidden: Vec::new(),
         network: Network::Offline,
         project_root: project,
         home,

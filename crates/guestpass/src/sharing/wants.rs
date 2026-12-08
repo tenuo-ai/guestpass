@@ -512,6 +512,7 @@ mod tests {
                 },
                 env: std::env::vars().filter(|(k, _)| k == "PATH").collect(),
                 max_output: 1000,
+                host_grant: None,
                 secrets: Default::default(),
                 never: None,
             }),
@@ -539,6 +540,7 @@ mod tests {
     fn describe_formats_run_argv_as_json_array() {
         let a = describe(&Target::Run {
             argv: vec!["sh".into(), "-c".into(), "echo a; rm -rf /".into()],
+            host_grants: None,
             binary_sha256: "0".repeat(64),
             cwd: ".".into(),
             env: Default::default(),
@@ -552,6 +554,7 @@ mod tests {
                 "echo".into(),
                 "a; rm -rf /".into(),
             ],
+            host_grants: None,
             binary_sha256: "0".repeat(64),
             cwd: ".".into(),
             env: Default::default(),

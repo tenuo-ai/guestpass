@@ -57,6 +57,7 @@ fn manifest() -> Manifest {
                 "scripts".into(),
                 vec![Target::Run {
                     argv: RUN_ARGV.map(String::from).to_vec(),
+                    host_grants: None,
                     binary_sha256: "9f2c".into(),
                     cwd: ".".into(),
                     timeout_s: 60,

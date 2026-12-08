@@ -319,6 +319,7 @@ fn target_lines(target: &guestpass_manifest::Target) -> Vec<String> {
             lines
         }
         Target::Run {
+            host_grants,
             argv,
             binary_sha256,
             cwd,
@@ -336,6 +337,9 @@ fn target_lines(target: &guestpass_manifest::Target) -> Vec<String> {
                     binary_sha256.chars().take(16).collect::<String>()
                 ),
             ];
+            if let Some(grants) = host_grants {
+                lines.push(grants.describe());
+            }
             if !env.is_empty() {
                 lines.push(format!("environment: {}", json(env)));
             }

@@ -196,6 +196,15 @@ pub fn offered(ctx: &RunContext, path: &str) -> Result<String, ToolError> {
 
 fn never_covers(ctx: &RunContext, rel: &Path) -> bool {
     ctx.never.as_ref().is_some_and(|never| never.covers(rel))
+        || ctx.host_grant.as_ref().is_some_and(|grant| {
+            let full = ctx.project_root.join(rel);
+            grant.files.iter().any(|source| {
+                if full == source.path {
+                    return true;
+                }
+                full.metadata().is_ok_and(|meta| source.matches(&meta))
+            })
+        })
 }
 
 /// Opens an offered file after the checks every read makes, and reads up

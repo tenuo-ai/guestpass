@@ -124,6 +124,7 @@ pub async fn run(args: Support) -> Result<()> {
     )?;
     expose_session(
         Expose {
+            grants: Default::default(),
             project: args.work_dir,
             reads: vec![],
             runs: vec![],

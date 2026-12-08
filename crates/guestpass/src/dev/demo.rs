@@ -1791,6 +1791,7 @@ mod tests {
                 },
                 env: Default::default(),
                 max_output: guestpass_tools::DEFAULT_MAX_OUTPUT,
+                host_grant: None,
                 secrets: Default::default(),
                 never: None,
             };

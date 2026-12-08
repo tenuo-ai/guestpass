@@ -43,6 +43,7 @@ fn stderr_failed() -> bool {
 mod approval;
 mod bot;
 mod check;
+mod command_grants;
 mod dev;
 mod init;
 mod isolate;

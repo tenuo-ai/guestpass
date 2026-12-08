@@ -638,6 +638,7 @@ mod tests {
             },
             Target::Run {
                 argv: vec!["npm".into(), "test".into()],
+                host_grants: None,
                 binary_sha256: "9f2c".into(),
                 cwd: ".".into(),
                 timeout_s: 10,

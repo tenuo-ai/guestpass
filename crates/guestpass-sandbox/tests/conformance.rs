@@ -139,6 +139,8 @@ fn fixture() -> Fixture {
 impl Fixture {
     fn policy(&self, network: Network) -> Policy {
         Policy {
+            reach: Vec::new(),
+            hidden: Vec::new(),
             network,
             project_root: self.project.clone(),
             home: self.home.clone(),
@@ -1074,6 +1076,8 @@ fn an_isolation_this_platform_lacks_is_refused() {
 fn a_project_containing_home_is_refused() {
     let fx = fixture();
     let policy = Policy {
+        reach: Vec::new(),
+        hidden: Vec::new(),
         network: Network::Offline,
         project_root: fx.home.parent().unwrap().to_path_buf(),
         home: fx.home.clone(),

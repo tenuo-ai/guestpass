@@ -275,6 +275,7 @@ fn selectors(
                 ..
             } => Target::Run {
                 argv: argv.clone(),
+                host_grants: None,
                 binary_sha256: binary_sha256.clone(),
                 cwd: cwd.clone(),
                 timeout_s: s.timeout(),
