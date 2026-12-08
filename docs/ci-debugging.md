@@ -4,6 +4,21 @@ When a test passes locally and fails only on a Linux or macOS GitHub Actions run
 
 No interactive shell is opened, no Guestpass bridge is required, and no job secrets enter the command sandbox.
 
+## Quick start
+
+1. Install guestpass where your agent runs, and make its key:
+
+   ```sh
+   npm install -g @tenuo/guestpass
+   mkdir -m 700 -p ~/.guestpass
+   guestpass identity --out ~/.guestpass/ci.key
+   ```
+
+2. Save the public key it prints as the repository variable `GUESTPASS_KEY`, and add the [`actions/hold` step](#2-add-a-failing-test-and-the-actionshold-step) after your tests with `if: failure()`.
+3. When the job fails, run the `guestpass connect` line its log prints, with `--identity ~/.guestpass/ci.key --claude`, and ask your agent why the test fails.
+
+The rest of this guide explains what fits, walks through a complete example and lists every input. To start from a repository that already fails on the runner, fork [tenuo-ai/guestpass-hold-demo](https://github.com/tenuo-ai/guestpass-hold-demo).
+
 ## When this fits (and when it does not)
 
 Your agent can look around the checkout (file names, the runner's system and tool versions, and every file in the folders you name), and run the exact commands you list. What it may use is declared in workflow YAML before the failure, and commands run offline in an OS sandbox (Landlock + network namespaces on Linux; Seatbelt `sandbox-exec` on macOS), `actions/hold` fits predictable CI failure classes:
@@ -17,27 +32,16 @@ It is **not** a drop-in interactive SSH shell:
 - If you need ad-hoc exploratory shelling (`strace`, `ps`, inspecting arbitrary paths not listed in advance), use an SSH debug action instead.
 - If the failing test requires reaching GitHub Actions service containers (such as Postgres or Redis) or external networks, the offline command sandbox will not reach them.
 
-## Comparison with `action-tmate` and `action-upterm`
-
-| | `guestpass/actions/hold` | `mxschmitt/action-tmate` | `owenthereal/action-upterm` |
-| --- | --- | --- | --- |
-| **Access model** | Pre-declared files and exact offline commands over MCP (`guestpass connect`) | Interactive SSH / web shell | Interactive SSH shell |
-| **Hosted server status** | End-to-end encrypted iroh QUIC over the iroh relay (no Guestpass bridge; relay sees only encrypted packets) | Public `ssh.tmate.io` shut down in July 2025 (rewrite tracked in `tmate-io/tmate#336`) | Active (`lhotari/action-upterm` is archived; `owenthereal/action-upterm` is maintained) |
-| **Runner secrets & env** | Hidden from shared commands; secret filenames blocked by file tools | Exposed in the shell environment | Exposed in the shell environment |
-| **Key restriction** | Only keys listed in `admit` can connect (safe in public job logs) | Anyone with the session URL unless SSH keys are restricted | Restricted to configured GitHub users / keys |
-| **Step shutdown** | Ends immediately when agent calls `guestpass_done` (or at `minutes`) | Waits for user exit / `touch continue` / timeout | Waits for user exit / `touch continue` / timeout |
-| **Audit trail** | Readable job summary + signed `record.json` artifact (allowed calls, denied attempts, output hashes) | None | None |
-| **Runners supported** | Linux (`x64`, `arm64`) and macOS (`arm64`, `x64`) | Linux, macOS, Windows (self-hosted server) | Linux, macOS |
-
 ## Minimal reproducible example
 
 A ready-to-fork repository, whose test passes on your machine and fails on the runner for a reason the log does not show, is at [tenuo-ai/guestpass-hold-demo](https://github.com/tenuo-ai/guestpass-hold-demo). You can also test the full loop in your own repository as follows.
 
 ### 1. Create a holder key on your machine
 
-On the machine where you run Claude Code (or another MCP client):
+On the machine where you run Claude Code (or another MCP client), install guestpass and make a key:
 
 ```sh
+npm install -g @tenuo/guestpass
 mkdir -m 700 -p ~/.guestpass
 guestpass identity --out ~/.guestpass/ci.key
 ```
@@ -191,6 +195,18 @@ guestpass verify-session record.json --root SESSION_ROOT_KEY
 ```
 
 The verifier checks the Ed25519 signature chain, confirms that the admitted key matches the key named in `admit`, and covers every allowed call, every denied out-of-scope attempt (such as an ungranted file or altered argument), output hashes, and the `revoked` (`by: "guest"`) closing checkpoint.
+
+## Comparison with `action-tmate` and `action-upterm`
+
+| | `guestpass/actions/hold` | `mxschmitt/action-tmate` | `owenthereal/action-upterm` |
+| --- | --- | --- | --- |
+| **Access model** | Pre-declared files and exact offline commands over MCP (`guestpass connect`) | Interactive SSH / web shell | Interactive SSH shell |
+| **Hosted server status** | End-to-end encrypted iroh QUIC over the iroh relay (no Guestpass bridge; relay sees only encrypted packets) | Public `ssh.tmate.io` shut down in July 2025 (rewrite tracked in `tmate-io/tmate#336`) | Active (`lhotari/action-upterm` is archived; `owenthereal/action-upterm` is maintained) |
+| **Runner secrets & env** | Hidden from shared commands; secret filenames blocked by file tools | Exposed in the shell environment | Exposed in the shell environment |
+| **Key restriction** | Only keys listed in `admit` can connect (safe in public job logs) | Anyone with the session URL unless SSH keys are restricted | Restricted to configured GitHub users / keys |
+| **Step shutdown** | Ends immediately when agent calls `guestpass_done` (or at `minutes`) | Waits for user exit / `touch continue` / timeout | Waits for user exit / `touch continue` / timeout |
+| **Audit trail** | Readable job summary + signed `record.json` artifact (allowed calls, denied attempts, output hashes) | None | None |
+| **Runners supported** | Linux (`x64`, `arm64`) and macOS (`arm64`, `x64`) | Linux, macOS, Windows (self-hosted server) | Linux, macOS |
 
 ## Built on Tenuo
 
