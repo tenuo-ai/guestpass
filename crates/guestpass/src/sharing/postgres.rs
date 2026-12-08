@@ -2,6 +2,7 @@
 //! options, transaction settings, or unbounded result streams.
 use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
+use futures_util::TryStreamExt;
 use guestpass_tools::secrets::SecretValues;
 use rmcp::{ServerHandler, ServiceExt};
 use rustls::pki_types::pem::PemObject;
@@ -240,12 +241,12 @@ impl Connector {
             .try_acquire()
             .context("Postgres connector is busy; retry later")?;
         let deadline = self.expires.min(Instant::now() + self.timeout);
-        tokio::time::timeout_at(deadline, self.query(sql))
+        tokio::time::timeout_at(deadline, self.query(sql, deadline))
             .await
             .map_err(|_| anyhow::anyhow!("Postgres query timed out or access expired"))?
     }
 
-    async fn query(&self, sql: &str) -> Result<Value> {
+    async fn query(&self, sql: &str, deadline: Instant) -> Result<Value> {
         let (mut client, mut connection) =
             self.db.connect(self.tls.clone()).await.map_err(|_| {
                 anyhow::anyhow!("Postgres connection, authentication, or TLS verification failed")
@@ -282,7 +283,7 @@ impl Connector {
         );
         let row_chars = self.max_bytes.min(MAX_ROW_CHARS);
         let bounded = format!(
-            "SELECT pg_catalog.left(pg_catalog.row_to_json(guestpass_row)::text, {}) FROM (\n{sql}\n) AS guestpass_row LIMIT {}",
+            "SELECT pg_catalog.left(pg_catalog.row_to_json(guestpass_row.*)::text, {}) FROM (\n{sql}\n) AS guestpass_row LIMIT {}",
             row_chars + 1,
             self.max_rows + 1
         );
@@ -292,21 +293,34 @@ impl Connector {
             "query parameters are not supported"
         );
         let portal = tx.bind(&statement, &[]).await.map_err(db_error)?;
+        // Reset after Parse/Bind, then send exactly one Execute. A guest's
+        // set_config can change the value for a future command, but cannot
+        // disarm the already-running statement timer. Never resume this portal
+        // with a second Execute after guest SQL has changed session settings.
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        ensure!(
+            !remaining.is_zero(),
+            "Postgres query timed out or access expired"
+        );
+        let millis = remaining.as_millis().max(1);
+        tx.batch_execute(&format!("SET LOCAL statement_timeout = {millis}"))
+            .await
+            .map_err(db_error)?;
+        let mut stream = Box::pin(
+            tx.query_portal_raw(&portal, (self.max_rows + 1) as i32)
+                .await
+                .map_err(db_error)?,
+        );
         let mut rows = Vec::new();
         let mut bytes = 32;
         let mut truncated = false;
-        loop {
-            let batch = tx.query_portal(&portal, 1).await.map_err(db_error)?;
-            let Some(row) = batch.first() else {
-                break;
-            };
+        while let Some(row) = stream.try_next().await.map_err(db_error)? {
             let text: &str = row.try_get(0).map_err(db_error)?;
             if rows.len() >= self.max_rows as usize || text.chars().count() > row_chars {
                 truncated = true;
                 break;
             }
-            let mut value: Value =
-                serde_json::from_str(text).context("Postgres returned an invalid row")?;
+            let mut value = parse_row(text, 0)?;
             scrub_value(&mut value, &self.secrets);
             bytes += serde_json::to_vec(&value)?.len() + 1;
             if bytes > self.max_bytes {
@@ -315,9 +329,48 @@ impl Connector {
             }
             rows.push(value);
         }
+        drop(stream);
         tx.rollback().await.map_err(db_error)?;
         Ok(json!({"rows":rows,"truncated":truncated}))
     }
+}
+
+// JCS session records use IEEE-754 numbers. Preserve database decimals and
+// integers outside the exact interoperable range as strings instead. RawValue
+// avoids an intermediate f64 conversion, including for nested JSON columns.
+fn parse_row(text: &str, depth: usize) -> Result<Value> {
+    ensure!(depth <= 64, "Postgres row exceeds the JSON nesting limit");
+    let raw: Box<serde_json::value::RawValue> =
+        serde_json::from_str(text).context("Postgres returned an invalid row")?;
+    let text = raw.get();
+    Ok(match text.as_bytes().first() {
+        Some(b'{') => {
+            let fields: std::collections::BTreeMap<String, Box<serde_json::value::RawValue>> =
+                serde_json::from_str(text)?;
+            Value::Object(
+                fields
+                    .into_iter()
+                    .map(|(key, value)| Ok((key, parse_row(value.get(), depth + 1)?)))
+                    .collect::<Result<_>>()?,
+            )
+        }
+        Some(b'[') => {
+            let items: Vec<Box<serde_json::value::RawValue>> = serde_json::from_str(text)?;
+            Value::Array(
+                items
+                    .into_iter()
+                    .map(|value| parse_row(value.get(), depth + 1))
+                    .collect::<Result<_>>()?,
+            )
+        }
+        Some(b'-' | b'0'..=b'9') => match text.parse::<i64>() {
+            Ok(integer) if (-9_007_199_254_740_991..=9_007_199_254_740_991).contains(&integer) => {
+                json!(integer)
+            }
+            _ => Value::String(text.into()),
+        },
+        _ => serde_json::from_str(text)?,
+    })
 }
 
 // Never forward database error text: server messages can echo credentials,
@@ -393,7 +446,7 @@ impl ServerHandler for Connector {
                 json!({"content":[{"type":"text","text":value.to_string()}],"structuredContent":value,"isError":false})
             }
             Err(error) => {
-                json!({"content":[{"type":"text","text":error.to_string()}],"isError":true})
+                json!({"content":[{"type":"text","text":self.secrets.scrub(&error.to_string(), false).text}],"isError":true})
             }
         };
         super::tool_result(result)
@@ -430,6 +483,21 @@ mod tests {
             value,
             json!({"[redacted]": ["[redacted]", {"encoded":"[redacted]"}], "numeric":"[redacted]"})
         );
+    }
+
+    #[test]
+    fn numeric_results_round_trip_without_precision_loss() {
+        let original = r#"{"precise":9007199254740993.0,"huge":1e1000,"nested":[9007199254740993,1,true,null]}"#;
+        let mut value = parse_row(original, 0).unwrap();
+        scrub_value(&mut value, &SecretValues::default());
+        assert_eq!(
+            value,
+            json!({"precise":"9007199254740993.0", "huge":"1e1000",
+            "nested":["9007199254740993",1,true,null]})
+        );
+        let round_trip: Value = serde_json::from_str(&value.to_string()).unwrap();
+        assert_eq!(round_trip, value);
+        assert!(parse_row(&format!("{}0{}", "[".repeat(66), "]".repeat(66)), 0).is_err());
     }
 
     #[test]

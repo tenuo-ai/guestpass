@@ -15,6 +15,9 @@ port = os.environ["GUESTPASS_TEST_PG_PORT"]
 container = os.environ["GUESTPASS_TEST_PG_CONTAINER"]
 public_fixture_value = "PublicPostgresFixtureValue9382"
 processes = []
+# Row one changes the next statement's timeout; row two must still be bounded.
+timeout_change_sql = "SELECT CASE WHEN n=1 THEN set_config('statement_timeout','0',false) ELSE pg_sleep(20)::text END AS value FROM generate_series(1,2) AS n"
+timeout_change_active = "SELECT count(*) FROM pg_stat_activity WHERE application_name='guestpass-postgres' AND state='active' AND wait_event='PgSleep' AND query LIKE '%set_config%'"
 
 
 def lines(pipe):
@@ -127,6 +130,15 @@ def direct_tests():
     assert names == {"postgres_schema", "postgres_query"}
     result, error = client.call("postgres_query", {"sql": "SELECT * FROM sample ORDER BY id"})
     assert not error and result["rows"] == [{"id": 1, "label": "first"}, {"id": 2, "label": "second"}], result
+    result, error = client.call("postgres_query", {"sql": "SELECT 1 AS guestpass_row, 2 AS other"})
+    assert not error and result["rows"] == [{"guestpass_row": 1, "other": 2}], result
+    result, error = client.call("postgres_query", {"sql": "SELECT ROW(1,2) AS guestpass_row, 3 AS other"})
+    assert not error and result["rows"][0]["other"] == 3 and "guestpass_row" in result["rows"][0], result
+    precision = connector(**{"max-result-bytes": 4096}).ask("tools/call", {"name": "postgres_query", "arguments": {"sql": "SELECT 9007199254740993.0::numeric AS precise, 1e1000::numeric AS huge"}})
+    assert not precision["result"].get("isError"), precision
+    exact = json.loads(precision["result"]["content"][0]["text"], parse_float=str)
+    assert exact["rows"][0]["precise"] == "9007199254740993.0", exact
+    assert exact["rows"][0]["huge"] == str(10 ** 1000), exact
     result, error = client.call("postgres_schema", {})
     assert not error and any(row["table_name"] == "sample" for row in result["rows"]), result
     result, error = client.call("postgres_query", {"sql": "SELECT value FROM fixture_values"})
@@ -135,6 +147,10 @@ def direct_tests():
     assert not error and result["rows"][0]["n"] == 1, result
     _, error = client.call("postgres_query", {"sql": "SELECT fixture_error()"})
     assert error
+    sqlstate = connector(user="gp_sqlstate", **{"password-file": fixture / "sqlstate-password"})
+    response = sqlstate.ask("tools/call", {"name": "postgres_query", "arguments": {"sql": "SELECT fixture_error()"}})
+    assert response["result"].get("isError") and "P0001" not in json.dumps(response), response
+    assert "[redacted]" in json.dumps(response), response
     assert public_fixture_value not in drain(client.child.errors), "credential leaked in server notice logging"
     for sql in ["INSERT INTO sample VALUES (3, 'write') RETURNING *", "DELETE FROM sample RETURNING *",
                 "WITH removed AS (DELETE FROM sample RETURNING *) SELECT * FROM removed", "COMMIT",
@@ -158,6 +174,14 @@ def direct_tests():
     started = time.monotonic()
     _, error = connector(**{"query-timeout-seconds": 1}).call("postgres_query", {"sql": "SELECT pg_sleep(20)"})
     assert error and time.monotonic() - started < 5
+    # SIGKILL bypasses Rust Drop cancellation. The server's timer must still end
+    # row two after row one changed statement_timeout, without a living client.
+    killed = connector(**{"query-timeout-seconds": 3})
+    killed.request("tools/call", {"name": "postgres_query", "arguments": {"sql": timeout_change_sql}})
+    wait_for(lambda: admin(timeout_change_active) != "0")
+    killed.child.kill()
+    killed.child.wait(timeout=5)
+    wait_for(lambda: admin(timeout_change_active) == "0", timeout=5)
     cancelling = connector(**{"query-timeout-seconds": 10})
     request_id = cancelling.request("tools/call", {"name": "postgres_query", "arguments": {"sql": "SELECT pg_sleep(20)"}})
     active_sql = "SELECT count(*) FROM pg_stat_activity WHERE application_name='guestpass-postgres' AND state='active' AND query LIKE '%pg_sleep(20)%'"
@@ -212,10 +236,12 @@ def live_session():
         result, error = guest.call("guestpass_call", {"item": item, "arguments": {"sql": "SELECT value FROM fixture_values"}})
         assert not error and "[redacted]" in json.dumps(result), result
         assert public_fixture_value not in json.dumps(status)
+        exact, error = guest.call("guestpass_call", {"item": item, "arguments": {"sql": "SELECT 9007199254740993.0::numeric AS precise"}})
+        assert not error and exact["rows"][0]["precise"] == "9007199254740993.0", exact
         state = json.loads(subprocess.check_output([binary, "owner", "--control-file", str(owner), "status"], env=env, text=True))
         grant_id = state["grants"][0]["grant"]["id"]
-        pending = guest.request("tools/call", {"name": "guestpass_call", "arguments": {"item": item, "arguments": {"sql": "SELECT pg_sleep(20)"}}})
-        active_sql = "SELECT count(*) FROM pg_stat_activity WHERE application_name='guestpass-postgres' AND state='active' AND query LIKE '%pg_sleep(20)%'"
+        pending = guest.request("tools/call", {"name": "guestpass_call", "arguments": {"item": item, "arguments": {"sql": timeout_change_sql}}})
+        active_sql = timeout_change_active
         wait_for(lambda: admin(active_sql) != "0")
         subprocess.run([binary, "owner", "--control-file", str(owner), "revoke", grant_id], env=env, check=True, capture_output=True)
         ended = guest.receive(pending)

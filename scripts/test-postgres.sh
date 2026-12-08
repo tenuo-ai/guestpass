@@ -8,17 +8,19 @@ cleanup() { docker rm -f "$container" >/dev/null 2>&1 || true; rm -rf "$fixture"
 trap cleanup EXIT
 chmod 755 "$fixture"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
-  -addext subjectAltName=DNS:localhost -keyout "$fixture/server.key" -out "$fixture/server.crt" >/dev/null 2>&1
+  -addext basicConstraints=critical,CA:FALSE -addext extendedKeyUsage=serverAuth -addext subjectAltName=DNS:localhost -keyout "$fixture/server.key" -out "$fixture/server.crt" >/dev/null 2>&1
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=untrusted \
   -keyout "$fixture/other.key" -out "$fixture/other.crt" >/dev/null 2>&1
 printf '%s\n' 'PublicPostgresFixtureValue9382' > "$fixture/password"
+printf '%s\n' 'P0001' > "$fixture/sqlstate-password"
 printf '%s\n' 'WrongPublicFixtureValue' > "$fixture/wrong-password"
-chmod 600 "$fixture/password" "$fixture/wrong-password"
+chmod 600 "$fixture/password" "$fixture/wrong-password" "$fixture/sqlstate-password"
 cat > "$fixture/init.sql" <<'SQL'
 ALTER SYSTEM SET ssl = on;
 ALTER SYSTEM SET ssl_cert_file = '/var/lib/postgresql/server.crt';
 ALTER SYSTEM SET ssl_key_file = '/var/lib/postgresql/server.key';
 CREATE ROLE gp_reader LOGIN PASSWORD 'PublicPostgresFixtureValue9382';
+CREATE ROLE gp_sqlstate LOGIN PASSWORD 'P0001';
 CREATE ROLE gp_writer LOGIN PASSWORD 'PublicPostgresFixtureValue9382';
 CREATE ROLE gp_admin LOGIN SUPERUSER PASSWORD 'PublicPostgresFixtureValue9382';
 CREATE TABLE sample (id integer PRIMARY KEY, label text);
@@ -38,9 +40,9 @@ END
 $$;
 CREATE TABLE private_data (value text);
 INSERT INTO private_data VALUES ('not granted');
-GRANT CONNECT ON DATABASE guestpass_test TO gp_reader, gp_writer;
-GRANT USAGE ON SCHEMA public TO gp_reader, gp_writer;
-GRANT SELECT ON sample, fixture_values TO gp_reader, gp_writer;
+GRANT CONNECT ON DATABASE guestpass_test TO gp_reader, gp_writer, gp_sqlstate;
+GRANT USAGE ON SCHEMA public TO gp_reader, gp_writer, gp_sqlstate;
+GRANT SELECT ON sample, fixture_values TO gp_reader, gp_writer, gp_sqlstate;
 GRANT INSERT ON sample TO gp_writer;
 SQL
 # Pin the fixture image used locally and in CI.
