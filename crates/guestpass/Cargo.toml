@@ -51,6 +51,9 @@ hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 reqwest = { workspace = true, features = ["stream", "query", "form"] }
 rustls.workspace = true
+tokio-postgres = "0.7"
+tokio-postgres-rustls = { version = "0.14", features = ["ring"] }
+webpki-roots = "1"
 
 [features]
 # `guestpass dev eval-run`, for the diagnosis suite in evals/. Not in releases.

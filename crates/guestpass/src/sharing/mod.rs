@@ -12,6 +12,7 @@ mod owner;
 pub mod pair;
 mod picker;
 pub mod pilot;
+pub mod postgres;
 pub mod presets;
 mod qr;
 mod remote;

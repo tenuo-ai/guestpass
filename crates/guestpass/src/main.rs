@@ -75,7 +75,7 @@ messages.";
     name = "guestpass",
     disable_version_flag = true,
     about = "Your agent can use another machine: listed files, exact offline commands and local MCP tools.\nCredentials stay on that machine, and every session produces a signed record.",
-    after_help = "More commands, each with its own --help:\n  With a repository's triage bot:  share, report, local, receipt, verify, init, check, policy\n  On servers and Kubernetes:       owner, bridge, support, session-report, k8s-tools\n  Keys and phone approvals:        identity, trust, telegram\n  Asking with a key of your own:   request, standby\n\nGuides: https://guest.tenuo.ai/guides"
+    after_help = "More commands, each with its own --help:\n  With a repository's triage bot:  share, report, local, receipt, verify, init, check, policy\n  On servers and Kubernetes:       owner, bridge, support, session-report, k8s-tools, postgres-tools\n  Keys and phone approvals:        identity, trust, telegram\n  Asking with a key of your own:   request, standby\n\nGuides: https://guest.tenuo.ai/guides"
 )]
 struct Cli {
     /// Print the version and protocol.
@@ -213,6 +213,9 @@ enum Command {
     /// Read-only Kubernetes tools for one namespace, over stdio MCP.
     #[command(hide = true)]
     K8sTools(sharing::kubernetes::Kubernetes),
+    /// Bounded read-only Postgres tools with host-held credentials, over stdio MCP.
+    #[command(hide = true)]
+    PostgresTools(sharing::postgres::Postgres),
     /// Print the AppArmor profile that lets this guestpass build the
     /// sandbox for shared commands, where AppArmor keeps user namespaces
     /// from programs without a profile (Ubuntu 23.10 and later). An
@@ -357,6 +360,7 @@ async fn cli_main() -> ExitCode {
         Some(Command::Support(args)) => sharing::pilot::run(args).await,
         Some(Command::SessionReport(args)) => sharing::pilot::report(args),
         Some(Command::K8sTools(args)) => sharing::kubernetes::run(args).await,
+        Some(Command::PostgresTools(args)) => sharing::postgres::run(args).await,
         Some(Command::ApparmorProfile) => sharing::apparmor::run(),
         Some(Command::Owner(args)) => sharing::control::run(args).await,
         Some(Command::Bridge(args)) => sharing::gateway::run(args).await,
