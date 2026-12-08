@@ -1799,9 +1799,11 @@ async fn handle(
             ));
         }
         if path == "/guest/connections" {
-            let browser = browser
-                .as_deref()
-                .ok_or_else(|| anyhow::anyhow!("open invitation in this browser first"))?;
+            // Every page asks, to show its "your passes" link: a browser
+            // that has never opened an invitation simply holds none.
+            let Some(browser) = browser.as_deref() else {
+                return Ok(json_response(200, json!({"connections": []})));
+            };
             let accesses = state.accesses.lock().await;
             let ids: Vec<_> = accesses
                 .iter()
