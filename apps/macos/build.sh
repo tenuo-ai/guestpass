@@ -64,6 +64,8 @@ cat > "${APP}/Contents/Info.plist" << EOF
   <string>en</string>
   <key>CFBundleExecutable</key>
   <string>Guestpass</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
   <string>ai.tenuo.guestpass.mac</string>
   <key>CFBundleInfoDictionaryVersion</key>
@@ -120,6 +122,9 @@ for arch in "${ARCHS[@]}"; do
 done
 lipo -create "${SLICES[@]}" -output "${MACOS}/Guestpass"
 rm -f "${SLICES[@]}"
+
+# Made from Resources/AppIcon.svg; README.md says how to make it again.
+install -m 0644 "${SCRIPT_DIR}/Resources/AppIcon.icns" "${RESOURCES}/AppIcon.icns"
 
 if [[ -n "$BUNDLE_CLI" ]]; then
   install -m 0755 "$BUNDLE_CLI" "${RESOURCES}/guestpass"

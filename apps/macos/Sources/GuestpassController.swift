@@ -76,7 +76,9 @@ final class GuestpassController: ObservableObject {
     @Published var hotkeyFocusTick: Int = 0
 
     // Preferences
-    @Published var requireTouchID: Bool = false
+    @Published var requireTouchID: Bool = UserDefaults.standard.bool(forKey: "requireTouchID") {
+        didSet { UserDefaults.standard.set(requireTouchID, forKey: "requireTouchID") }
+    }
 
     private var sessionGeneration = 0
     private var shutdownTask: Task<Void, Never>?
@@ -364,9 +366,19 @@ final class GuestpassController: ObservableObject {
         trustedGuests = out
     }
 
+    /// Saving a kept key under a new name renames it.
+    func renameTrustedGuest(_ guest: TrustedGuest, to name: String) {
+        guard let bin = binaryPath else { return }
+        let result = runCapture(bin, args: ["trust", "add", "--", name, guest.pubkey])
+        if result.code != 0 {
+            sessionError = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        loadTrustedGuests()
+    }
+
     func removeTrustedGuest(_ guest: TrustedGuest) {
         guard let bin = binaryPath else { return }
-        _ = runCapture(bin, args: ["trust", "remove", guest.pubkey])
+        _ = runCapture(bin, args: ["trust", "remove", "--", guest.pubkey])
         loadTrustedGuests()
     }
 
@@ -414,7 +426,7 @@ final class GuestpassController: ObservableObject {
             return
         }
         if isSharing {
-            pairState = .error("End the active pass before pairing a new container.")
+            pairState = .error("Stop sharing before pairing a new container.")
             return
         }
         let alert = NSAlert()
@@ -609,7 +621,7 @@ final class GuestpassController: ObservableObject {
             return
         }
         if isSharing {
-            pairState = .error("End the active pass before pairing a new device.")
+            pairState = .error("Stop sharing before pairing a new agent.")
             return
         }
 
@@ -1251,7 +1263,7 @@ final class GuestpassController: ObservableObject {
     }
 
     private static let unreachableExternalSession =
-        "Cannot reach the terminal session, which is still running. Retrying; End Pass or Ctrl-C in its terminal ends it."
+        "Cannot reach the terminal session, which is still running. Retrying; Stop Sharing or Ctrl-C in its terminal ends it."
 
     /// An attached terminal session did not answer. It is let go only once
     /// its process has exited or its dashboard refuses the token; while it

@@ -35,3 +35,7 @@ To create a signed `.dmg` with an Apple Developer ID certificate:
 
 
 Run the macOS regression suite with `bash apps/macos/test.sh`. It covers preset validation and locking, bounded MCP initialization, and session-process replacement. Named presets retain their project directory; legacy named presets prompt for a folder before launch.
+
+## App icon
+
+`Resources/AppIcon.icns` is made from `Resources/AppIcon.svg`, the guestpass mark from `docs/media/guestpass-logo-light.svg` on a paper tile. After changing the SVG, render it at 16, 32, 128, 256, 512 and 1024 px into an `AppIcon.iconset` folder (`icon_16x16.png`, `icon_16x16@2x.png` and so on) and run `iconutil -c icns AppIcon.iconset -o apps/macos/Resources/AppIcon.icns`.
