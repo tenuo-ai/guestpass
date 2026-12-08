@@ -97,6 +97,7 @@ final class GuestpassController: ObservableObject {
     private var activeSessionPresetSpec: PresetSpec?
     private var activeSessionProjectPath: String?
     private var activeSessionUpstreamsData: Data?
+    private var activeSessionInitialItemIds: [UInt32]?
     private var copiedFeedbackTask: Task<Void, Never>?
 
     private var pairProcess: Process?
@@ -894,6 +895,8 @@ final class GuestpassController: ObservableObject {
            sessionUsesWebBridge,
            sessionState?.closed != true,
            configMatches,
+           let initialItemIds = activeSessionInitialItemIds,
+           !initialItemIds.isEmpty,
            let desc = controlDescriptor
         {
             let gen = sessionGeneration
@@ -902,7 +905,12 @@ final class GuestpassController: ObservableObject {
             copiedWebLinkPresetId = nil
             isCreatingWebLinkForPresetId = item.id
             Task {
-                await createAndCopyWebLink(desc, presetId: item.id, generation: gen)
+                await createAndCopyWebLink(
+                    desc,
+                    presetId: item.id,
+                    generation: gen,
+                    itemIds: initialItemIds
+                )
             }
             return
         }
@@ -919,14 +927,24 @@ final class GuestpassController: ObservableObject {
         }
     }
 
-    private func createAndCopyWebLink(_ desc: ControlDescriptor, presetId: String, generation: Int) async {
-        let resp = await sendActionReturningJSON(desc, body: [
+    private func createAndCopyWebLink(
+        _ desc: ControlDescriptor,
+        presetId: String,
+        generation: Int,
+        itemIds: [UInt32]? = nil
+    ) async {
+        var body: [String: Any] = [
             "op": "invite",
             "name": "Web guest",
-            "all": true,
             "seconds": 900,
             "depth": 0,
-        ])
+        ]
+        if let itemIds {
+            body["items"] = itemIds
+        } else {
+            body["all"] = true
+        }
+        let resp = await sendActionReturningJSON(desc, body: body)
         guard generation == sessionGeneration else { return }
         if isCreatingWebLinkForPresetId == presetId {
             isCreatingWebLinkForPresetId = nil
@@ -1000,6 +1018,7 @@ final class GuestpassController: ObservableObject {
         activeSessionPresetSpec = preset.spec
         activeSessionProjectPath = project
         activeSessionUpstreamsData = preset.spec.upstreams.flatMap { readUpstreamsData($0, projectPath: project) }
+        activeSessionInitialItemIds = nil
         if viaWebBridge {
             isCreatingWebLinkForPresetId = preset.id
         }
@@ -1067,6 +1086,7 @@ final class GuestpassController: ObservableObject {
                 self.activeSessionPresetSpec = nil
                 self.activeSessionProjectPath = nil
                 self.activeSessionUpstreamsData = nil
+                self.activeSessionInitialItemIds = nil
                 self.exposeProcess = nil
                 self.controlDescriptor = nil
                 self.controlFilePath = nil
@@ -1096,6 +1116,7 @@ final class GuestpassController: ObservableObject {
             activeSessionPresetSpec = nil
             activeSessionProjectPath = nil
             activeSessionUpstreamsData = nil
+            activeSessionInitialItemIds = nil
             sessionError = "Failed to start guestpass expose: \(error.localizedDescription)"
         }
     }
@@ -1220,6 +1241,9 @@ final class GuestpassController: ObservableObject {
             notifiedPendingIds.removeAll()
             notifiedAskingIds.removeAll()
             sessionState = state
+            if activePresetId != nil, activeSessionInitialItemIds == nil {
+                activeSessionInitialItemIds = state.manifest?.items.map(\.id)
+            }
             lastRootKey = state.root
             if let ev = attachedEvidencePath ?? normalizedReceiptPath(state.evidencePath) {
                 lastReceiptPath = ev
@@ -1352,6 +1376,9 @@ final class GuestpassController: ObservableObject {
                 sessionError = nil
             }
             sessionState = state
+            if activePresetId != nil, activeSessionInitialItemIds == nil {
+                activeSessionInitialItemIds = state.manifest?.items.map(\.id)
+            }
             lastRootKey = state.root
             if let ev = normalizedReceiptPath(state.evidencePath) {
                 lastReceiptPath = ev
@@ -1541,6 +1568,7 @@ final class GuestpassController: ObservableObject {
         activeSessionPresetSpec = nil
         activeSessionProjectPath = nil
         activeSessionUpstreamsData = nil
+        activeSessionInitialItemIds = nil
         controlDescriptor = nil
         controlFilePath = nil
         exposeProcess = nil
