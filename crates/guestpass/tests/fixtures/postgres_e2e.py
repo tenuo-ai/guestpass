@@ -157,6 +157,11 @@ def direct_tests():
     local = connector(**{"ca-file": None})
     result, error = local.call("postgres_query", {"sql": own_tls})
     assert not error and result["rows"] == [{"ssl": False}], result
+    for sql in ["SELECT 1 AS one; -- note", "SELECT 1 AS one; /* note */"]:
+        result, error = client.call("postgres_query", {"sql": sql})
+        assert error and "without a semicolon" in json.dumps(result), result
+    result, error = client.call("postgres_query", {"sql": "SELECT 'a -- b' AS text;"})
+    assert not error and result["rows"] == [{"text": "a -- b"}], result
     result, error = client.call("postgres_schema", {})
     assert not error and any(row["table_name"] == "sample" for row in result["rows"]), result
     result, error = client.call("postgres_query", {"sql": "SELECT value FROM fixture_values"})

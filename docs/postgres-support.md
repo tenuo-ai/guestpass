@@ -54,7 +54,7 @@ The usual Guestpass admission, expiration, revocation, per-call approval, and si
 ## Tools
 
 - `postgres_schema` takes no arguments and returns visible table-column metadata from `information_schema.columns`.
-- `postgres_query` takes only `{"sql":"SELECT ..."}`. It accepts one row-returning query that can be used as a SELECT subquery, including `VALUES` and read-only `WITH`. Multiple statements, query parameters, transaction controls, and COPY are unsupported. The guest cannot change the database, user, connection options, TLS roots, or limits.
+- `postgres_query` takes only `{"sql":"SELECT ..."}`. It accepts one row-returning query that can be used as a SELECT subquery, including `VALUES` and read-only `WITH`. Multiple statements, query parameters, transaction controls, and COPY are unsupported. The query runs as a subquery, so a semicolon followed by a comment, such as `SELECT 1; -- note`, is refused with a message saying so. The guest cannot change the database, user, connection options, TLS roots, or limits.
 
 Each call opens a fresh connection and starts a read-only transaction. PostgreSQL parses the original query as one prepared statement before it is embedded in a bounded SELECT. The connector streams rows from one bounded portal execution and always rolls back. Immediately before that execution, it resets the server statement timeout to the remaining host deadline. It never resumes a portal after guest SQL changes session settings, so `set_config` cannot disable the timer for a later row execution. The database enforces statement and lock timeouts; a host deadline also covers connection setup and execution. At most two calls run concurrently.
 

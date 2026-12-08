@@ -299,7 +299,17 @@ impl Connector {
             row_chars + 1,
             self.max_rows + 1
         );
-        let statement = tx.prepare(&bounded).await.map_err(db_error)?;
+        // A query that parses alone can still fail inside the subquery, such
+        // as one ending in `; -- note`. Say what to change, not just SQLSTATE.
+        let statement = match tx.prepare(&bounded).await {
+            Ok(statement) => statement,
+            Err(error) if error.code() == Some(&tokio_postgres::error::SqlState::SYNTAX_ERROR) => {
+                bail!(
+                    "the query must also work as a subquery: end it without a semicolon or trailing comment"
+                )
+            }
+            Err(error) => return Err(db_error(error)),
+        };
         ensure!(
             statement.params().is_empty(),
             "query parameters are not supported"
