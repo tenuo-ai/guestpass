@@ -3,11 +3,15 @@ import socket
 import sys
 
 port, denied_port, unix_path, blocked_path, secret_file = sys.argv[1:]
-secret = os.environ["PGPASSWORD"]
-assert not secret.endswith("\n")
+# This fixture deliberately exercises plaintext redaction. Never emit a value
+# taken from the caller's environment: verify injection, then use only this
+# public test constant for authentication, file output, stdout, and stderr.
+fixture_value = "OpaqueHostCredential2749"
+if os.environ["PGPASSWORD"] != fixture_value:
+    raise RuntimeError("expected the public host-login test credential")
 assert "UNGRANTED_PASSWORD" not in os.environ
 with socket.create_connection(("127.0.0.1", int(port)), timeout=2) as conn:
-    conn.sendall(secret.encode())
+    conn.sendall(fixture_value.encode())
     assert conn.recv(128) == b"authenticated"
 with socket.socket(socket.AF_UNIX) as conn:
     conn.settimeout(2)
@@ -37,7 +41,7 @@ for path in [secret_file, os.path.join(os.environ["HOME"], ".pgpass"), os.path.j
     else:
         raise AssertionError("secret source readable")
 with open("notes.txt", "w") as out:
-    out.write(secret + "\n")
+    out.write(fixture_value + "\n")
 print("authenticated unix-connected denied")
-print(secret)
-print(secret, file=sys.stderr)
+print(fixture_value)
+print(fixture_value, file=sys.stderr)

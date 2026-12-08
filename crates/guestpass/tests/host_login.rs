@@ -478,3 +478,24 @@ fn invalid_secret_sources_and_ambiguous_commands_fail_before_execution() {
         );
     }
 }
+
+#[test]
+fn the_redaction_fixture_never_emits_an_unexpected_credential() {
+    let dir = tempfile::tempdir().unwrap();
+    let unexpected = "UnexpectedCredentialMustNotBeEmitted8792";
+    let out = Command::new("python3")
+        .args(["-c", include_str!("fixtures/host_grants.py")])
+        .args(["1", "2", "unused.sock", "blocked.sock", "unused-file"])
+        .env("PGPASSWORD", unexpected)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(!String::from_utf8_lossy(&out.stdout).contains(unexpected));
+    assert!(!String::from_utf8_lossy(&out.stderr).contains(unexpected));
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("expected the public host-login test credential")
+    );
+    assert!(!dir.path().join("notes.txt").exists());
+}
