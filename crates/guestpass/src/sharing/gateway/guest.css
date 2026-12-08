@@ -138,11 +138,10 @@ footer p { margin: 0; font-size: 12px; color: var(--muted); }
 .quickstart { max-width: 690px; margin: 34px 0 44px; }
 .quickstart-row { display: flex; align-items: stretch; border: 1px solid var(--ink); background: #fff; }
 .quickstart pre { flex: 1; min-width: 0; margin: 0; padding: 15px 18px; background: none; font-size: 14px; line-height: 1.7; white-space: pre; overflow-x: auto; }
-.quickstart .command-label { padding: 0 0 8px; border: 0; }
 .quickstart button { flex: none; border: 0; border-left: 1px solid var(--ink); background: transparent; color: var(--ink); padding: 0 20px; gap: 0; min-width: 84px; justify-content: center; }
 .quickstart button:hover { background: var(--ink); color: #fff; }
 .quickstart .small { margin: 10px 0 0; }
-@media(max-width:650px) { .quickstart pre { padding: 12px; font-size: 12px; } .quickstart button { min-width: 64px; padding: 0 12px; } .quickstart .command-label { padding: 0 0 8px; } }
+@media(max-width:650px) { .quickstart pre { padding: 12px; font-size: 12px; } .quickstart button { min-width: 64px; padding: 0 12px; } }
 .invited-note { font-size: 14px; margin: 22px 0 0; }
 .section-text { max-width: 650px; font-size: 15px; color: var(--muted); margin: 22px 0 0; }
 .ended .return-link { display: inline-block; margin-top: 6px; }
