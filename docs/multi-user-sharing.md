@@ -241,7 +241,7 @@ A command can read more of the project than the files you listed, and on macOS i
 
 ## Share Postgres tools
 
-For host-authenticated schema inspection and bounded read-only queries, configure the built-in `postgres-tools` connector through `--upstreams`. It uses a fixed database and restricted role, requires verified TLS, and keeps the password out of the guest process. See [Postgres setup and limits](postgres-support.md).
+For host-authenticated schema inspection and bounded read-only queries, configure the built-in `postgres-tools` connector through `--upstreams`. It uses a fixed database and restricted role, and keeps the password out of the guest process. A database on another machine requires verified TLS. A database on this machine, such as one in Docker on `localhost`, connects without TLS unless you give `--ca-file`. See [Postgres setup and limits](postgres-support.md).
 
 ## Share GitHub tools for one repository
 
