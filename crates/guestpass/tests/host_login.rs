@@ -424,7 +424,7 @@ fn invalid_secret_sources_and_ambiguous_commands_fail_before_execution() {
             cmd.arg("--secret-env").arg(binding);
         }
         let out = cmd
-            .args(["--", "/usr/bin/touch"])
+            .args(["--", "touch"])
             .arg(&marker)
             .env("HOME", &home)
             .env("GUESTPASS_DEV", "1")
@@ -450,7 +450,7 @@ fn invalid_secret_sources_and_ambiguous_commands_fail_before_execution() {
     std::fs::write(&source, "OpaqueTestSecret2468").unwrap();
     for extra in [
         vec!["--read", "private-password"],
-        vec!["--run-json", "[\"/usr/bin/true\"]"],
+        vec!["--run-json", "[\"true\"]"],
     ] {
         let out = Command::new(GUESTPASS)
             .arg("expose")
@@ -460,7 +460,7 @@ fn invalid_secret_sources_and_ambiguous_commands_fail_before_execution() {
                 "--secret-env",
                 &binding,
                 "--run-json",
-                "[\"/usr/bin/true\"]",
+                "[\"true\"]",
             ])
             .args(extra)
             .arg("--control-file")
@@ -498,4 +498,62 @@ fn the_redaction_fixture_never_emits_an_unexpected_credential() {
             .contains("expected the public host-login test credential")
     );
     assert!(!dir.path().join("notes.txt").exists());
+}
+
+#[test]
+#[ignore = "requires Seatbelt"]
+fn granted_secrets_cannot_enter_command_metadata() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let project = home.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let source = home.join("credential");
+    std::fs::write(&source, "a\"b").unwrap();
+    std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o600)).unwrap();
+    for argument in ["a\"b", r#"a\"b"#, "a%22b"] {
+        let out = Command::new(GUESTPASS)
+            .args(["dev", "sandbox-run", "--project"])
+            .arg(&project)
+            .arg("--secret-env")
+            .arg(format!("PGPASSWORD={}", source.display()))
+            .args(["--", "echo", argument])
+            .env("HOME", &home)
+            .env("GUESTPASS_DEV", "1")
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            error.contains("command metadata contains a granted secret"),
+            "{error}"
+        );
+        assert!(!error.contains(argument));
+    }
+    let owner = home.join("owner.json");
+    let record = home.join("record.json");
+    let out = Command::new(GUESTPASS)
+        .arg("expose")
+        .arg(&project)
+        .args([
+            "--no-auto",
+            "--run-json",
+            &json!(["echo", "a\"b"]).to_string(),
+        ])
+        .arg("--secret-env")
+        .arg(format!("PGPASSWORD={}", source.display()))
+        .arg("--control-file")
+        .arg(&owner)
+        .arg("--evidence")
+        .arg(&record)
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    assert!(!owner.exists() && !record.exists());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("command metadata contains a granted secret")
+    );
 }

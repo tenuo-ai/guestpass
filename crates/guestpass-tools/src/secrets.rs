@@ -282,10 +282,18 @@ impl SecretValues {
         if value.is_empty() || value.len() > 16_384 {
             return Err("secret values must contain 1 to 16384 bytes".into());
         }
-        let index = self.labels.len();
-        self.labels.push((label.to_owned(), Strength::Credential));
-        self.sources.push("command grant".into());
-        for form in std::iter::once(value.to_owned()).chain(forms(value)) {
+        let mut new_owner = None;
+        for form in forms_with_minimum(value, 1) {
+            if let Some(index) = self.forms.iter().position(|existing| existing == &form) {
+                self.labels[self.owner[index]].1 = Strength::Credential;
+                continue;
+            }
+            let index = *new_owner.get_or_insert_with(|| {
+                let index = self.labels.len();
+                self.labels.push((label.to_owned(), Strength::Credential));
+                self.sources.push("command grant".into());
+                index
+            });
             self.forms.push(form);
             self.owner.push(index);
         }
@@ -327,32 +335,27 @@ impl SecretValues {
     /// As [`SecretValues::scrub`], with where each mark it left begins, in
     /// bytes and in order.
     pub fn scrub_marked(&self, text: &str, cut: bool) -> (Scrubbed, Vec<usize>) {
-        let mut spans: Vec<(usize, usize)> = match &self.matcher {
-            Some(ac) => ac
-                .find_overlapping_iter(text)
-                .map(|m| (m.start(), m.end()))
-                .collect(),
-            None => Vec::new(),
-        };
-        if cut && let Some(start) = self.dangling(text) {
-            spans.push((start, text.len()));
-        }
-        if spans.is_empty() {
-            return (
-                Scrubbed {
-                    text: text.to_string(),
-                    count: 0,
-                },
-                Vec::new(),
-            );
-        }
-        spans.sort_unstable();
+        // Standard Aho-Corasick traversal reports matches in end-position
+        // order. Merge as they arrive instead of allocating one span for every
+        // overlapping match (especially repeated one-byte credentials).
         let mut merged: Vec<(usize, usize)> = Vec::new();
-        for (s, e) in spans {
-            match merged.last_mut() {
-                Some(last) if s <= last.1 => last.1 = last.1.max(e),
-                _ => merged.push((s, e)),
+        let mut add = |mut start: usize, end: usize| {
+            while let Some(&(previous_start, previous_end)) = merged.last() {
+                if previous_end < start {
+                    break;
+                }
+                start = start.min(previous_start);
+                merged.pop();
             }
+            merged.push((start, end));
+        };
+        if let Some(ac) = &self.matcher {
+            for m in ac.find_overlapping_iter(text) {
+                add(m.start(), m.end());
+            }
+        }
+        if cut && let Some(start) = self.dangling(text) {
+            add(start, text.len());
         }
         let mut out = String::with_capacity(text.len());
         let mut marks = Vec::with_capacity(merged.len());
@@ -396,12 +399,10 @@ impl SecretValues {
         let Some(ac) = &self.matcher else {
             return Vec::new();
         };
-        let mut owners: Vec<usize> = ac
+        let owners: std::collections::BTreeSet<usize> = ac
             .find_overlapping_iter(text)
             .map(|m| self.owner[m.pattern().as_usize()])
             .collect();
-        owners.sort_unstable();
-        owners.dedup();
         owners.iter().map(|&o| self.labels[o].0.as_str()).collect()
     }
 
@@ -1520,6 +1521,10 @@ fn base64_text(s: &str) -> Option<String> {
 /// offset (it may sit anywhere inside a longer encoded blob), URL-encoded,
 /// JSON-escaped, and each line of a multi-line value.
 fn forms(value: &str) -> Vec<String> {
+    forms_with_minimum(value, MIN_CREDENTIAL_CHARS)
+}
+
+fn forms_with_minimum(value: &str, minimum: usize) -> Vec<String> {
     let mut out = vec![value.to_string()];
     let bytes = value.as_bytes();
     for shift in 0..3 {
@@ -1567,7 +1572,7 @@ fn forms(value: &str) -> Vec<String> {
                 .map(String::from),
         );
     }
-    out.retain(|f| f.chars().count() >= MIN_CREDENTIAL_CHARS);
+    out.retain(|f| f.chars().count() >= minimum);
     out.sort();
     out.dedup();
     out
@@ -2076,6 +2081,27 @@ mod tests {
         let s = SecretValues::load(&project, &home, Vec::new(), Vec::new()).values;
         assert!(s.in_name("cache-Zq8vL2mN4pR7sT1w.json"));
         assert!(!s.in_name("Kq2Lm9Zp.txt"));
+    }
+
+    #[test]
+    fn explicit_short_values_are_escaped_and_patterns_are_reused() {
+        let mut values = SecretValues::default();
+        values.register_explicit("one", "a\"b").unwrap();
+        for encoded in [r#"a\"b"#, "a%22b", "a%22b".to_lowercase().as_str()] {
+            assert_eq!(values.scrub(encoded, false).text, "[redacted]");
+        }
+        let count = values.forms.len();
+        values.register_explicit("two", "a\"b").unwrap();
+        assert_eq!(values.forms.len(), count);
+        let mut repeated = SecretValues::default();
+        for _ in 0..32 {
+            repeated.register_explicit("duplicate", "x").unwrap();
+        }
+        assert_eq!(repeated.forms, ["x"]);
+        assert_eq!(
+            repeated.scrub(&"x".repeat(16 * 1024 * 1024), false).text,
+            "[redacted]"
+        );
     }
 
     #[test]

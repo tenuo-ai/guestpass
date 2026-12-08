@@ -125,6 +125,18 @@ impl CommandGrants {
                 secret_env: environment.keys().cloned().collect(),
             });
         }
+        // Metadata is signed and displayed without output redaction. Check
+        // every serialized field, including JSON/URL forms, before publishing.
+        let mut explicit = guestpass_tools::secrets::SecretValues::default();
+        for value in environment.values() {
+            explicit
+                .register_explicit("command secret", value)
+                .map_err(anyhow::Error::msg)?;
+        }
+        ensure!(
+            !contains_credential(&serde_json::to_value(&*target)?, &explicit),
+            "command metadata contains a granted secret; pass it only through its secret environment binding"
+        );
         let grant = HostGrant::new(target.clone(), reach, files, environment);
         grant
             .register(Arc::make_mut(&mut ctx.secrets))
@@ -139,6 +151,20 @@ impl CommandGrants {
         );
         ctx.host_grant = Some(Arc::new(grant));
         Ok(())
+    }
+}
+
+fn contains_credential(
+    value: &serde_json::Value,
+    secrets: &guestpass_tools::secrets::SecretValues,
+) -> bool {
+    match value {
+        serde_json::Value::String(text) => secrets.in_name(text),
+        serde_json::Value::Array(values) => values.iter().any(|v| contains_credential(v, secrets)),
+        serde_json::Value::Object(values) => values
+            .iter()
+            .any(|(k, v)| secrets.in_name(k) || contains_credential(v, secrets)),
+        value => secrets.in_name(&value.to_string()),
     }
 }
 
