@@ -239,6 +239,10 @@ A command can read more of the project than the files you listed, and on macOS i
 
 **Output** passes through redaction of known secret formats before it leaves your machine. Redaction lowers the risk. It does not catch every secret, so share files you are comfortable sending.
 
+## Share Postgres tools
+
+For host-authenticated schema inspection and bounded read-only queries, configure the built-in `postgres-tools` connector through `--upstreams`. It uses a fixed database and restricted role, and keeps the password out of the guest process. A database on another machine requires verified TLS. A database on this machine, such as one in Docker on `localhost`, connects without TLS unless you give `--ca-file`. See [Postgres setup and limits](postgres-support.md).
+
 ## Share GitHub tools for one repository
 
 A guest can read one GitHub repository, or one pull request of it, through your own GitHub sign-in, without getting that sign-in:
