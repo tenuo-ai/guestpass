@@ -94,6 +94,9 @@ final class GuestpassController: ObservableObject {
     private var externalSessionMisses: Int = 0
     private var autoInviteWebGuest: Bool = false
     private var sessionUsesWebBridge: Bool = false
+    private var activeSessionPresetSpec: PresetSpec?
+    private var activeSessionProjectPath: String?
+    private var activeSessionUpstreamsData: Data?
     private var copiedFeedbackTask: Task<Void, Never>?
 
     private var pairProcess: Process?
@@ -856,10 +859,21 @@ final class GuestpassController: ObservableObject {
 
     /// Starts a preset with `--via https://guest.tenuo.ai` and copies a ready-to-send
     /// 15-minute browser link directly to the clipboard. If the preset is already
-    /// running with the web bridge, issues a fresh one-shot invitation on the live
-    /// session without restarting `guestpass expose`.
+    /// running with the web bridge and its configuration matches what was launched,
+    /// issues a fresh one-shot invitation on the live session without restarting.
     func sharePresetViaWeb(_ item: PresetItem) {
-        if activePresetId == item.id, sessionUsesWebBridge, sessionState?.closed != true, let desc = controlDescriptor {
+        let currentProject = item.isNamed ? item.spec.projectPath : item.key
+        let currentUpstreamsData = item.spec.upstreams.flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }
+        let configMatches = currentProject != nil
+            && activeSessionPresetSpec == item.spec
+            && activeSessionProjectPath == currentProject
+            && activeSessionUpstreamsData == currentUpstreamsData
+        if activePresetId == item.id,
+           sessionUsesWebBridge,
+           sessionState?.closed != true,
+           configMatches,
+           let desc = controlDescriptor
+        {
             let gen = sessionGeneration
             copiedFeedbackTask?.cancel()
             copiedFeedbackTask = nil
@@ -961,6 +975,9 @@ final class GuestpassController: ObservableObject {
         sharedWebLink = nil
         autoInviteWebGuest = viaWebBridge
         sessionUsesWebBridge = viaWebBridge
+        activeSessionPresetSpec = preset.spec
+        activeSessionProjectPath = project
+        activeSessionUpstreamsData = preset.spec.upstreams.flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }
         if viaWebBridge {
             isCreatingWebLinkForPresetId = preset.id
         }
@@ -1025,6 +1042,9 @@ final class GuestpassController: ObservableObject {
                 self.isStartingSession = false
                 self.isCreatingWebLinkForPresetId = nil
                 self.sessionUsesWebBridge = false
+                self.activeSessionPresetSpec = nil
+                self.activeSessionProjectPath = nil
+                self.activeSessionUpstreamsData = nil
                 self.exposeProcess = nil
                 self.controlDescriptor = nil
                 self.controlFilePath = nil
@@ -1051,6 +1071,9 @@ final class GuestpassController: ObservableObject {
             isStartingSession = false
             isCreatingWebLinkForPresetId = nil
             sessionUsesWebBridge = false
+            activeSessionPresetSpec = nil
+            activeSessionProjectPath = nil
+            activeSessionUpstreamsData = nil
             sessionError = "Failed to start guestpass expose: \(error.localizedDescription)"
         }
     }
@@ -1493,6 +1516,9 @@ final class GuestpassController: ObservableObject {
         copiedFeedbackTask = nil
         autoInviteWebGuest = false
         sessionUsesWebBridge = false
+        activeSessionPresetSpec = nil
+        activeSessionProjectPath = nil
+        activeSessionUpstreamsData = nil
         controlDescriptor = nil
         controlFilePath = nil
         exposeProcess = nil
