@@ -2963,8 +2963,7 @@ impl Drop for ListeningLock {
 }
 
 pub(super) fn http_client_builder() -> reqwest::ClientBuilder {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    reqwest::Client::builder()
+    guestpass_github::http_client_builder()
 }
 
 /// Serves one connection, for a web server with a proxy or a browser in

@@ -51,8 +51,7 @@ impl FederationConfig {
 
 impl ModelAuth {
     pub fn github_federation() -> Result<Self> {
-        guestpass_github::http_client()?;
-        let client = reqwest::Client::builder()
+        let client = guestpass_github::http_client_builder()
             .timeout(Duration::from_secs(30))
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
