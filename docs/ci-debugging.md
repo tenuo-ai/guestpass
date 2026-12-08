@@ -87,7 +87,7 @@ jobs:
 
       - name: Hold runner on failure
         if: failure()
-        uses: tenuo-ai/guestpass/actions/hold@COMMIT_OF_A_RELEASE
+        uses: tenuo-ai/guestpass/actions/hold@da3fb2b47693ffd364edbedb4eab80d206858488 # v0.1.12
         with:
           admit: ${{ vars.GUESTPASS_KEY }}
           read: |
