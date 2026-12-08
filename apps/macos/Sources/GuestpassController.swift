@@ -857,17 +857,39 @@ final class GuestpassController: ObservableObject {
         }
     }
 
+    private func readUpstreamsData(_ rawPath: String, projectPath: String) -> Data? {
+        let expanded = (rawPath as NSString).expandingTildeInPath
+        let url: URL = expanded.hasPrefix("/")
+            ? URL(fileURLWithPath: expanded)
+            : URL(fileURLWithPath: projectPath, isDirectory: true).appendingPathComponent(expanded)
+        return try? Data(contentsOf: url)
+    }
+
+    private func upstreamsMatch(for spec: PresetSpec, projectPath: String) -> Bool {
+        guard let rawPath = spec.upstreams else {
+            return activeSessionPresetSpec?.upstreams == nil && activeSessionUpstreamsData == nil
+        }
+        guard let launched = activeSessionUpstreamsData,
+              let current = readUpstreamsData(rawPath, projectPath: projectPath)
+        else {
+            return false
+        }
+        return launched == current
+    }
+
     /// Starts a preset with `--via https://guest.tenuo.ai` and copies a ready-to-send
     /// 15-minute browser link directly to the clipboard. If the preset is already
     /// running with the web bridge and its configuration matches what was launched,
     /// issues a fresh one-shot invitation on the live session without restarting.
     func sharePresetViaWeb(_ item: PresetItem) {
-        let currentProject = item.isNamed ? item.spec.projectPath : item.key
-        let currentUpstreamsData = item.spec.upstreams.flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }
-        let configMatches = currentProject != nil
-            && activeSessionPresetSpec == item.spec
-            && activeSessionProjectPath == currentProject
-            && activeSessionUpstreamsData == currentUpstreamsData
+        let currentProject: String? = item.isNamed
+            ? (item.spec.projectPath ?? (activePresetId == item.id ? activeSessionProjectPath : nil))
+            : item.key
+        let configMatches = currentProject.map { project in
+            activeSessionPresetSpec == item.spec
+                && activeSessionProjectPath == project
+                && upstreamsMatch(for: item.spec, projectPath: project)
+        } ?? false
         if activePresetId == item.id,
            sessionUsesWebBridge,
            sessionState?.closed != true,
@@ -977,7 +999,7 @@ final class GuestpassController: ObservableObject {
         sessionUsesWebBridge = viaWebBridge
         activeSessionPresetSpec = preset.spec
         activeSessionProjectPath = project
-        activeSessionUpstreamsData = preset.spec.upstreams.flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }
+        activeSessionUpstreamsData = preset.spec.upstreams.flatMap { readUpstreamsData($0, projectPath: project) }
         if viaWebBridge {
             isCreatingWebLinkForPresetId = preset.id
         }
