@@ -169,6 +169,7 @@ struct SessionState: Decodable {
     let deadline: UInt64
     let closed: Bool
     let manifest: SessionManifest?
+    let never: NeverShareState?
     let request: IncomingRequest?
     let pending: [PendingGuest]
     let asking: [AskingCall]
@@ -177,9 +178,13 @@ struct SessionState: Decodable {
     let evidencePath: String?
 
     enum CodingKeys: String, CodingKey {
-        case session, root, deadline, closed, manifest, request, pending, asking, grants, events
+        case session, root, deadline, closed, manifest, never, request, pending, asking, grants, events
         case evidencePath = "evidence_path"
     }
+}
+
+struct NeverShareState: Decodable {
+    let items: [UInt32]?
 }
 
 /// Request metadata surfaced in `/state` when a session is started with

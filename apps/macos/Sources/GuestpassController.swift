@@ -878,6 +878,20 @@ final class GuestpassController: ObservableObject {
         return launched == current
     }
 
+    private func fetchSessionState(_ desc: ControlDescriptor) async -> SessionState? {
+        guard let url = URL(string: desc.url)?.appendingPathComponent("state") else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.setValue("Bearer \(desc.token)", forHTTPHeaderField: "Authorization")
+        req.timeoutInterval = 3
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse,
+              http.statusCode == 200,
+              let state = try? JSONDecoder().decode(SessionState.self, from: data)
+        else { return nil }
+        return state
+    }
+
     /// Starts a preset with `--via https://guest.tenuo.ai` and copies a ready-to-send
     /// 15-minute browser link directly to the clipboard. If the preset is already
     /// running with the web bridge and its configuration matches what was launched,
@@ -895,8 +909,6 @@ final class GuestpassController: ObservableObject {
            sessionUsesWebBridge,
            sessionState?.closed != true,
            configMatches,
-           let initialItemIds = activeSessionInitialItemIds,
-           !initialItemIds.isEmpty,
            let desc = controlDescriptor
         {
             let gen = sessionGeneration
@@ -905,11 +917,39 @@ final class GuestpassController: ObservableObject {
             copiedWebLinkPresetId = nil
             isCreatingWebLinkForPresetId = item.id
             Task {
+                guard let freshState = await fetchSessionState(desc) else {
+                    guard gen == sessionGeneration else { return }
+                    if isCreatingWebLinkForPresetId == item.id {
+                        isCreatingWebLinkForPresetId = nil
+                    }
+                    sessionError = "Could not inspect the active session. Try Copy Web Link again."
+                    return
+                }
+                guard gen == sessionGeneration else { return }
+                if freshState.closed {
+                    if isCreatingWebLinkForPresetId == item.id {
+                        isCreatingWebLinkForPresetId = nil
+                    }
+                    startSession(preset: item, viaWebBridge: true)
+                    return
+                }
+                if activeSessionInitialItemIds == nil {
+                    activeSessionInitialItemIds = freshState.manifest?.items.map(\.id)
+                }
+                let excluded = Set(freshState.never?.items ?? [])
+                let shareableIds = (activeSessionInitialItemIds ?? []).filter { !excluded.contains($0) }
+                guard !shareableIds.isEmpty else {
+                    if isCreatingWebLinkForPresetId == item.id {
+                        isCreatingWebLinkForPresetId = nil
+                    }
+                    sessionError = "No shareable items remain in this preset after never-share exclusions."
+                    return
+                }
                 await createAndCopyWebLink(
                     desc,
                     presetId: item.id,
                     generation: gen,
-                    itemIds: initialItemIds
+                    itemIds: shareableIds
                 )
             }
             return
@@ -1346,6 +1386,13 @@ final class GuestpassController: ObservableObject {
             if autoInviteWebGuest {
                 autoInviteWebGuest = false
                 let presetId = activePresetId ?? ""
+                if activeSessionInitialItemIds == nil,
+                   let initialState = await fetchSessionState(desc),
+                   generation == sessionGeneration,
+                   self.controlFilePath == controlPath
+                {
+                    activeSessionInitialItemIds = initialState.manifest?.items.map(\.id)
+                }
                 await createAndCopyWebLink(desc, presetId: presetId, generation: generation)
             }
         }
