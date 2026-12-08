@@ -859,7 +859,7 @@ final class GuestpassController: ObservableObject {
     /// running with the web bridge, issues a fresh one-shot invitation on the live
     /// session without restarting `guestpass expose`.
     func sharePresetViaWeb(_ item: PresetItem) {
-        if activePresetId == item.id, sessionUsesWebBridge, let desc = controlDescriptor {
+        if activePresetId == item.id, sessionUsesWebBridge, sessionState?.closed != true, let desc = controlDescriptor {
             let gen = sessionGeneration
             copiedFeedbackTask?.cancel()
             copiedFeedbackTask = nil
@@ -1555,6 +1555,8 @@ final class GuestpassController: ObservableObject {
     }
 
     func cleanupBeforeQuit() {
+        sessionGeneration += 1
+        shutdownTask?.cancel()
         sessionDiscoveryTimer?.invalidate()
         pollTimer?.invalidate()
         countdownTimer?.invalidate()
