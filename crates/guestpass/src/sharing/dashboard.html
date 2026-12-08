@@ -494,6 +494,8 @@ async function action(op,id,extra={}){try{const r=await api('/action',{op,id,...
 function button(parent,label,op,id,cls){const b=text(parent,'button',label,cls);b.dataset.key=op+':'+id;b.onclick=()=>action(op,id).catch(()=>{});return b}
 function disclose(parent,key,summary,cls){const d=text(parent,'details','',cls);d.dataset.key=key;d.open=opened.has(key);d.ontoggle=()=>{d.open?opened.add(key):opened.delete(key)};text(d,'summary',summary);return d}
 function minutes(t){return Math.max(0,Math.ceil((t-Date.now()/1000)/60))}
+// The note under Create guestpass: how long the link and the access can last, both at most until the session ends.
+function goNote(){const asked=Number(el('minutes').value)||15,left=state?minutes(state.deadline):Infinity;el('go-note').textContent='The link works for up to '+Math.min(15,left)+' min. Access lasts up to '+Math.min(asked,left)+' min from when it is opened.'+(state&&left<Math.max(15,asked)?' Your session ends at '+clock(state.deadline)+'.':'')}
 function left(t){const m=minutes(t);return m>=120?Math.round(m/60)+' h left':m+' min left'}
 function clock(t){return new Date(t*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}
 function clockSeconds(t){return new Date(t*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'})}
@@ -568,7 +570,7 @@ async function addRun(payload,label){setAddStatus('');try{const r=await api('/ac
 function renderEvents(){const box=el('events');box.replaceChildren();const all=activity();const rows=all.filter(r=>eventFilter==='all'?true:eventFilter==='calls'?r.isCall:(r.bad||r.refusal));if(!rows.length){text(box,'p',all.length?'No matching entries for this filter.':'No activity yet.','empty');return}for(const r of rows){const row=text(box,'div','','row'+(r.quiet?' quiet':''));text(row,'span',clockSeconds(r.time),'when');text(row,'span',r.line);text(row,'span',r.result||'','result'+(r.bad?' bad':''));if(r.details){const d=disclose(row,'call:'+r.sequence,'Arguments');text(d,'pre',JSON.stringify(r.details,null,2))}}}
 function syncPresets(containerId,inputId){const input=el(inputId),max=Number(input.max)||1440,cur=Number(input.value);for(const b of el(containerId).querySelectorAll('button[data-min]')){const m=Number(b.dataset.min);b.disabled=m>max;b.classList.toggle('active',cur===m)}}
 function wirePresets(containerId,inputId){const input=el(inputId);for(const b of el(containerId).querySelectorAll('button[data-min]')){b.onclick=()=>{input.value=b.dataset.min;syncPresets(containerId,inputId)}}input.addEventListener('input',()=>syncPresets(containerId,inputId));syncPresets(containerId,inputId)}
-function renderGatewayTrust(origin,data){renderTrustBody(origin,data);const box=el('gateway-trust'),warn=!box.hidden&&el('trust-pill').classList.contains('waiting');(warn?el('trust-slot'):el('session-details')).insertBefore(box,warn?null:el('storage-box'))}
+function renderGatewayTrust(origin,data){renderTrustBody(origin,data);const box=el('gateway-trust'),warn=!box.hidden&&(el('trust-pill').classList.contains('waiting')||!!(origin&&data&&!data.reachable));(warn?el('trust-slot'):el('session-details')).insertBefore(box,warn?null:el('storage-box'))}
 function renderTrustBody(origin,data){
   if(DEMO&&!origin){el('gateway-trust').hidden=true;return}
   const box=el('gateway-trust'),tag=el('trust-tag'),orig=el('trust-origin'),pill=el('trust-pill'),body=el('trust-body');
@@ -690,7 +692,7 @@ async function loadHistory(){
 }
 let asked=0,shownAnswer=0;
 async function refresh(){const mine=++asked;const answer=await api('/state');if(mine<shownAnswer)return;shownAnswer=mine;state=answer;
-renderNever();
+renderNever();goNote();
 // The project folder for this session, shown in the header and file picker.
 if(state.project&&state.project.root){el('where').textContent='YOUR SESSION · '+state.project.root;if(state.project.name&&!DEMO)el('title').textContent=state.project.name;const note=el('root-note');note.hidden=false;note.replaceChildren();text(note,'span','Files are picked from ');text(note,'code',state.project.root);text(note,'span','. Nothing outside this folder can be added here. To share files from another folder, end this session and run guestpass expose there.')}el('offline').textContent='';items=new Map(state.manifest.items.map(i=>[i.id,i]));summary();
 if(state.evidence_path){el('storage-box').hidden=false;el('evidence-path').textContent=state.evidence_path}
@@ -701,7 +703,7 @@ const gwCached=primaryGw?gatewayInfoCache.get(primaryGw):null;
 if(gwKey!==gatewayInfoKey||(primaryGw&&(!gwCached||Date.now()>=gwCached.expiresAt))){gatewayInfoKey=gwKey;ensureGatewayInfo(primaryGw,true)}
 if(!historyLoaded)loadHistory();
 el('pilot').textContent=state.single_guest?'Support session for one application. One guest, and their guestpass cannot be passed on. After a restart, start a new session.':'';
-if(state.single_guest){el('depth').value='0';el('depth').disabled=true;el('invite').disabled=state.invitation_used;const field=el('minutes'),most=Math.max(1,minutes(state.deadline));field.max=most;if(Number(field.value)>most)field.value=most;syncPresets('duration-presets','minutes');const cfield=el('change-minutes');cfield.max=most;if(el('change').open&&Number(cfield.value)>most)cfield.value=most;syncPresets('change-duration-presets','change-minutes')}
+if(state.single_guest){el('depth').value='0';el('depth').disabled=true;el('invite').disabled=state.invitation_used;const field=el('minutes'),most=Math.max(1,minutes(state.deadline));field.max=most;if(Number(field.value)>most)field.value=most;syncPresets('duration-presets','minutes');goNote();const cfield=el('change-minutes');cfield.max=most;if(el('change').open&&Number(cfield.value)>most)cfield.value=most;syncPresets('change-duration-presets','change-minutes')}
 if(state.request){const q=state.request;el('share-step').textContent=q.trusted_label?'REQUEST · KNOWN KEY ('+q.trusted_label+')':'REQUEST';el('share-title').textContent=q.name+' asked for a guestpass';const custodyInfo=q.self_held?'Self-held key: direct P2P session (the bridge never holds this key or sees tool calls).':'Bridge-custodied request through '+q.gateway+'.';const trustInfo=q.trusted_label?' Key matches your trusted entry "'+q.trusted_label+'".':' The name is self-reported and unverified: continue only if you expect this request.';const wantInfo=q.want?' Requested hint: '+q.want+'.':'';el('share-lede').textContent=q.grant?'Approved. '+(q.self_held?'Their CLI received the direct P2P ticket.':'Their page now shows the guestpass.')+' You can end it under Who has access at any time.':custodyInfo+trustInfo+wantInfo+' Tick what they may use, set how long, and approve. Nothing is shared before that.';for(const id of ['name-row','more-options','invite-only','invite','go-note'])el(id).hidden=true;el('fulfil').hidden=false;el('fulfil').disabled=!!q.grant||approving;el('fulfil').textContent=q.grant?'Approved':q.undelivered?'Send the approval again':'Approve this request'}
 const canAdd=!!state.can_add_items&&!ended;
 // The never-share list only narrows, so it stays within reach where nothing can be added. A support session offers no files or commands for it to cover.
@@ -756,7 +758,7 @@ el('all').onclick=()=>{const boxes=[...el('items').querySelectorAll('.item-block
 for(const id of ['name','minutes']){el(id).addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();(el('fulfil').hidden?el('invite'):el('fulfil')).click()}})}
 for(const b of el('event-filters').querySelectorAll('button[data-filter]')){b.onclick=()=>{eventFilter=b.dataset.filter;for(const x of el('event-filters').querySelectorAll('button[data-filter]'))x.setAttribute('aria-pressed',String(x===b));if(state)renderEvents()}}
 wirePresets('duration-presets','minutes');
-const goNote=()=>{el('go-note').textContent='The link works for 15 min. Access lasts '+(Number(el('minutes').value)||15)+' min from when it is opened.'};el('minutes').addEventListener('input',goNote);for(const b of el('duration-presets').querySelectorAll('button'))b.addEventListener('click',goNote);
+el('minutes').addEventListener('input',goNote);for(const b of el('duration-presets').querySelectorAll('button'))b.addEventListener('click',goNote);
 if(DEMO){el('title').textContent='Sample project';el('share-title').textContent='Make a guestpass for the agent';el('share-lede').textContent='Pick what the agent may use. Nothing is shared until you approve it.';el('name-row').firstChild.textContent="Agent's name ";el('name').placeholder='my-agent';el('more-options').hidden=true;el('access-note').textContent='Ending access stops the agent\'s next call. It does not undo what was already read or run.'}
 wirePresets('change-duration-presets','change-minutes');
 // The pass shows what was just made: who for, what it gives, how long, and how to send it.
