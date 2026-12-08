@@ -1207,7 +1207,7 @@ dependencies = [
 
 [[package]]
 name = "guestpass-authz"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "guestpass-manifest",
  "serde_jcs",
@@ -1219,7 +1219,7 @@ dependencies = [
 
 [[package]]
 name = "guestpass-claims"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "data-encoding",
  "jsonwebtoken",
@@ -1251,7 +1251,7 @@ dependencies = [
 
 [[package]]
 name = "guestpass-manifest"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "serde",
  "serde_jcs",
@@ -1262,7 +1262,7 @@ dependencies = [
 
 [[package]]
 name = "guestpass-policy"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "globset",
  "guestpass-manifest",
@@ -1276,7 +1276,7 @@ dependencies = [
 
 [[package]]
 name = "guestpass-proto"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "data-encoding",
  "thiserror 2.0.21",
@@ -1284,7 +1284,7 @@ dependencies = [
 
 [[package]]
 name = "guestpass-sandbox"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "globset",
  "landlock",
@@ -1297,7 +1297,7 @@ dependencies = [
 
 [[package]]
 name = "guestpass-session"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "anyhow",
  "data-encoding",
@@ -1321,7 +1321,7 @@ dependencies = [
 
 [[package]]
 name = "guestpass-tools"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "aho-corasick",
  "data-encoding",
