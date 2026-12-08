@@ -25,6 +25,8 @@ const SCHEMA_SQL: &str = "SELECT table_schema, table_name, column_name, data_typ
 #[derive(Args)]
 pub struct Postgres {
     /// Database hostname. TLS verifies this name; addresses are resolved once.
+    /// A database on this machine (localhost or 127.0.0.1) connects without
+    /// TLS unless --ca-file is given.
     #[arg(long)]
     host: String,
     #[arg(long, default_value_t = 5432)]
@@ -39,6 +41,7 @@ pub struct Postgres {
     #[arg(long)]
     password_file: PathBuf,
     /// PEM trust roots for a private server. Uses public roots when omitted.
+    /// With a local database, giving this turns TLS on.
     #[arg(long)]
     ca_file: Option<PathBuf>,
     #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..=30))]
@@ -124,7 +127,7 @@ impl Connector {
                 && !args.host.is_empty()
                 && !args.host.starts_with('/')
                 && !args.host.contains([',', '\0']),
-            "expected one TCP database hostname"
+            "expected one TCP database hostname or address"
         );
         for value in [&args.host, &args.database, &args.user] {
             ensure!(
@@ -183,14 +186,21 @@ impl Connector {
             !addresses.is_empty() && addresses.len() <= 32,
             "database hostname must resolve to 1..32 addresses"
         );
+        let ssl = ssl_mode(&addresses, args.ca_file.is_some());
         let mut db = Config::new();
         for address in addresses {
             db.host(&args.host).hostaddr(address.ip());
         }
         db.port(args.port).dbname(&args.database).user(&args.user).password(value)
-            .ssl_mode(SslMode::Require).connect_timeout(Duration::from_secs(5))
+            .ssl_mode(ssl).connect_timeout(Duration::from_secs(5))
             .application_name("guestpass-postgres")
             .options(format!("-c default_transaction_read_only=on -c statement_timeout={} -c lock_timeout=1000 -c idle_in_transaction_session_timeout={} -c search_path=pg_catalog,public", args.query_timeout_seconds * 1000, args.query_timeout_seconds * 1000));
+        if ssl == SslMode::Disable {
+            eprintln!(
+                "Postgres: {} is on this machine; connecting without TLS.",
+                args.host
+            );
+        }
         Ok(Self {
             scope: format!(
                 "database {} at {}:{} as {}",
@@ -337,6 +347,17 @@ impl Connector {
         // needed. Failed rollback and interrupted requests remain armed.
         connection_guard.cancel = None;
         Ok(json!({"rows":rows,"truncated":truncated}))
+    }
+}
+
+/// TLS is required unless every address is on this machine and no private CA
+/// was given. A local or Docker-published server usually has no TLS, and no
+/// public certificate can name it, so requiring TLS there could never work.
+fn ssl_mode(addresses: &[std::net::SocketAddr], private_ca: bool) -> SslMode {
+    if !private_ca && addresses.iter().all(|a| a.ip().is_loopback()) {
+        SslMode::Disable
+    } else {
+        SslMode::Require
     }
 }
 
@@ -503,6 +524,21 @@ mod tests {
         let round_trip: Value = serde_json::from_str(&value.to_string()).unwrap();
         assert_eq!(round_trip, value);
         assert!(parse_row(&format!("{}0{}", "[".repeat(66), "]".repeat(66)), 0).is_err());
+    }
+
+    #[test]
+    fn only_a_local_database_without_a_private_ca_skips_tls() {
+        let at = |s: &str| s.parse::<std::net::SocketAddr>().unwrap();
+        let local = [at("127.0.0.1:5432"), at("[::1]:5432")];
+        assert_eq!(ssl_mode(&local, false), SslMode::Disable);
+        assert_eq!(ssl_mode(&local, true), SslMode::Require);
+        for remote in [
+            vec![at("10.0.0.5:5432")],
+            vec![at("127.0.0.1:5432"), at("192.0.2.1:5432")],
+            vec![at("[::ffff:127.0.0.1]:5432")],
+        ] {
+            assert_eq!(ssl_mode(&remote, false), SslMode::Require, "{remote:?}");
+        }
     }
 
     #[test]

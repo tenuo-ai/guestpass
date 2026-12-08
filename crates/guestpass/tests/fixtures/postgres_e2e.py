@@ -100,6 +100,7 @@ def config(**changes):
              "password-file": str(fixture / "password"), "ca-file": str(fixture / "server.crt"),
              "query-timeout-seconds": "3", "max-rows": "3", "max-result-bytes": "1024", "seconds": "120"}
     flags.update(changes)
+    flags = {key: value for key, value in flags.items() if value is not None}
     args = ["postgres-tools"]
     for key, value in flags.items():
         args.extend(["--" + key, str(value)])
@@ -149,6 +150,13 @@ def direct_tests():
     exact = json.loads(precision["result"]["content"][0]["text"], parse_float=str)
     assert exact["rows"][0]["precise"] == "9007199254740993.0", exact
     assert exact["rows"][0]["huge"] == str(10 ** 1000), exact
+    own_tls = "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()"
+    result, error = client.call("postgres_query", {"sql": own_tls})
+    assert not error and result["rows"] == [{"ssl": True}], result
+    # A database on this machine without a private CA connects without TLS.
+    local = connector(**{"ca-file": None})
+    result, error = local.call("postgres_query", {"sql": own_tls})
+    assert not error and result["rows"] == [{"ssl": False}], result
     result, error = client.call("postgres_schema", {})
     assert not error and any(row["table_name"] == "sample" for row in result["rows"]), result
     result, error = client.call("postgres_query", {"sql": "SELECT value FROM fixture_values"})
@@ -276,7 +284,10 @@ try:
     wait_for(lambda: admin("SHOW ssl") == "off")
     _, error = connector().call("postgres_query", {"sql": "SELECT 1"})
     assert error, "plaintext downgrade accepted"
-    print("PASS: server without TLS refused")
+    print("PASS: server without TLS refused when a CA is given")
+    result, error = connector(**{"ca-file": None}).call("postgres_query", {"sql": "SELECT 1 AS one"})
+    assert not error and result["rows"] == [{"one": 1}], result
+    print("PASS: local server without TLS reached when no CA is given")
 finally:
     for child in reversed(processes):
         if child.poll() is None:
