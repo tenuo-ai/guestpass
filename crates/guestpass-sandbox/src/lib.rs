@@ -413,7 +413,11 @@ fn wrap_inner(
     };
     let mut env: Vec<(OsString, OsString)> = Vec::new();
     // npm settings without credentials, since `.npmrc` itself is a secret.
-    if let Some(npmrc) = npm_config::write(&policy.project_root, &policy.home, &tmp)? {
+    // Explicit sources may be structured files. Copying selected fields from
+    // an npmrc can expose fragments that whole-value redaction cannot match.
+    if policy.hidden.is_empty()
+        && let Some(npmrc) = npm_config::write(&policy.project_root, &policy.home, &tmp)?
+    {
         env.push((npm_config::USERCONFIG_VAR.into(), npmrc.into_os_string()));
     }
     env.push(("TMPDIR".into(), tmp.into_os_string()));

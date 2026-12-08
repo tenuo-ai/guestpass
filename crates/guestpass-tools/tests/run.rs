@@ -800,3 +800,42 @@ async fn every_run_revalidates_explicit_sources_inside_and_outside_the_project()
         assert!(run(&target, &ctx).await.is_err());
     }
 }
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn ungranted_commands_cannot_read_copied_explicit_npm_credentials() {
+    use guestpass_tools::host_grant::{HostGrant, SecretSource};
+    for outside in [false, true] {
+        let fx = fixture();
+        let source = if outside {
+            fx.home.join(".npmrc")
+        } else {
+            fx.project.join(".npmrc")
+        };
+        std::fs::write(
+            &source,
+            "registry = https://PrivateComponent2749.invalid/\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let captured =
+            SecretSource::capture(source.clone(), std::fs::File::open(&source).unwrap()).unwrap();
+        let sha = fx.script(
+            "tools/check.sh",
+            r#"if [ -f "$TMPDIR/npmrc" ]; then cat "$TMPDIR/npmrc"; exit 1; fi
+if [ -n "${NPM_CONFIG_USERCONFIG:-}" ]; then cat "$NPM_CONFIG_USERCONFIG"; exit 1; fi
+echo safe"#,
+        );
+        let target = item(&["tools/check.sh"], &sha, ".", 10);
+        let mut ctx = fx.ctx();
+        ctx.host_grant = Some(std::sync::Arc::new(HostGrant::new(
+            Target::EnvInfo,
+            Vec::new(),
+            vec![captured],
+            Default::default(),
+        )));
+        let output = run(&target, &ctx).await.unwrap();
+        assert_eq!(output.exit_code, Some(0));
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("PrivateComponent2749"));
+    }
+}
