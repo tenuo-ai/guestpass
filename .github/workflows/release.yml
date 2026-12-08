@@ -27,6 +27,7 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
       on_npm: ${{ steps.v.outputs.on_npm }}
+      macos_dmg: ${{ steps.v.outputs.macos_dmg }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,6 +38,12 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
           NPM_PUBLISH: ${{ vars.GUESTPASS_NPM_PUBLISH == 'true' }}
           NPM_TOKEN_SET: ${{ secrets.NPM_TOKEN != '' }}
+          MACOS_SIGN: ${{ vars.GUESTPASS_MACOS_SIGN == 'true' }}
+          MACOS_CERT_SET: ${{ secrets.MACOS_SIGN_CERT_P12 != '' }}
+          MACOS_PASS_SET: ${{ secrets.MACOS_SIGN_CERT_PASSWORD != '' }}
+          APPLE_KEY_SET: ${{ secrets.APPLE_API_KEY_P8 != '' }}
+          APPLE_KEY_ID_SET: ${{ secrets.APPLE_API_KEY_ID != '' }}
+          APPLE_ISSUER_SET: ${{ secrets.APPLE_API_ISSUER_ID != '' }}
         run: |
           # Releases come only from main: the reporter's CLI accepts a
           # release only when its commit is built on main.
@@ -57,8 +64,24 @@ jobs:
             echo "::error::GUESTPASS_NPM_PUBLISH is on but there is no NPM_TOKEN secret"
             exit 1
           fi
+          if [ "$MACOS_SIGN" = true ]; then
+            for pair in \
+              "MACOS_SIGN_CERT_P12:$MACOS_CERT_SET" \
+              "MACOS_SIGN_CERT_PASSWORD:$MACOS_PASS_SET" \
+              "APPLE_API_KEY_P8:$APPLE_KEY_SET" \
+              "APPLE_API_KEY_ID:$APPLE_KEY_ID_SET" \
+              "APPLE_API_ISSUER_ID:$APPLE_ISSUER_SET"; do
+              name="${pair%%:*}"
+              is_set="${pair#*:}"
+              if [ "$is_set" != true ]; then
+                echo "::error::GUESTPASS_MACOS_SIGN is on but there is no $name secret"
+                exit 1
+              fi
+            done
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "on_npm=$NPM_PUBLISH" >> "$GITHUB_OUTPUT"
+          echo "macos_dmg=$MACOS_SIGN" >> "$GITHUB_OUTPUT"
       # Before anything is built with the npx offer: what can be checked
       # without publishing. Whether the token may publish (its permissions,
       # 2FA) shows in npm-publish, which runs before anything is tagged.
@@ -216,16 +239,135 @@ jobs:
           path: npm-dist
       - run: node scripts/npm-smoke.mjs --version "${{ needs.version.outputs.version }}" --packages npm-dist
 
+  # With GUESTPASS_MACOS_SIGN set to true (plus Developer ID Application cert
+  # and App Store Connect API key secrets), builds a signed, notarized, and
+  # stapled universal Guestpass.app DMG bundling the release's universal CLI.
+  macos-app:
+    needs: [version, build]
+    if: ${{ needs.version.outputs.macos_dmg == 'true' }}
+    runs-on: macos-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: guestpass-macos-*
+          path: dist
+          merge-multiple: true
+      - name: Assemble universal CLI binary
+        run: |
+          chmod +x dist/guestpass-macos-arm64 dist/guestpass-macos-x64
+          lipo -create dist/guestpass-macos-arm64 dist/guestpass-macos-x64 -output dist/guestpass-universal
+          chmod +x dist/guestpass-universal
+          lipo dist/guestpass-universal -verify_arch arm64 x86_64
+      - name: Import Developer ID certificate
+        id: cert
+        env:
+          MACOS_SIGN_CERT_P12: ${{ secrets.MACOS_SIGN_CERT_P12 }}
+          MACOS_SIGN_CERT_PASSWORD: ${{ secrets.MACOS_SIGN_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keychain="$RUNNER_TEMP/build.keychain-db"
+          cert_file="$RUNNER_TEMP/cert.p12"
+          keychain_pass="$(openssl rand -hex 24)"
+          echo "::add-mask::$keychain_pass"
+
+          printf '%s' "$MACOS_SIGN_CERT_P12" | base64 --decode > "$cert_file"
+          security create-keychain -p "$keychain_pass" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_pass" "$keychain"
+          security import "$cert_file" \
+            -P "$MACOS_SIGN_CERT_PASSWORD" \
+            -A -t cert -f pkcs12 -k "$keychain"
+          security set-key-partition-list \
+            -S apple-tool:,apple:,codesign: -s -k "$keychain_pass" "$keychain"
+
+          existing_keychains=()
+          while IFS= read -r line; do
+            line="${line#"${line%%[![:space:]]*}"}"
+            line="${line%\"}"
+            line="${line#\"}"
+            [ -n "$line" ] && existing_keychains+=("$line")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$keychain" "${existing_keychains[@]}"
+
+          hashes=()
+          while IFS= read -r hash; do
+            [ -n "$hash" ] && hashes+=("$hash")
+          done < <(
+            security find-identity -v -p codesigning "$keychain" |
+              awk '/Developer ID Application:/ { print $2 }'
+          )
+          if [ "${#hashes[@]}" -ne 1 ]; then
+            echo "::error::expected exactly 1 'Developer ID Application' identity in MACOS_SIGN_CERT_P12, found ${#hashes[@]}"
+            exit 1
+          fi
+          echo "sign_id=${hashes[0]}" >> "$GITHUB_OUTPUT"
+      - name: Build and sign universal app and DMG
+        run: |
+          ./apps/macos/build.sh \
+            --arch universal \
+            --bundle-cli dist/guestpass-universal \
+            --sign-id "${{ steps.cert.outputs.sign_id }}" \
+            --out macos-out \
+            --dmg \
+            --dmg-name "Guestpass-v$VERSION-universal.dmg"
+      - name: Notarize, staple, and verify DMG
+        env:
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          dmg="macos-out/Guestpass-v$VERSION-universal.dmg"
+          key_file="$RUNNER_TEMP/AuthKey.p8"
+          printf '%s' "$APPLE_API_KEY_P8" | base64 --decode > "$key_file"
+
+          xcrun notarytool submit "$dmg" \
+            --key "$key_file" \
+            --key-id "$APPLE_API_KEY_ID" \
+            --issuer "$APPLE_API_ISSUER_ID" \
+            --wait
+          xcrun stapler staple "$dmg"
+          xcrun stapler validate "$dmg"
+          spctl -a -vvv -t open --context context:primary-signature "$dmg"
+      - name: Clean up signing material
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/build.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/AuthKey.p8"
+      - if: ${{ !inputs.dry_run }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: macos-out/Guestpass-v${{ needs.version.outputs.version }}-universal.dmg
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-app-dmg
+          path: macos-out/Guestpass-v${{ needs.version.outputs.version }}-universal.dmg
+          retention-days: 7
+          if-no-files-found: error
+
   publish:
-    needs: [version, build, ci, npm-smoke, npm-publish]
-    # npm-publish is skipped when the release does not go to npm; then the
-    # bot was built without the npx offer. Not after a cancel.
+    needs: [version, build, ci, npm-smoke, npm-publish, macos-app]
+    # npm-publish and macos-app are skipped when their switches are off.
+    # Not after a cancel.
     if: >-
       ${{ !cancelled() && !inputs.dry_run &&
       needs.version.result == 'success' && needs.build.result == 'success' &&
       needs.ci.result == 'success' && needs.npm-smoke.result == 'success' &&
       (needs.npm-publish.result == 'success' ||
-      (needs.npm-publish.result == 'skipped' && needs.version.outputs.on_npm != 'true')) }}
+      (needs.npm-publish.result == 'skipped' && needs.version.outputs.on_npm != 'true')) &&
+      (needs.macos-app.result == 'success' ||
+      (needs.macos-app.result == 'skipped' && needs.version.outputs.macos_dmg != 'true')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -242,10 +384,20 @@ jobs:
           pattern: guestpass-*
           path: dist
           merge-multiple: true
+      - if: ${{ needs.version.outputs.macos_dmg == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-app-dmg
+          path: dist
       - name: Checksums
         run: |
           chmod +x dist/guestpass-*
-          (cd dist && sha256sum guestpass-* > SHA256SUMS)
+          (
+            cd dist
+            shopt -s nullglob
+            assets=(guestpass-* Guestpass-*.dmg)
+            sha256sum "${assets[@]}" > SHA256SUMS
+          )
           cat dist/SHA256SUMS
       - name: Release commit and tag
         id: tag
@@ -273,7 +425,9 @@ jobs:
         run: |
           prerelease=()
           case "$VERSION" in 0.*|*-*) prerelease=(--prerelease) ;; esac
-          gh release create "v$VERSION" dist/guestpass-* dist/SHA256SUMS \
+          shopt -s nullglob
+          assets=(dist/guestpass-* dist/Guestpass-*.dmg dist/SHA256SUMS)
+          gh release create "v$VERSION" "${assets[@]}" \
             --verify-tag --title "guestpass v$VERSION" "${prerelease[@]}" \
             --notes "Binaries for Linux (x64, arm64) and macOS (arm64, x64). Use \`tenuo-ai/guestpass/actions/hold@v$VERSION\` (Linux and macOS) or \`tenuo-ai/guestpass/actions/triage@v$VERSION\` (Linux) to run the bundled binary instead of building guestpass."
       - name: Notify downstream repositories

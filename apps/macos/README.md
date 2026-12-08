@@ -33,6 +33,18 @@ To create a signed `.dmg` with an Apple Developer ID certificate:
   --dmg
 ```
 
+## Automated notarized DMG in releases
+
+Set repository variable `GUESTPASS_MACOS_SIGN=true` and add these five repository secrets to enable signed, notarized, stapled universal DMG publishing in `.github/workflows/release.yml`:
+
+- `MACOS_SIGN_CERT_P12`: base64-encoded Developer ID Application `.p12` certificate (`base64 -i cert.p12`)
+- `MACOS_SIGN_CERT_PASSWORD`: password protecting the `.p12`
+- `APPLE_API_KEY_P8`: base64-encoded App Store Connect API `.p8` key (`base64 -i AuthKey_XXXXXX.p8`)
+- `APPLE_API_KEY_ID`: App Store Connect API Key ID
+- `APPLE_API_ISSUER_ID`: App Store Connect Issuer ID
+
+When enabled, `release.yml` combines `guestpass-macos-arm64` and `guestpass-macos-x64` into a universal CLI, builds and signs `Guestpass-v<version>-universal.dmg` (signing `Contents/Resources/guestpass`, `Guestpass.app`, and the `.dmg` inside-out with hardened runtime and timestamps), submits it to `xcrun notarytool`, staples and verifies it with `spctl`, attests build provenance, and attaches it (with checksum in `SHA256SUMS`) to the GitHub Release.
+
 
 Run the macOS regression suite with `bash apps/macos/test.sh`. It covers preset validation and locking, bounded MCP initialization, and session-process replacement. Named presets retain their project directory; legacy named presets prompt for a folder before launch.
 
