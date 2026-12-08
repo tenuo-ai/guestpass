@@ -290,3 +290,9 @@ nav a.star:hover { background: var(--ink); color: #fff; text-decoration: none; }
 .tool-result-actions button { padding: 6px 12px; font-size: 12px; gap: 8px; }
 .tool-result pre { margin: 0; }
 .tool-result.is-error pre { border-left: 3px solid var(--accent); background: #fdf3f1; }
+
+/* The helper's pages are for one task: the site menu stays out of the way. */
+.helper header nav a:not([href="/guides"]) { display: none; }
+#ready .heading { flex-direction: row; align-items: center; flex-wrap: wrap; }
+#ready .heading .badge { flex: none; }
+#ready > p.muted:last-child { margin-top: 18px; }
