@@ -39,10 +39,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     @MainActor
     func bringToFront() {
         NSApp.activate(ignoringOtherApps: true)
-        for window in NSApp.windows where window.canBecomeMain {
-            window.makeKeyAndOrderFront(nil)
-            break
-        }
+        // The Guestpass window (scene id "main"), never Settings, which
+        // can also become main once it has been opened.
+        let windows = NSApp.windows.filter { $0.canBecomeMain }
+        let main = windows.first { $0.identifier?.rawValue.hasPrefix("main") == true }
+            ?? windows.first { $0.identifier?.rawValue.localizedCaseInsensitiveContains("settings") != true }
+        main?.makeKeyAndOrderFront(nil)
         controller?.hotkeyFocusTick += 1
     }
 

@@ -355,7 +355,8 @@ struct PopoverView: View {
                         .font(.system(size: 11.5))
                         .focused($searchFocused)
                         .onSubmit {
-                            if let first = filteredPresets.first {
+                            // Turns the first match on; never stops one that is shared.
+                            if let first = filteredPresets.first, controller.activePresetId != first.id {
                                 controller.togglePreset(first)
                             }
                         }
