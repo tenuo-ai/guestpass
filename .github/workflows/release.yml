@@ -340,6 +340,6 @@ jobs:
             npm publish --provenance --access public "$file"
           }
           for p in darwin-arm64 darwin-x64 linux-arm64 linux-x64; do
-            publish "@tenuo/guestpass-$p" "npm-dist/tenuo-guestpass-$p-$VERSION.tgz"
+            publish "@tenuo/guestpass-$p" "./npm-dist/tenuo-guestpass-$p-$VERSION.tgz"
           done
-          publish @tenuo/guestpass "npm-dist/tenuo-guestpass-$VERSION.tgz"
+          publish @tenuo/guestpass "./npm-dist/tenuo-guestpass-$VERSION.tgz"
