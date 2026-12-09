@@ -1195,6 +1195,22 @@ async fn git_runs_without_the_repository_config() {
             );
         }
     }
+    let target = guestpass_tools::pin_run(
+        ["git", "config", "--file", ".git/config.worktree", "--list"]
+            .map(str::to_string)
+            .to_vec(),
+        &fx.project,
+        Some(&path),
+        30,
+        Network::Offline,
+        Default::default(),
+    )
+    .unwrap();
+    let out = run(&target, &ctx).await.unwrap();
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("worktree-planted-token"));
+    if cfg!(target_os = "macos") {
+        assert_ne!(out.exit_code, Some(0));
+    }
 }
 
 /// What prepares a run's view of `.git` runs outside the sandbox, so it
@@ -1294,4 +1310,51 @@ async fn git_view_selects_nested_repository_without_changing_build_environment()
     );
     let target = item(&["tools/env.sh"], &sha, "", 10);
     assert_eq!(run(&target, &ctx).await.unwrap().stdout, b"unset|unset");
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn git_view_directories_are_read_only_to_other_commands() {
+    let fx = fixture();
+    let view = tempfile::Builder::new()
+        .prefix("guestpass-git-")
+        .tempdir()
+        .unwrap();
+    let dir = view.path().canonicalize().unwrap();
+    let owner = fx.home.join("owner-private");
+    std::fs::write(&owner, "untouched").unwrap();
+    std::fs::write(dir.join("HEAD"), "original-head").unwrap();
+    let script = format!(
+        r#"
+if ln -s '{}' '{}/config'; then echo planted; fi
+if echo poison > '{}/HEAD'; then echo overwritten; fi
+if mv '{}' '{}-moved'; then echo renamed; fi
+if rm '{}/HEAD'; then echo removed; fi
+if mkdir '{}-new'; then echo created; fi
+echo finished
+"#,
+        owner.display(),
+        dir.display(),
+        dir.display(),
+        dir.display(),
+        dir.display(),
+        dir.display(),
+        dir.display()
+    );
+    let sha = fx.script("tools/attack-view.sh", &script);
+    let out = run(&item(&["tools/attack-view.sh"], &sha, "", 10), &fx.ctx())
+        .await
+        .unwrap();
+    assert_eq!(
+        out.stdout,
+        b"finished\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(&owner).unwrap(), "untouched");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("HEAD")).unwrap(),
+        "original-head"
+    );
+    assert!(dir.join("config").symlink_metadata().is_err());
 }

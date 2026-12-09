@@ -15,7 +15,7 @@ const ONLINE: &str = include_str!("seatbelt_online.sbpl");
 
 /// Secret names (`deny::is_secret_name`) and `.git` secrets as a regex
 /// over the path below a root. Keep in sync with `deny.rs`.
-const SECRET_NAMES_RE: &str = r"(\.env([._-][^/]*)?|[^/]+\.env|\.envrc|\.dev\.vars|\.secrets?|local\.settings\.json|secrets\.(toml|json|yml|yaml)|[^/]*\.tfvars|credentials[^/]*\.json|client_secret[^/]*\.json|[^/]*\.(pem|key|p12|pfx)|id_(rsa|dsa|ecdsa|ed25519)(_sk)?(\.pub)?|\.npmrc|\.pypirc|\.netrc|pip\.conf|\.vercel|\.wrangler|\.guestpass|\.git/(config|credentials))";
+const SECRET_NAMES_RE: &str = r"(\.env([._-][^/]*)?|[^/]+\.env|\.envrc|\.dev\.vars|\.secrets?|local\.settings\.json|secrets\.(toml|json|yml|yaml)|[^/]*\.tfvars|credentials[^/]*\.json|client_secret[^/]*\.json|[^/]*\.(pem|key|p12|pfx)|id_(rsa|dsa|ecdsa|ed25519)(_sk)?(\.pub)?|\.npmrc|\.pypirc|\.netrc|pip\.conf|\.vercel|\.wrangler|\.guestpass|\.git/(config(\.worktree)?|credentials))";
 
 // Seatbelt has no portable case-insensitive flag. Expand literal words,
 // including every multi-character/Unicode fold used by deny::folded.
@@ -414,6 +414,9 @@ pub(crate) fn profile(
             p.push_str("(allow mach-lookup (global-name \"com.apple.mDNSResponder\"))\n");
         }
     }
+    // Views are prepared by the unsandboxed host and shared read-only with
+    // commands. Protect their names even before creation, across all runs.
+    p.push_str("(deny file-write* (regex #\"(^|/)guestpass-git-[^/]+(/|$)\"))\n");
     Ok(p)
 }
 
@@ -422,6 +425,18 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::secret_names_regex;
     use crate::deny::is_secret_name;
+
+    #[test]
+    fn every_git_secret_has_a_seatbelt_rule() {
+        let re = regex::Regex::new(&format!("^(?:{})$", secret_names_regex())).unwrap();
+        for name in crate::GIT_SECRETS {
+            assert!(re.is_match(&format!(".git/{name}")), "{name}");
+            assert!(
+                re.is_match(&format!(".GIT/{}", name.to_uppercase())),
+                "{name}"
+            );
+        }
+    }
 
     #[test]
     fn the_ports_that_answer_over_loopback_are_read_from_the_table() {

@@ -148,6 +148,7 @@ pub(crate) fn repository(bin: &Path, args: &[String], cwd: &Path, root: &Path) -
 #[derive(Debug)]
 pub(crate) struct GitView {
     dir: PathBuf,
+    handle: std::os::fd::OwnedFd,
 }
 
 impl GitView {
@@ -182,7 +183,16 @@ impl GitView {
             return None;
         }
         let dir = unique_dir()?;
-        let view = GitView { dir };
+        let handle = nix::fcntl::open(
+            &dir,
+            nix::fcntl::OFlag::O_DIRECTORY
+                | nix::fcntl::OFlag::O_NOFOLLOW
+                | nix::fcntl::OFlag::O_RDONLY
+                | nix::fcntl::OFlag::O_CLOEXEC,
+            nix::sys::stat::Mode::empty(),
+        )
+        .ok()?;
+        let view = GitView { dir, handle };
         let settings = (!explicitly_hidden(&real.join("config")))
             .then(|| {
                 let file = guestpass_sandbox::open_command_input(
@@ -196,7 +206,7 @@ impl GitView {
         let config = render(
             &settings.unwrap_or_else(|| vec![("core.repositoryformatversion".into(), "0".into())]),
         );
-        std::fs::write(view.dir.join("config"), config).ok()?;
+        view.write_file(Path::new("config"), config.as_bytes())?;
         for entry in std::fs::read_dir(&real).ok()?.flatten() {
             let name = entry.file_name();
             let text = name.to_string_lossy();
@@ -228,12 +238,29 @@ impl GitView {
                 if bytes.len() > 1024 * 1024 {
                     return None;
                 }
-                std::fs::write(view.dir.join(&name), bytes).ok()?;
+                view.write_file(Path::new(&name), &bytes)?;
             } else {
-                std::os::unix::fs::symlink(entry.path(), view.dir.join(&name)).ok()?;
+                nix::unistd::symlinkat(entry.path().as_path(), &view.handle, Path::new(&name))
+                    .ok()?;
             }
         }
         Some(view)
+    }
+
+    /// Never follow or replace a pre-existing destination, even if another
+    /// process plants one. All writes stay anchored to the held directory.
+    fn write_file(&self, name: &Path, bytes: &[u8]) -> Option<()> {
+        use nix::fcntl::{OFlag, openat};
+        use nix::sys::stat::Mode;
+        use std::io::Write;
+        let fd = openat(
+            &self.handle,
+            name,
+            OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+            Mode::S_IRUSR | Mode::S_IWUSR,
+        )
+        .ok()?;
+        std::fs::File::from(fd).write_all(bytes).ok()
     }
 
     /// What the run's git is given: this folder, and the project as its
@@ -503,6 +530,28 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn destination_symlinks_never_overwrite_owner_files() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = unique_dir().unwrap();
+        let handle = nix::fcntl::open(
+            &dir,
+            nix::fcntl::OFlag::O_DIRECTORY
+                | nix::fcntl::OFlag::O_NOFOLLOW
+                | nix::fcntl::OFlag::O_RDONLY,
+            nix::sys::stat::Mode::empty(),
+        )
+        .unwrap();
+        let view = GitView { dir, handle };
+        let owner = root.path().join("owner");
+        std::fs::write(&owner, "untouched").unwrap();
+        for name in ["config", "HEAD"] {
+            std::os::unix::fs::symlink(&owner, view.dir.join(name)).unwrap();
+            assert!(view.write_file(Path::new(name), b"truncated").is_none());
+            assert_eq!(std::fs::read_to_string(&owner).unwrap(), "untouched");
+        }
     }
 
     #[test]
