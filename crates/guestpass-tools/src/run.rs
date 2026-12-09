@@ -255,7 +255,14 @@ pub async fn run_with_args(
     // symlinks/hardlinks pointing to secret files on disk.
     let supplied = arguments.as_object().ok_or(ParamError::NotAnObject)?;
     for (name, spec) in params {
-        if let ParamSpec::Path { .. } = spec {
+        // An `ident` may hold a `/` (`@scope/pkg`, `tests/unit`), so a
+        // program can take it as a path: it gets the same checks.
+        let looks_like_path = matches!(spec, ParamSpec::Ident)
+            && supplied
+                .get(name)
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|v| v.contains('/'));
+        if matches!(spec, ParamSpec::Path { .. }) || looks_like_path {
             let rel_str = supplied
                 .get(name)
                 .and_then(serde_json::Value::as_str)

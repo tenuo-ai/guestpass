@@ -958,4 +958,51 @@ async fn parameterized_run_resolves_arguments_and_blocks_secret_and_escaped_path
             Err(RunError::OutsideProject(_))
         ));
     }
+
+    // An `ident` holding a `/` is checked like a path: a program can take it as one.
+    let (argv, params) = parse_command_template(&[
+        "tools/echo-args.sh".into(),
+        "1".into(),
+        "x".into(),
+        "{name:ident}".into(),
+    ])
+    .unwrap();
+    let ident_target = pin_run_with_params(
+        argv,
+        params,
+        &fx.project,
+        None,
+        10,
+        Network::Offline,
+        Default::default(),
+    )
+    .unwrap();
+    let out = run_with_args(&ident_target, &json!({"name": "tests/unit.txt"}), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "1|x|hello-from-unit"
+    );
+    #[cfg(unix)]
+    {
+        assert!(matches!(
+            run_with_args(&ident_target, &json!({"name": "tests/link-env.txt"}), &ctx).await,
+            Err(RunError::SecretParam(_))
+        ));
+        assert!(matches!(
+            run_with_args(
+                &ident_target,
+                &json!({"name": "tests/link-never.txt"}),
+                &ctx
+            )
+            .await,
+            Err(RunError::SecretParam(_))
+        ));
+    }
+    // A slash-free ident is not a path, and is not checked as one.
+    assert!(!matches!(
+        run_with_args(&ident_target, &json!({"name": "unit"}), &ctx).await,
+        Err(RunError::SecretParam(_) | RunError::OutsideProject(_))
+    ));
 }

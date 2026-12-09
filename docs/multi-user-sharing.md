@@ -198,7 +198,7 @@ Prefer the address for an agent nobody watches. A request link can be answered b
 | With a guestpass | Not with a guestpass |
 | --- | --- |
 | Read the exact files you listed, up to 16 MiB each and 32,000 characters a call | Read any other file through the file tools |
-| Run the exact commands you listed, with those arguments | Run another command, or the same one with other arguments |
+| Run the commands you listed, with those arguments, or with values inside the [bounds you set](#bounded-command-parameters) | Run another command, or the same one with arguments outside those bounds |
 | Use it until the deadline, or until you revoke it | Use it afterwards, or pass it on unless you allowed that |
 
 **Files** are paths inside the project. Guestpass refuses to offer a file it recognizes as a secret, such as a `.env` file or a private key, under any name that leads to it.

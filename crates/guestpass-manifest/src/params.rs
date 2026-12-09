@@ -69,6 +69,10 @@ pub enum ParamError {
     InvalidSpec { name: String, reason: String },
     #[error("argument at index {0} has more than one template placeholder")]
     MultiplePlaceholders(usize),
+    #[error(
+        "argument at index {index} holds the literal text `{{{name}}}`, which is also a parameter's name; rename the parameter"
+    )]
+    LiteralPlaceholder { index: usize, name: String },
     #[error("command has more than {MAX_PARAMS} template parameters")]
     TooManyParams,
     #[error("parameter `{0}` is declared twice with different constraints")]
@@ -476,7 +480,8 @@ fn parse_spec(name: &str, kind: &str, rest: Option<&str>) -> Result<ParamSpec, P
 
 /// Checks if a `{...}` slice (without the outer braces) is a typed parameter
 /// declaration (`name:kind` or `name:kind:constraint`) for one of the five
-/// recognized kinds. Leaves literal JSON/jq/format braces untouched.
+/// recognized kinds. Leaves literal JSON/jq/format braces untouched, unless
+/// they name a declared parameter, which `parse_command_template` refuses.
 fn split_typed_placeholder(inner: &str) -> Option<(&str, &str, Option<&str>)> {
     let (name, after_name) = inner.split_once(':')?;
     let (kind, rest) = match after_name.split_once(':') {
@@ -531,10 +536,14 @@ pub fn parse_command_template(
     let mut normalized = Vec::with_capacity(argv.len());
     normalized.push(argv[0].clone());
     let mut params: BTreeMap<String, ParamSpec> = BTreeMap::new();
+    // Arguments written without a typed placeholder: a `{name}` in one of
+    // them is the owner's literal text, and must not be filled in.
+    let mut literal = Vec::new();
 
     for (idx, arg) in argv.iter().enumerate().skip(1) {
         let found = find_typed_placeholders(arg);
         if found.is_empty() {
+            literal.push(idx);
             normalized.push(arg.clone());
             continue;
         }
@@ -563,6 +572,14 @@ pub fn parse_command_template(
         out.push('}');
         out.push_str(&arg[end..]);
         normalized.push(out);
+    }
+    for idx in literal {
+        if let Some((_, name, _)) = find_declared_placeholder(&normalized[idx], &params, idx)? {
+            return Err(ParamError::LiteralPlaceholder {
+                index: idx,
+                name: name.to_string(),
+            });
+        }
     }
     if !params.is_empty() {
         validate_template(&normalized, &params)?;
@@ -776,6 +793,23 @@ pub fn format_run_command(argv: &[String], params: &BTreeMap<String, ParamSpec>)
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_literal_placeholder_matching_a_parameter_is_refused() {
+        let err = parse_command_template(&["printf".into(), "{n}".into(), "{n:int:1..3}".into()])
+            .unwrap_err();
+        assert_eq!(
+            err,
+            ParamError::LiteralPlaceholder {
+                index: 1,
+                name: "n".into()
+            }
+        );
+        // Literal braces that name no parameter stay as written.
+        let (argv, _) =
+            parse_command_template(&["jq".into(), "{a}".into(), "{n:int:1..3}".into()]).unwrap();
+        assert_eq!(argv, vec!["jq", "{a}", "{n}"]);
+    }
 
     #[test]
     fn parses_all_five_param_kinds_and_preserves_literals() {
