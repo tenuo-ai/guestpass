@@ -1498,11 +1498,17 @@ struct PopoverView: View {
                                 // Approve gives every item, so the rest stay one click away.
                                 if offered.count > 6 {
                                     DisclosureGroup("\(offered.count - 6) more") {
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            ForEach(Array(offered.dropFirst(6).enumerated()), id: \.offset) { _, label in
-                                                offeredRow(label)
+                                        // Scrolls in place, so a long list never pushes
+                                        // Approve and Deny out of the window.
+                                        ScrollView {
+                                            VStack(alignment: .leading, spacing: 3) {
+                                                ForEach(Array(offered.dropFirst(6).enumerated()), id: \.offset) { _, label in
+                                                    offeredRow(label)
+                                                }
                                             }
+                                            .frame(maxWidth: .infinity, alignment: .leading)
                                         }
+                                        .frame(maxHeight: 150)
                                     }
                                     .font(.system(size: 12))
                                 }
