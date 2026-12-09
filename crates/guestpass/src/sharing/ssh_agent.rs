@@ -104,6 +104,11 @@ fn bind(path: &Path) -> Result<UnixListener> {
 }
 
 pub async fn run(args: SshAgent) -> Result<()> {
+    // Taken before the socket is made, so that a stop at any moment goes
+    // through the clean-up below.
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut stopped = signal(SignalKind::terminate())?;
+    let mut interrupted = signal(SignalKind::interrupt())?;
     let ticket = Ticket::parse(Ticket::extract(&args.ticket)?)?;
     let identity = client::identity_for(&ticket, args.identity)?;
     let key = client::holder_key(&identity)?;
@@ -163,25 +168,36 @@ pub async fn run(args: SshAgent) -> Result<()> {
     let serving = tokio::spawn(serve_socket(listener, current));
 
     let outcome = if let Some((program, rest)) = args.command.split_first() {
-        // Started or not, the socket is cleaned up below.
-        Some(
-            tokio::process::Command::new(program)
-                .args(rest)
-                .env("SSH_AUTH_SOCK", &socket)
-                .status()
-                .await
-                .with_context(|| format!("could not start `{program}`")),
-        )
+        // Started or not, stopped by a signal or not, the socket is
+        // cleaned up below.
+        let started = tokio::process::Command::new(program)
+            .args(rest)
+            .env("SSH_AUTH_SOCK", &socket)
+            .kill_on_drop(true)
+            .spawn()
+            .with_context(|| format!("could not start `{program}`"));
+        Some(match started {
+            Err(error) => Err(error),
+            Ok(mut child) => tokio::select! {
+                status = child.wait() => status.map_err(anyhow::Error::from).map(|s| s.code().unwrap_or(1)),
+                _ = interrupted.recv() => {
+                    let _ = child.kill().await;
+                    Ok(130)
+                }
+                _ = stopped.recv() => {
+                    let _ = child.kill().await;
+                    Ok(143)
+                }
+            },
+        })
     } else {
         println!(
             "SSH_AUTH_SOCK={}; export SSH_AUTH_SOCK;",
             shell_word(&socket)
         );
         eprintln!("Serving until you stop it (Ctrl-C or kill).");
-        let mut stopped =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
+            _ = interrupted.recv() => {}
             _ = stopped.recv() => {}
         }
         None
@@ -192,8 +208,8 @@ pub async fn run(args: SshAgent) -> Result<()> {
     }
     drop(folder);
     guest.endpoint.close().await;
-    if let Some(status) = outcome {
-        std::process::exit(status?.code().unwrap_or(1));
+    if let Some(code) = outcome {
+        std::process::exit(code?);
     }
     Ok(())
 }

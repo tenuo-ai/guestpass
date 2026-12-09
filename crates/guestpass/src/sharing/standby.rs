@@ -1297,6 +1297,13 @@ pub async fn run(args: Standby) -> Result<()> {
         WAIT.end()
     );
     let to = args.to.as_deref().map(super::machine_address).transpose()?;
+    // Absolute, so that the agent finds it from whatever folder it starts
+    // in, and the configuration written names the same place.
+    let cwd = std::env::current_dir()?;
+    let ssh_agent_socket = args
+        .ssh_agent_socket
+        .as_deref()
+        .map(|path| super::absolute_unresolved(path, &cwd));
     if args.print_config || args.claude || args.cursor || args.mcp_json {
         // The gateway is written only when one was named: the default
         // stays the default if it changes.
@@ -1316,7 +1323,7 @@ pub async fn run(args: Standby) -> Result<()> {
                 args.timeout,
                 USUAL_WAIT,
             ),
-            args.ssh_agent_socket.as_deref(),
+            ssh_agent_socket.as_deref(),
         );
         if args.claude || args.cursor || args.mcp_json {
             let home = trust::home_dir()?;
@@ -1383,7 +1390,7 @@ pub async fn run(args: Standby) -> Result<()> {
         last_tools: Default::default(),
     };
     // Sign-ins go through whichever guestpass is in use when ssh asks.
-    let socket = match &args.ssh_agent_socket {
+    let socket = match &ssh_agent_socket {
         Some(path) => match super::ssh_agent::listen_at(path) {
             Ok(listener) => {
                 let shared = server.shared.clone();
@@ -1436,7 +1443,7 @@ pub async fn run(args: Standby) -> Result<()> {
     };
     if let Some(serving) = socket {
         serving.abort();
-        if let Some(path) = &args.ssh_agent_socket {
+        if let Some(path) = &ssh_agent_socket {
             let _ = std::fs::remove_file(path);
         }
     }

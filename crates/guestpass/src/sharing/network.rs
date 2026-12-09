@@ -566,8 +566,13 @@ async fn dispatch(host: &Host, holder: &B64, request: Request) -> Result<Value> 
                 // A sign-in that fails its checks is refused before the
                 // owner is asked about it: no answer could make it pass.
                 // The refusal counts against the grant's share of the log.
+                // Only this grant's active holder, for an item of the
+                // grant, gets the request checked at all.
                 if let Some(found) = room.manifest().get(item).cloned()
                     && matches!(found.target, guestpass_manifest::Target::SignIn { .. })
+                    && room
+                        .active(&grant)
+                        .is_ok_and(|g| g.holder == *holder && g.items.contains(&item))
                     && let Err(problem) =
                         guestpass_tools::ssh_sign::request(&arguments).and_then(|request| {
                             guestpass_tools::ssh_sign::check(&found.target, &request)
@@ -620,7 +625,19 @@ async fn dispatch(host: &Host, holder: &B64, request: Request) -> Result<Value> 
                                 .and_then(|found| {
                                     guestpass_tools::ssh_sign::describe(&found.target, &arguments)
                                 })
-                                .map(|lines| format!("An SSH sign-in ({})", lines.join(", ")))
+                                .map(|lines| {
+                                    // The user name is the guest's: shown so
+                                    // that no hidden character changes it.
+                                    let said: String = lines
+                                        .join(", ")
+                                        .chars()
+                                        .map(|c| match super::telegram::written_as_number(c) {
+                                            true => format!("\\u{{{:04x}}}", c as u32),
+                                            false => c.to_string(),
+                                        })
+                                        .collect();
+                                    format!("An SSH sign-in ({said})")
+                                })
                                 .unwrap_or_else(|| format!("A call of item {item}"));
                             eprintln!(
                                 "{what} waits for your approval: guestpass owner --control-file PATH approve-call {}  (or deny-call). `status` shows its arguments.",
