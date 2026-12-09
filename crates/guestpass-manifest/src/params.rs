@@ -326,7 +326,9 @@ fn validate_path_value(s: &str, glob: Option<&str>) -> Result<(), String> {
         );
     }
     let path = Path::new(s);
-    if !path.components().all(|c| matches!(c, Component::Normal(_))) {
+    if s.split('/').any(|part| matches!(part, "." | ".."))
+        || !path.components().all(|c| matches!(c, Component::Normal(_)))
+    {
         return Err("path cannot contain `.`, `..`, or root components".into());
     }
     if let Some(pattern) = glob
@@ -959,6 +961,26 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn path_globs_reject_raw_dot_segments_before_normalization() {
+        let (argv, params) =
+            parse_command_template(&["cat".into(), "{file:path:tests/*/*.txt}".into()]).unwrap();
+        for file in [
+            "tests/./input.txt",
+            "tests/unit/../input.txt",
+            "./tests/unit/input.txt",
+            "tests/unit/input.txt/.",
+        ] {
+            assert!(resolve_run_argv(&argv, &params, &json!({"file": file})).is_err());
+            assert!(
+                verify_resolved_run_argv(&argv, &params, &["cat".into(), file.into()]).is_err()
+            );
+        }
+        assert!(resolve_run_argv(&argv, &params, &json!({"file": "tests/unit/input.txt"})).is_ok());
+        assert!(resolve_run_argv(&argv, &params, &json!({"file": "tests/input.txt"})).is_err());
+        assert!(validate_path_value("tests/./input.txt", None).is_err());
     }
 
     #[test]
