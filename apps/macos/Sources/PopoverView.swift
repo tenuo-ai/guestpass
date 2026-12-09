@@ -1508,11 +1508,13 @@ struct PopoverView: View {
                                 }
                             }
                         }
+                        // Labels are not unique, even for paired agents. Keep
+                        // the full key available before every approval.
+                        Text(guest.holder)
+                            .font(.system(size: 11, design: .monospaced))
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
                         if guest.trustedLabel == nil {
-                            Text(guest.holder)
-                                .font(.system(size: 11, design: .monospaced))
-                                .textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true)
                             Text("Not a paired agent. Approve only if this key matches theirs.")
                                 .font(.caption)
                         }
