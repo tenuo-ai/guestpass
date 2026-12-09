@@ -385,11 +385,28 @@ pub(super) fn save_preset(
     name: Option<&str>,
     spec: PresetSpec,
 ) -> Result<String> {
+    save_preset_as(home, project, name, spec, true)
+}
+
+/// As [`save_preset`]; without `replace`, a named preset that exists by
+/// then, saved by another process meanwhile, is kept and this one is not
+/// saved. Checked under the store's lock.
+pub(super) fn save_preset_as(
+    home: &Path,
+    project: &Path,
+    name: Option<&str>,
+    spec: PresetSpec,
+    replace: bool,
+) -> Result<String> {
     change_store(home, |store| {
         let total = store.projects.len() + store.named.len();
         let label = match name.filter(|s| !s.trim().is_empty()) {
             Some(n) => {
                 let key = validate_preset_name(n)?;
+                ensure!(
+                    replace || !store.named.contains_key(&key),
+                    "a preset named \"{key}\" exists; choose another name or add --replace"
+                );
                 if !store.named.contains_key(&key) && total >= MAX_PRESETS {
                     bail!("too many saved presets (limit {MAX_PRESETS})");
                 }
@@ -526,6 +543,8 @@ mod tests {
         assert_eq!(loaded, spec);
 
         let named_label = save_preset(&home, &project, Some("ci-local"), spec.clone()).unwrap();
+        // Without replacing, a name taken meanwhile is kept.
+        assert!(save_preset_as(&home, &project, Some("ci-local"), spec.clone(), false).is_err());
         assert_eq!(named_label, "@ci-local");
         let (_, loaded_named) = load_preset(&home, &project, Some("ci-local")).unwrap();
         assert_eq!(loaded_named, spec);
