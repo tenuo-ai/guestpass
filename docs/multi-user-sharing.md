@@ -409,7 +409,7 @@ guestpass expose /srv/app --read-dir logs --env-info \
 
 Each rotated session keeps a finite deadline (default 24 hours, configurable with `--seconds`), a fresh session root key, and its own sealed `sharing-<id>.json` record inside `--evidence-dir`. Incoming requests still come only from keys in `guestpass trust`, still wait for your approval (Telegram or `--control-file`), and each granted pass still expires after 15 minutes. Stopping the service with `Ctrl-C`, `SIGTERM` or `guestpass owner stop` seals the active record and exits cleanly.
 
-Print and install a `systemd --user` service (no root required; install guestpass as a static binary or via Homebrew so its path stays fixed):
+Print and install a `systemd --user` service (no root required). The unit needs a binary whose path stays fixed: install a release binary from [GitHub Releases](https://github.com/tenuo-ai/guestpass/releases/latest), not the npm package, which runs from a new temporary copy each time. Name how you answer requests, `--telegram` or `--control-file`, in the preset or on the command line:
 
 ```sh
 mkdir -p ~/.config/systemd/user

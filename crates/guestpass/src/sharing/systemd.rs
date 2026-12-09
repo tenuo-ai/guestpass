@@ -92,8 +92,9 @@ fn quote_exec_arg(arg: &str) -> Result<String> {
     Ok(out)
 }
 
-/// Formats a path directive value (`WorkingDirectory=`, `EnvironmentFile=`),
-/// escaping `%` as `%%` and refusing newlines or hidden characters.
+/// `WorkingDirectory=` and `EnvironmentFile=` take the rest of the line as
+/// the path, with no quoting: quotes would become part of it, and systemd
+/// would refuse the path. Only specifiers are escaped.
 fn format_path_directive(label: &str, path: &Path) -> Result<String> {
     let text = path
         .to_str()
@@ -103,22 +104,7 @@ fn format_path_directive(label: &str, path: &Path) -> Result<String> {
         "{label} must be an absolute path: {text}"
     );
     check_line(label, text)?;
-    let escaped = text.replace('%', "%%");
-    if escaped.contains([' ', '"', '\\', '\'']) {
-        let mut quoted = String::with_capacity(escaped.len() + 2);
-        quoted.push('"');
-        for ch in escaped.chars() {
-            match ch {
-                '\\' => quoted.push_str("\\\\"),
-                '"' => quoted.push_str("\\\""),
-                other => quoted.push(other),
-            }
-        }
-        quoted.push('"');
-        Ok(quoted)
-    } else {
-        Ok(escaped)
-    }
+    Ok(text.replace('%', "%%"))
 }
 
 fn validate_unix_user(name: &str) -> Result<()> {
@@ -175,6 +161,10 @@ pub fn render(exe: &Path, cwd: &Path, args: &SystemdUnit) -> Result<String> {
         || args.env_info
         || !args.runs.is_empty()
         || args.upstreams.is_some();
+    ensure!(
+        args.preset.is_some() || args.telegram || args.control_file.is_some(),
+        "a service has nobody at a terminal: name how you will answer requests with --telegram or --control-file FILE (or a --preset that sets one)"
+    );
     ensure!(
         args.preset.is_some() || has_inline_scope,
         "name what the service exposes with --preset NAME or --read / --read-dir / --list / --env-info / --run-json / --upstreams"
@@ -244,7 +234,7 @@ pub fn render(exe: &Path, cwd: &Path, args: &SystemdUnit) -> Result<String> {
         argv.push("--telegram".into());
     }
     if let Some(cf) = &args.control_file {
-        let cf = absolutize(cf, cwd);
+        let cf = super::absolute_unresolved(cf, cwd);
         let text = cf
             .to_str()
             .ok_or_else(|| anyhow::anyhow!("--control-file path must be valid UTF-8"))?;
@@ -253,7 +243,7 @@ pub fn render(exe: &Path, cwd: &Path, args: &SystemdUnit) -> Result<String> {
         argv.push(text.to_string());
     }
     if let Some(ed) = &args.evidence_dir {
-        let ed = absolutize(ed, cwd);
+        let ed = super::absolute_unresolved(ed, cwd);
         let text = ed
             .to_str()
             .ok_or_else(|| anyhow::anyhow!("--evidence-dir path must be valid UTF-8"))?;
@@ -325,7 +315,7 @@ pub fn render(exe: &Path, cwd: &Path, args: &SystemdUnit) -> Result<String> {
          Restart=on-failure\n\
          RestartSec=5\n\
          KillSignal=SIGTERM\n\
-         TimeoutStopSec=15\n\
+         TimeoutStopSec=60\n\
          UMask=0077\n\
          \n\
          [Install]\n\
@@ -339,7 +329,7 @@ pub fn run(args: SystemdUnit) -> Result<()> {
     let temp = std::env::temp_dir();
     ensure!(
         !apparmor::disposable_copy(&exe, &temp.canonicalize().unwrap_or(temp)),
-        "installed through npm, guestpass runs from a fresh copy at a new path each time, and a systemd unit needs a binary path that stays. Install the static binary or Homebrew package first and run `guestpass systemd-unit` from there"
+        "installed through npm, guestpass runs from a fresh copy at a new path each time, and a systemd unit needs a binary path that stays. Install a release binary from https://github.com/tenuo-ai/guestpass/releases/latest and run `guestpass systemd-unit` from there"
     );
     let cwd = std::env::current_dir()?;
     print!("{}", render(&exe, &cwd, &args)?);
@@ -389,6 +379,69 @@ mod tests {
         assert!(!unit.contains("\nUser="));
         assert!(unit.contains("UMask=0077\n"));
         assert!(unit.contains("KillSignal=SIGTERM\n"));
+    }
+
+    #[test]
+    fn working_directory_is_written_unquoted() {
+        let mut args = base_args();
+        args.project = PathBuf::from("/srv/my app 100%");
+        args.env_file = Some(PathBuf::from("/etc/guestpass/my env.env"));
+        let unit = render(
+            Path::new("/usr/local/bin/guestpass"),
+            Path::new("/srv"),
+            &args,
+        )
+        .unwrap();
+        assert!(
+            unit.contains("WorkingDirectory=/srv/my app 100%%\n"),
+            "{unit}"
+        );
+        assert!(
+            unit.contains("EnvironmentFile=/etc/guestpass/my env.env\n"),
+            "{unit}"
+        );
+        assert!(unit.contains("TimeoutStopSec=60\n"));
+    }
+
+    #[test]
+    fn a_unit_without_a_way_to_answer_requests_is_refused() {
+        let mut args = base_args();
+        args.preset = None;
+        args.telegram = false;
+        args.reads = vec!["package.json".into()];
+        assert!(
+            render(
+                Path::new("/usr/local/bin/guestpass"),
+                Path::new("/srv"),
+                &args
+            )
+            .is_err()
+        );
+        args.control_file = Some(PathBuf::from("/run/user/1000/guestpass.json"));
+        assert!(
+            render(
+                Path::new("/usr/local/bin/guestpass"),
+                Path::new("/srv"),
+                &args
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_linked_evidence_dir_is_written_as_given() {
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = temp.path().join("records");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let mut args = base_args();
+        args.evidence_dir = Some(PathBuf::from("records/"));
+        let unit = render(Path::new("/usr/local/bin/guestpass"), temp.path(), &args).unwrap();
+        assert!(
+            unit.contains(&format!("\"--evidence-dir\" \"{}\"", link.display())),
+            "{unit}"
+        );
     }
 
     #[test]

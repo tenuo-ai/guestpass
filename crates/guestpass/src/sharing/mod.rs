@@ -186,11 +186,7 @@ pub struct Expose {
     /// seal its signed record and immediately start a fresh session on the
     /// same persistent address until stopped with Ctrl-C, SIGTERM or
     /// `guestpass owner stop`.
-    #[arg(
-        long,
-        requires = "listen",
-        conflicts_with_all = ["evidence", "request", "public_demo"]
-    )]
+    #[arg(long, conflicts_with_all = ["evidence", "request", "public_demo"])]
     keep_listening: bool,
     /// Answer from your Telegram: guests who wait to be let in, and calls
     /// that wait for your approval, each shown whole. Link a bot of your
@@ -1128,11 +1124,12 @@ fn capture_preset(args: &Expose) -> Result<presets::PresetSpec> {
         .as_deref()
         .map(resolve_preset_path)
         .transpose()?;
+    // Kept as written, so a link there is refused when the preset runs.
+    let cwd = std::env::current_dir()?;
     let evidence_dir = args
         .evidence_dir
         .as_deref()
-        .map(resolve_preset_path)
-        .transpose()?;
+        .map(|dir| absolute_unresolved(dir, &cwd));
     Ok(presets::PresetSpec {
         project_path: Some(resolve_preset_path(&args.project)?),
         reads: args.reads.clone(),
@@ -1197,8 +1194,21 @@ fn validate_merged_expose(args: &Expose) -> Result<()> {
     Ok(())
 }
 
+/// `path` made absolute against `cwd` and cleaned of `.` and trailing
+/// slashes, without following links: `records/` and `records/.` name the
+/// link `records` itself, which the evidence directory must not be.
+pub(super) fn absolute_unresolved(path: &std::path::Path, cwd: &std::path::Path) -> PathBuf {
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        cwd.join(path)
+    };
+    joined.components().collect()
+}
+
 fn prepare_evidence_in_dir(directory: &std::path::Path, room_id: &str) -> Result<PathBuf> {
     use std::os::unix::fs::DirBuilderExt;
+    let directory = &absolute_unresolved(directory, &std::env::current_dir()?);
     match std::fs::symlink_metadata(directory) {
         Ok(meta) => ensure!(meta.is_dir(), "evidence directory must not be a symlink"),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -1239,28 +1249,91 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
         "command grants cannot be saved in presets or used in public demos"
     );
     let keep_listening = args.keep_listening;
+    let shutdown = shutdown_signal()?;
     loop {
-        let mut run_args = args.clone();
+        let run_args = args.clone();
         // Save the preset at most once (on the initial session start).
         args.save = None;
-        match expose_session_once(run_args.clone(), profile.clone()).await? {
+        match expose_session_once(run_args, profile.clone(), shutdown.clone()).await? {
             SessionEnd::Stop => return Ok(()),
+            // A Ctrl-C or SIGTERM that came while the session closed stops
+            // the command here, rather than starting another session.
+            _ if *shutdown.borrow() => return Ok(()),
             SessionEnd::Rotate if keep_listening => {
                 eprintln!(
                     "Session window ended; starting a fresh listening session on the same address."
                 );
-                // Re-clear save on the rotated clone in case of any future refactor.
-                run_args.save = None;
-                let _ = run_args;
             }
             SessionEnd::Rotate => return Ok(()),
         }
     }
 }
 
+/// Ctrl-C and SIGTERM for the whole command, latched: one that arrives
+/// while a session closes, or before the next one listens, is kept, not
+/// lost between the two.
+fn shutdown_signal() -> Result<tokio::sync::watch::Receiver<bool>> {
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = terminate.recv() => {}
+        }
+        let _ = tx.send(true);
+        // The sender stays, so the latched value is never a closed channel.
+        std::future::pending::<()>().await;
+    });
+    Ok(rx)
+}
+
+/// A control file left by a session that is gone (a crash, a killed
+/// service) is removed, so a restarted service can write its own. One that
+/// a session still answers at, or that is not a control file, stays.
+async fn clear_stale_control_file(path: &std::path::Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return Ok(());
+    };
+    let not_ours = || {
+        anyhow::anyhow!(
+            "{} exists and is not a control file this command can replace; remove it or name another",
+            path.display()
+        )
+    };
+    if !meta.is_file() || meta.mode() & 0o077 != 0 || meta.len() > 4096 {
+        return Err(not_ours());
+    }
+    let descriptor: control::Descriptor =
+        serde_json::from_slice(&std::fs::read(path)?).map_err(|_| not_ours())?;
+    let origin = reqwest::Url::parse(&descriptor.url).map_err(|_| not_ours())?;
+    let (Some("127.0.0.1"), Some(port)) = (origin.host_str(), origin.port()) else {
+        return Err(not_ours());
+    };
+    let answering = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        tokio::net::TcpStream::connect(("127.0.0.1", port)),
+    )
+    .await
+    .is_ok_and(|connected| connected.is_ok());
+    ensure!(
+        !answering,
+        "{} belongs to a session that is still running (127.0.0.1:{port}); stop it with `guestpass owner --control-file {} stop`",
+        path.display(),
+        path.display()
+    );
+    std::fs::remove_file(path)?;
+    eprintln!(
+        "Replaced {}, left by a session that has ended.",
+        path.display()
+    );
+    Ok(())
+}
+
 async fn expose_session_once(
     args: Expose,
     profile: Option<serde_json::Value>,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> Result<SessionEnd> {
     let session_seconds = args.seconds.unwrap_or(if args.keep_listening {
         guestpass_session::room::MAX_TTL
@@ -1749,6 +1822,7 @@ async fn expose_session_once(
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let dashboard_url = if let Some(path) = &args.control_file {
+        clear_stale_control_file(path).await?;
         private_write(
             path,
             &serde_json::to_vec(&control::Descriptor {
@@ -2053,7 +2127,6 @@ async fn expose_session_once(
             }
         }
     };
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     // The demo ends by itself once its session is over.
     let played = async {
         match guest.as_mut() {
@@ -2065,8 +2138,7 @@ async fn expose_session_once(
     };
     let mut ended_by_signal = false;
     tokio::select! {
-        _ = tokio::signal::ctrl_c() => { ended_by_signal = true; },
-        _ = terminate.recv() => { ended_by_signal = true; },
+        _ = shutdown.wait_for(|stop| *stop) => { ended_by_signal = true; },
         _ = end => {},
         _ = played => { ended_by_signal = true; },
     }
@@ -4676,6 +4748,21 @@ mod result_tests {
             let link = temp.path().join("link-records");
             std::os::unix::fs::symlink(&records, &link).unwrap();
             assert!(super::prepare_evidence_in_dir(&link, "room3").is_err());
+            // A trailing slash or `/.` still names the link, not its target.
+            for spelling in [
+                format!("{}/", link.display()),
+                format!("{}/.", link.display()),
+            ] {
+                assert!(
+                    super::prepare_evidence_in_dir(std::path::Path::new(&spelling), "room5")
+                        .is_err(),
+                    "{spelling}"
+                );
+            }
+            assert_eq!(
+                super::absolute_unresolved(std::path::Path::new("link-records/."), temp.path()),
+                link
+            );
 
             let dangling = temp.path().join("dangling-records");
             std::os::unix::fs::symlink(temp.path().join("missing"), &dangling).unwrap();
