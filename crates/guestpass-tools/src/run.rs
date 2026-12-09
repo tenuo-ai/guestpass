@@ -262,6 +262,19 @@ pub(crate) async fn run_binary(
     if let Some(grant) = grant {
         env.extend(grant.environment().clone());
     }
+    // Under Seatbelt git cannot open the hidden `.git/config` and stops; the
+    // run's git gets a view of `.git` with a config holding no secrets.
+    #[cfg(target_os = "macos")]
+    let git_view = matches!(ctx.isolation, Isolation::Seatbelt)
+        .then(|| {
+            let git = find_on_path("git", ctx.env.get("PATH"));
+            crate::git_view::GitView::prepare(&ctx.project_root, git.as_deref())
+        })
+        .flatten();
+    #[cfg(target_os = "macos")]
+    if let Some(view) = &git_view {
+        env.extend(view.env(&ctx.project_root));
+    }
     // The warrant already pins the exact argv; these rules re-check it at
     // the process boundary, so nothing but the approved arguments is passed.
     let (flags, positionals) = split_args(args);
@@ -534,6 +547,39 @@ pub(crate) struct ResolvedBinary {
 
 /// A path with a slash is relative to the project and must stay inside it;
 /// a bare name (a package manager) is looked up on the run's `PATH`.
+/// The first `name` on `path`, Apple's shim resolved to its tool.
+#[cfg(target_os = "macos")]
+fn find_on_path(name: &str, path: Option<&String>) -> Option<PathBuf> {
+    let found = path
+        .into_iter()
+        .flat_map(std::env::split_paths)
+        .map(|dir| dir.join(name))
+        .find(|p| p.is_file())?;
+    let canonical = found.canonicalize().ok()?;
+    Some(developer_tool(name, &canonical).unwrap_or(canonical))
+}
+
+/// Where `xcrun` says Apple's developer tool `name` is, when `canonical`
+/// is the shim in `/usr/bin` that stands in for it.
+#[cfg(target_os = "macos")]
+fn developer_tool(name: &str, canonical: &Path) -> Option<PathBuf> {
+    if canonical.parent() != Some(Path::new("/usr/bin")) {
+        return None;
+    }
+    let out = std::process::Command::new("/usr/bin/xcrun")
+        .args(["--find", name])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let tool = PathBuf::from(String::from_utf8(out.stdout).ok()?.trim());
+    let tool = tool.canonicalize().ok()?;
+    (tool != canonical && tool.is_file()).then_some(tool)
+}
+
 pub(crate) fn resolve_binary(
     argv0: &str,
     project: &Path,
@@ -568,6 +614,16 @@ pub(crate) fn resolve_binary(
         let canonical = found
             .canonicalize()
             .map_err(|_| RunError::NotFound(argv0.into()))?;
+        // `/usr/bin/git`, `make`, `clang`, `python3` and the like are one
+        // shim that asks `xcrun` for the tool, which cannot work inside the
+        // sandbox: the tool itself is pinned and run instead.
+        #[cfg(target_os = "macos")]
+        if let Some(tool) = developer_tool(argv0, &canonical) {
+            return Ok(ResolvedBinary {
+                canonical: tool.clone(),
+                invoked: tool,
+            });
+        }
         // Resolve symlinks in the parent directory while preserving the
         // binary's own entry name (e.g. `cargo` rather than `rustup`).
         let invoked = match (

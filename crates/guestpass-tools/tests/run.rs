@@ -839,3 +839,81 @@ echo safe"#,
         assert!(!String::from_utf8_lossy(&output.stdout).contains("PrivateComponent2749"));
     }
 }
+
+/// Git runs as a shared command, on macOS as on Linux, without the
+/// repository's config reaching it: a token in `.git/config` (a remote URL,
+/// a CI checkout's `http.extraheader`) stays on the host.
+#[tokio::test]
+async fn git_runs_without_the_repository_config() {
+    let fx = fixture();
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(&fx.project)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+    };
+    // A machine without git has nothing to test.
+    if git(&["--version"]).is_err() {
+        return;
+    }
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.email", "t@example.com"],
+        &["config", "user.name", "t"],
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://x-access-token:ghs_planted_token@github.com/o/r.git",
+        ],
+        &[
+            "config",
+            "http.https://github.com/.extraheader",
+            "AUTHORIZATION: basic cGxhbnRlZA==",
+        ],
+        &["config", "branch.main.remote", "origin"],
+        &["config", "branch.main.merge", "refs/heads/main"],
+        &["add", "tools"],
+        &["commit", "-q", "--allow-empty", "-m", "first"],
+    ] {
+        assert!(git(args).unwrap().status.success(), "git {args:?}");
+    }
+    let path = "/usr/bin:/bin".to_string();
+    let ctx = fx.ctx();
+    for (argv, expect) in [
+        (&["git", "log", "-n", "1", "--oneline"][..], "first"),
+        (&["git", "status", "--short", "--branch"], "## main"),
+        // macOS gives git the config's harmless settings; Linux an empty one.
+        (
+            &["git", "config", "--list"],
+            if cfg!(target_os = "macos") {
+                "core.repositoryformatversion"
+            } else {
+                ""
+            },
+        ),
+    ] {
+        let target = guestpass_tools::pin_run(
+            argv.iter().map(|a| a.to_string()).collect(),
+            &fx.project,
+            Some(&path),
+            30,
+            Network::Offline,
+            Default::default(),
+        )
+        .unwrap();
+        let out = run(&target, &ctx).await.unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.exit_code, Some(0), "{argv:?}: {stderr}");
+        assert!(stdout.contains(expect), "{argv:?}: {stdout}");
+        for planted in ["ghs_planted_token", "cGxhbnRlZA", "extraheader"] {
+            assert!(
+                !stdout.contains(planted) && !stderr.contains(planted),
+                "{argv:?} showed {planted}"
+            );
+        }
+    }
+}
