@@ -24,7 +24,9 @@ version. That workflow publishes `server.json` with GitHub OIDC and queries the
 official registry's exact server `/versions/latest` endpoint. The entry must
 be active, marked latest, and reference the expected version in both its server
 metadata and its public `@tenuo/guestpass` npm package. A matching existing entry
-is accepted when rerunning a release. Manual MCP publishing remains available
+is accepted when rerunning a release. If publication fails (for example, a
+duplicate after a transient precheck failure), bounded registry verification
+still runs; only the verified expected active/latest entry permits success. Manual MCP publishing remains available
 and performs the same checks against the workspace version.
 
 The Git tag and GitHub Release are created only after these checks pass.

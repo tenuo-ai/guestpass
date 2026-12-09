@@ -87,3 +87,50 @@ test('CLI version must match exactly, including prerelease suffix', () => {
   assert.throws(() => checkCLI({ status: 0, stdout: `guestpass ${version}0\n` }, version), /CLI version/);
   assert.throws(() => checkCLI({ status: 1, stdout: `guestpass ${version}\n` }, version), /CLI exit status/);
 });
+
+// Execute the actual workflow shell with fake registry/publisher commands so
+// shell errexit cannot silently bypass verification after a duplicate publish.
+test('workflow verifies the registry even after a failed publication', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const workflow = fs.readFileSync(new URL('../.github/workflows/mcp-publish.yml', import.meta.url), 'utf8');
+  const publishStep = workflow.split('      - name: Publish to Official MCP Registry\n')[1]
+    .split('      - name: Verify the active latest MCP Registry entry\n')[0];
+  const publishScript = publishStep.split('        run: |\n')[1]
+    .split('\n').map(line => line.replace(/^ {10}/, '')).join('\n');
+  const verifyScript = workflow.split('      - name: Verify the active latest MCP Registry entry\n')[1]
+    .match(/^        run: (.+)$/m)[1];
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guestpass-publish-test-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'node'), `#!/bin/sh
+printf 'registry %s\\n' "$*" >> "$CALLS"
+case "$*" in
+  *--attempts*) exit 1 ;;
+esac
+exit "$VERIFY_STATUS"
+`, { mode: 0o755 });
+    fs.writeFileSync(path.join(dir, 'mcp-publisher'), `#!/bin/sh
+printf 'publisher %s\\n' "$*" >> "$CALLS"
+if [ "$1" = publish ]; then exit "$PUBLISH_STATUS"; fi
+`, { mode: 0o755 });
+    for (const publishStatus of [0, 1]) {
+      for (const verifyStatus of [0, 1]) {
+        const calls = path.join(dir, 'calls');
+        fs.writeFileSync(calls, '');
+        const options = { cwd: dir, encoding: 'utf8', env: {
+          ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`,
+          VERSION: version, CALLS: calls,
+          PUBLISH_STATUS: String(publishStatus), VERIFY_STATUS: String(verifyStatus),
+        } };
+        const publish = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', publishScript], options);
+        assert.equal(publish.status, 0, publish.stderr);
+        const verify = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', verifyScript], options);
+        assert.equal(verify.status, verifyStatus, verify.stderr);
+        const observed = fs.readFileSync(calls, 'utf8').trim().split('\n');
+        assert.equal(observed.length, 4);
+        assert.match(observed[0], /--attempts 1$/);
+        assert.equal(observed[2], 'publisher publish server.json');
+        assert.equal(observed[3], `registry scripts/published-smoke.mjs --check registry --version ${version}`);
+      }
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

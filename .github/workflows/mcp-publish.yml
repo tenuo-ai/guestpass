@@ -83,7 +83,11 @@ jobs:
             exit 0
           fi
           ./mcp-publisher login github-oidc
-          ./mcp-publisher publish server.json
+          if ! ./mcp-publisher publish server.json; then
+            echo "::warning::MCP publication failed; checking whether the expected active/latest release is already available"
+          fi
+          # The bounded verification below is authoritative even when a
+          # duplicate publish follows a transient precheck failure.
 
       - name: Verify the active latest MCP Registry entry
         if: ${{ !inputs.dry_run }}
