@@ -161,16 +161,52 @@ impl GitView {
         git: Option<&Path>,
         root: &Path,
         never: Option<&guestpass_sandbox::NeverShare>,
-        hidden: &[PathBuf],
+        hidden: &[crate::host_grant::SecretSource],
     ) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let real = project.join(".git");
+        let mut protected: Vec<_> = hidden.iter().map(|source| source.path.clone()).collect();
+        if let Some(never) = never {
+            protected.extend(guestpass_sandbox::covered(root, never).ok()?);
+        }
+        // The repository config has one narrow exception: its validated
+        // settings may be copied. Other secret aliases to it still protect
+        // the entire input, just as they do in Seatbelt.
+        protected.extend(
+            guestpass_sandbox::scan(root)
+                .ok()?
+                .into_iter()
+                .filter(|path| path != &real.join("config")),
+        );
+        let mut identities = Vec::new();
+        let mut resolved = Vec::new();
+        for path in &protected {
+            match path.canonicalize() {
+                Ok(path) => {
+                    let meta = path.metadata().ok()?;
+                    identities.push((meta.dev(), meta.ino()));
+                    resolved.push(path);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return None,
+            }
+        }
+        protected.extend(resolved);
+        let protected_input = |file: &std::fs::File| {
+            file.metadata()
+                .map(|meta| {
+                    identities.contains(&(meta.dev(), meta.ino()))
+                        || hidden.iter().any(|source| source.matches(&meta))
+                })
+                .unwrap_or(true)
+        };
         let explicitly_hidden = |path: &Path| {
-            hidden.iter().any(|h| path.starts_with(h))
+            protected.iter().any(|h| path.starts_with(h))
                 || path
                     .strip_prefix(root)
                     .ok()
                     .is_none_or(|rel| never.is_some_and(|n| n.covers(rel)))
         };
-        let real = project.join(".git");
         let meta = real.symlink_metadata().ok()?;
         if !meta.is_dir()
             || real
@@ -200,6 +236,9 @@ impl GitView {
                     real.join("config").strip_prefix(root).ok()?,
                 )
                 .ok()?;
+                if protected_input(&file) {
+                    return None;
+                }
                 git.and_then(|git| read_settings(git, file))
             })
             .flatten();
@@ -229,6 +268,9 @@ impl GitView {
                     entry.path().strip_prefix(root).ok()?,
                 )
                 .ok()?;
+                if protected_input(&source) {
+                    continue;
+                }
                 use std::io::Read;
                 let mut bytes = Vec::new();
                 (&mut source)
@@ -552,9 +594,64 @@ mod tests {
             Some(git),
             &root,
             None,
-            &[real.join("HEAD"), real.join("config")],
+            &["HEAD", "config"].map(|name| {
+                let path = real.join(name);
+                crate::host_grant::SecretSource::capture(
+                    path.clone(),
+                    std::fs::File::open(path).unwrap(),
+                )
+                .unwrap()
+            }),
         )
         .unwrap();
+        assert!(!view.dir.join("HEAD").exists());
+        assert!(
+            !std::fs::read_to_string(view.dir.join("config"))
+                .unwrap()
+                .contains("\"1\"")
+        );
+    }
+
+    #[test]
+    fn protected_aliases_and_source_identities_are_not_copied() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let real = root.join(".git");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::write(real.join("config"), "[core]\nrepositoryformatversion = 1\n").unwrap();
+        std::fs::write(real.join("HEAD"), "private-head").unwrap();
+        std::os::unix::fs::symlink(".git/HEAD", root.join("private-head")).unwrap();
+        std::os::unix::fs::symlink(".git/config", root.join("private-config")).unwrap();
+        let never = guestpass_sandbox::NeverShare::parse(
+            "private-head\nprivate-config\n",
+            root.join("never"),
+        )
+        .unwrap();
+        let view = GitView::prepare(
+            &root,
+            Some(Path::new("/usr/bin/git")),
+            &root,
+            Some(&never),
+            &[],
+        )
+        .unwrap();
+        assert!(!view.dir.join("HEAD").exists());
+        assert!(
+            !std::fs::read_to_string(view.dir.join("config"))
+                .unwrap()
+                .contains("\"1\"")
+        );
+        let hidden = ["HEAD", "config"].map(|name| {
+            // On a case-sensitive test volume the alternate spelling may
+            // not resolve, but the captured source identity still protects it.
+            crate::host_grant::SecretSource::capture(
+                root.join(".GIT").join(name),
+                std::fs::File::open(real.join(name)).unwrap(),
+            )
+            .unwrap()
+        });
+        let view =
+            GitView::prepare(&root, Some(Path::new("/usr/bin/git")), &root, None, &hidden).unwrap();
         assert!(!view.dir.join("HEAD").exists());
         assert!(
             !std::fs::read_to_string(view.dir.join("config"))

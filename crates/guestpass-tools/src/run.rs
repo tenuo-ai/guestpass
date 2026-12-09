@@ -433,17 +433,17 @@ pub(crate) async fn run_binary(
             // this git runs outside the sandbox.
             let git = developer_tool("git", Path::new("/usr/bin/git"))
                 .or_else(|| Some(PathBuf::from("/usr/bin/git")).filter(|p| p.is_file()));
-            let hidden: Vec<_> = ctx
+            let hidden = ctx
                 .host_grant
                 .as_ref()
-                .map(|g| g.files.iter().map(|s| s.path.clone()).collect())
+                .map(|g| g.files.as_slice())
                 .unwrap_or_default();
             crate::git_view::GitView::prepare(
                 repository,
                 git.as_deref(),
                 &ctx.project_root,
                 ctx.never.as_deref(),
-                &hidden,
+                hidden,
             )
         })
         .flatten();
