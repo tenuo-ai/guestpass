@@ -28,13 +28,15 @@ pub const MAX_REMOTE_OUTPUT: usize = 64 * 1024;
 const MAX_REMOTE_ARGS: usize = 64;
 
 /// The command string the server's login shell runs, the same for every
-/// call. It holds no value of the call: `/bin/sh` reads a marker, a count
-/// and that many arguments from stdin, prints the marker on a line of its
-/// own on both streams (after a line break, in case a startup file printed
-/// text without one), and runs the arguments with an empty stdin. One line, single quotes and
+/// call. It holds no value of the call: `/bin/sh` reads a marker, the time
+/// limit in seconds, a count and that many arguments from stdin, prints
+/// the marker on a line of its own on both streams (after a line break, in
+/// case a startup file printed text without one), and runs the arguments
+/// with an empty stdin. Where the server has `timeout`, the command is
+/// stopped there at the limit too, not only the ssh client here. One line, single quotes and
 /// no backslash, so each login shell passes it on unchanged; tested with
 /// sh, bash, zsh, dash, ksh, csh and tcsh (and fish where installed).
-pub const BOOTSTRAP: &str = "exec /bin/sh -c 'IFS= read -r m || exit 97; IFS= read -r n || exit 97; set --; i=0; while [ \"$i\" -lt \"$n\" ]; do IFS= read -r a || exit 97; set -- \"$@\" \"$a\"; i=$((i+1)); done; echo; echo \"$m\"; echo >&2; echo \"$m\" >&2; exec \"$@\" </dev/null'";
+pub const BOOTSTRAP: &str = "exec /bin/sh -c 'IFS= read -r m || exit 97; IFS= read -r t || exit 97; [ \"$t\" -gt 0 ] 2>/dev/null || exit 97; IFS= read -r n || exit 97; set --; i=0; while [ \"$i\" -lt \"$n\" ]; do IFS= read -r a || exit 97; set -- \"$@\" \"$a\"; i=$((i+1)); done; echo; echo \"$m\"; echo >&2; echo \"$m\" >&2; if command -v timeout >/dev/null 2>&1; then exec timeout -k 5 -- \"$t\" \"$@\" </dev/null; fi; exec \"$@\" </dev/null'";
 
 /// Options given on the command line, which take precedence over the
 /// owner's `~/.ssh/config`. The known-hosts options are added per call.
@@ -53,6 +55,7 @@ pub const SSH_OPTIONS: &[&str] = &[
     "ControlMaster=no",
     "ControlPath=none",
     "ControlPersist=no",
+    "RemoteCommand=none",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -176,9 +179,13 @@ pub fn ssh_args_with(
     args
 }
 
-/// What the bootstrap reads on stdin: the marker, the count, then one
-/// argument per line.
-pub fn bootstrap_input(marker: &str, command: &[String]) -> Result<Vec<u8>, RemoteError> {
+/// What the bootstrap reads on stdin: the marker, the time limit, the
+/// count, then one argument per line.
+pub fn bootstrap_input(
+    marker: &str,
+    seconds: u64,
+    command: &[String],
+) -> Result<Vec<u8>, RemoteError> {
     if command.is_empty() || command.len() > MAX_REMOTE_ARGS {
         return Err(RemoteError::Invalid(format!(
             "a server command has 1 to {MAX_REMOTE_ARGS} arguments"
@@ -192,7 +199,7 @@ pub fn bootstrap_input(marker: &str, command: &[String]) -> Result<Vec<u8>, Remo
             "an argument holds a line break or is too long".into(),
         ));
     }
-    let mut input = format!("{marker}\n{}\n", command.len());
+    let mut input = format!("{marker}\n{}\n{}\n", seconds.max(1), command.len());
     for arg in command {
         input.push_str(arg);
         input.push('\n');
@@ -221,13 +228,18 @@ pub async fn ssh(
     timeout: Duration,
 ) -> Result<SshOutput, RemoteError> {
     let marker = format!("guestpass-{}", random_hex()?);
-    let input = bootstrap_input(&marker, command)?;
+    let input = bootstrap_input(&marker, timeout.as_secs(), command)?;
     let dir = PrivateDir::new()?;
     let known_hosts = dir.0.join("known_hosts");
     std::fs::write(&known_hosts, format!("{} {}\n", host.alias, host.host_key))
         .map_err(|_| RemoteError::NotRun(host.alias.clone()))?;
 
+    // ssh's own messages go to a file only the owner reads, so that none
+    // of them, at any log level, is taken for the command's stderr.
+    let log = dir.0.join("ssh.log");
     let mut child = tokio::process::Command::new(program)
+        .arg("-E")
+        .arg(&log)
         .args(ssh_args_with(
             host,
             &known_hosts,
@@ -318,8 +330,10 @@ pub async fn ssh(
     let (Some(mut stdout), Some(mut stderr)) =
         (after_marker(&out, &marker), after_marker(&err, &marker))
     else {
-        // ssh says why on stderr; that is for the owner, not the agent.
-        let said = String::from_utf8_lossy(&err);
+        // ssh says why in its log, and the server may on stderr; that is
+        // for the owner, not the agent.
+        let logged = std::fs::read(&log).unwrap_or_default();
+        let said = String::from_utf8_lossy(if logged.is_empty() { &err } else { &logged });
         let said = said.trim();
         if code == Some(255) || !said.is_empty() {
             eprintln!(
@@ -369,13 +383,23 @@ async fn knows_known_hosts_command(program: &Path) -> bool {
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
-        .status();
-    let knows = matches!(
-        tokio::time::timeout(Duration::from_secs(5), asked).await,
-        Ok(Ok(status)) if status.success()
-    );
+        .output();
+    // Only an ssh that says the option is unknown goes without it. One
+    // that cannot be asked is given it: if it does not know it, the call
+    // fails, and no other key is trusted.
+    let knows = match tokio::time::timeout(Duration::from_secs(5), asked).await {
+        Ok(Ok(out)) if out.status.success() => true,
+        Ok(Ok(out))
+            if String::from_utf8_lossy(&out.stderr)
+                .to_ascii_lowercase()
+                .contains("knownhostscommand") =>
+        {
+            false
+        }
+        _ => return true,
+    };
     if let Ok(mut known) = KNOWN.lock() {
         known.push((program.to_path_buf(), knows));
     }
@@ -449,6 +473,9 @@ mod tests {
             "StrictHostKeyChecking=yes",
             "ControlPath=none",
             "HostKeyAlias=web1",
+            "RemoteCommand=none",
+            "VerifyHostKeyDNS=no",
+            "KnownHostsCommand=none",
             "GlobalKnownHostsFile=/dev/null",
         ] {
             assert!(args.iter().any(|a| a == off), "{off}");
@@ -459,6 +486,7 @@ mod tests {
     fn arguments_go_on_stdin_one_per_line() {
         let input = bootstrap_input(
             "m1",
+            60,
             &[
                 "journalctl".into(),
                 "-u".into(),
@@ -467,9 +495,9 @@ mod tests {
             ],
         )
         .unwrap();
-        assert_eq!(input, b"m1\n4\njournalctl\n-u\na b;$(x)\n\n");
-        assert!(bootstrap_input("m", &["a\nb".into()]).is_err());
-        assert!(bootstrap_input("m", &[]).is_err());
+        assert_eq!(input, b"m1\n60\n4\njournalctl\n-u\na b;$(x)\n\n");
+        assert!(bootstrap_input("m", 5, &["a\nb".into()]).is_err());
+        assert!(bootstrap_input("m", 5, &[]).is_err());
     }
 
     #[test]
@@ -487,7 +515,7 @@ mod tests {
     /// either stream, does not hide the marker.
     #[tokio::test]
     async fn startup_text_without_a_line_break_is_still_dropped() {
-        let input = bootstrap_input("m7", &["echo".to_string(), "ran".to_string()]).unwrap();
+        let input = bootstrap_input("m7", 30, &["echo".to_string(), "ran".to_string()]).unwrap();
         let mut child = tokio::process::Command::new("/bin/sh")
             .args(["-c", &format!("printf motd; printf note >&2; {BOOTSTRAP}")])
             .stdin(Stdio::piped())
@@ -499,6 +527,60 @@ mod tests {
         let out = child.wait_with_output().await.unwrap();
         assert_eq!(after_marker(&out.stdout, "m7").unwrap(), b"ran\n");
         assert_eq!(after_marker(&out.stderr, "m7").unwrap(), b"");
+    }
+
+    /// Where the server has `timeout`, the command itself is stopped at
+    /// the limit, not only the ssh client.
+    #[tokio::test]
+    async fn the_server_stops_the_command_at_its_limit() {
+        let has_timeout = std::process::Command::new("/bin/sh")
+            .args(["-c", "command -v timeout"])
+            .output()
+            .is_ok_and(|out| out.status.success());
+        if !has_timeout {
+            return;
+        }
+        let command = ["sh", "-c", "sleep 20; echo late"].map(String::from);
+        let input = bootstrap_input("m5", 1, &command).unwrap();
+        let started = std::time::Instant::now();
+        let mut child = tokio::process::Command::new("/bin/sh")
+            .args(["-c", BOOTSTRAP])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(&input).await.unwrap();
+        let out = child.wait_with_output().await.unwrap();
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert_eq!(after_marker(&out.stdout, "m5").unwrap(), b"");
+        // GNU timeout exits 124; BusyBox's, killed by the signal, 143.
+        assert!(
+            matches!(out.status.code(), Some(124 | 143)),
+            "{:?}",
+            out.status
+        );
+    }
+
+    /// A time limit that is not a whole number above 0 runs nothing.
+    #[tokio::test]
+    async fn the_bootstrap_refuses_a_bad_limit() {
+        let mut child = tokio::process::Command::new("/bin/sh")
+            .args(["-c", BOOTSTRAP])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"m\nx\n1\necho\n")
+            .await
+            .unwrap();
+        let out = child.wait_with_output().await.unwrap();
+        assert_eq!(out.status.code(), Some(97));
+        assert!(out.stdout.is_empty());
     }
 
     /// A command that runs out of time keeps what it printed.
@@ -557,7 +639,7 @@ mod tests {
                 continue;
             }
             tried += 1;
-            let input = bootstrap_input("m9", &command).unwrap();
+            let input = bootstrap_input("m9", 30, &command).unwrap();
             let mut child = tokio::process::Command::new(shell)
                 .args(["-c", BOOTSTRAP])
                 .stdin(Stdio::piped())

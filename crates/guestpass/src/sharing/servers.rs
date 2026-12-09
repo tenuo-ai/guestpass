@@ -8,7 +8,7 @@
 use anyhow::{Context, Result, ensure};
 use guestpass_manifest::{RemoteHost, Target, parse_command_template, remote_problem};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Time a server command gets unless it says otherwise, connection included.
@@ -78,16 +78,19 @@ impl ServerCommand {
 /// The settings `ssh -G` reports for `host`, read with the owner's
 /// configuration at `home/.ssh/config` (or none).
 fn resolved(home: &Path, host: &str) -> Result<Vec<(String, String)>> {
-    let config = home.join(".ssh").join("config");
-    let config = if config.is_file() {
-        config
-    } else {
-        "/dev/null".into()
-    };
-    let out = std::process::Command::new("ssh")
-        .arg("-G")
-        .arg("-F")
-        .arg(&config)
+    let mut ssh = std::process::Command::new("ssh");
+    ssh.arg("-G");
+    // For the account's own home, ssh reads what it always reads, system
+    // configuration included, as it does for each call. Any other home,
+    // as in tests, is read on its own.
+    if ssh_home().as_deref() != Some(home) {
+        let config = home.join(".ssh").join("config");
+        ssh.arg("-F").arg(match config.is_file() {
+            true => config,
+            false => "/dev/null".into(),
+        });
+    }
+    let out = ssh
         .arg("--")
         .arg(host)
         .output()
@@ -119,6 +122,26 @@ const KEY_ORDER: &[&str] = &[
 /// The owner checked it when they first connected; nothing is fetched.
 pub fn known_host_key(home: &Path, host: &str) -> Result<String> {
     known_host_keys(home, host).map(|mut keys| keys.remove(0))
+}
+
+/// The home ssh itself uses, from the known-hosts file it names when it
+/// reads no configuration.
+fn ssh_home() -> Option<PathBuf> {
+    static HOME: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| {
+        let out = std::process::Command::new("ssh")
+            .args(["-G", "-F", "/dev/null", "--", "guestpass.invalid"])
+            .output()
+            .ok()?;
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .find_map(|line| {
+                let files = line.strip_prefix("userknownhostsfile ")?;
+                let first = files.split_whitespace().next()?;
+                Some(PathBuf::from(first.strip_suffix("/.ssh/known_hosts")?))
+            })
+    })
+    .clone()
 }
 
 /// Every key `known_hosts` holds for `host`, the preferred type first,

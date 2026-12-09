@@ -471,11 +471,12 @@ fn make(
         }),
         ..Default::default()
     };
-    Ok(Some(presets::save_preset(
+    Ok(Some(presets::save_preset_as(
         home,
         cwd,
         Some(&args.name),
         spec,
+        args.replace,
     )?))
 }
 
