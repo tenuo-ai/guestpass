@@ -401,10 +401,11 @@ fn used(store: &PresetStore, path: &Path) -> bool {
         .any(|spec| spec.upstreams.as_deref() == Some(path))
 }
 
-/// The recipe file `spec` named, as one that may be dropped.
+/// The upstreams file `spec` named, as one that may be dropped: it goes
+/// only if it is in the recipes' own folder and no preset uses it any
+/// more, whichever preset, a recipe's or a copy of one, named it last.
 fn dropped_file(spec: Option<&PresetSpec>) -> Vec<PathBuf> {
-    spec.filter(|spec| spec.from.is_some())
-        .and_then(|spec| spec.upstreams.clone())
+    spec.and_then(|spec| spec.upstreams.clone())
         .into_iter()
         .collect()
 }
@@ -561,9 +562,14 @@ mod tests {
             save_preset(home.path(), project.path(), Some(name), spec(upstreams)).unwrap();
         };
         let remove = |name: &str| remove_for_cli(home.path(), project.path(), Some(name)).unwrap();
-        // Two presets use it: removing one keeps it, removing both drops it.
+        // Two presets use it, the second a copy as `expose --save` makes,
+        // with no recipe named: removing one keeps it, both drops it.
         save("db", &own);
-        save("copy", &own);
+        let copy = PresetSpec {
+            upstreams: Some(own.clone()),
+            ..Default::default()
+        };
+        save_preset(home.path(), project.path(), Some("copy"), copy).unwrap();
         assert!(remove("db"));
         assert!(own.exists());
         assert!(remove("copy"));
