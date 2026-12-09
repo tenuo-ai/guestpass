@@ -206,6 +206,12 @@ pub enum SandboxError {
     Io(#[from] std::io::Error),
 }
 
+/// Host-owned storage for per-invocation Git views on macOS.
+#[cfg(target_os = "macos")]
+pub fn git_view_root() -> PathBuf {
+    macos::git_view_root()
+}
+
 /// A sandboxed command line, ready to spawn. Keep it alive until the
 /// process exits: it owns the run's private temporary directory.
 #[derive(Debug)]

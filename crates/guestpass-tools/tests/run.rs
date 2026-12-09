@@ -1313,12 +1313,24 @@ async fn git_view_selects_nested_repository_without_changing_build_environment()
 }
 
 #[cfg(target_os = "macos")]
+fn git_views_root() -> PathBuf {
+    use std::os::unix::fs::DirBuilderExt;
+    let root = guestpass_sandbox::git_view_root();
+    match std::fs::DirBuilder::new().mode(0o700).create(&root) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => panic!("{e}"),
+    }
+    root
+}
+
+#[cfg(target_os = "macos")]
 #[tokio::test]
 async fn git_view_directories_are_read_only_to_other_commands() {
     let fx = fixture();
     let view = tempfile::Builder::new()
         .prefix("guestpass-git-")
-        .tempdir()
+        .tempdir_in(git_views_root())
         .unwrap();
     let dir = view.path().canonicalize().unwrap();
     let owner = fx.home.join("owner-private");
@@ -1365,7 +1377,7 @@ async fn git_view_reads_are_private_to_the_owning_invocation() {
     let fx = fixture();
     let foreign = tempfile::Builder::new()
         .prefix("guestpass-git-")
-        .tempdir()
+        .tempdir_in(git_views_root())
         .unwrap();
     let foreign_path = foreign.path().canonicalize().unwrap();
     std::fs::write(foreign_path.join("HEAD"), "foreign-secret-head").unwrap();
@@ -1402,4 +1414,72 @@ echo finished
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn git_view_prefix_does_not_block_project_directories() {
+    let fx = fixture();
+    std::fs::create_dir(fx.project.join("guestpass-git-demo")).unwrap();
+    std::fs::create_dir_all(fx.project.join("node_modules/guestpass-git-helper")).unwrap();
+    let sha = fx.script("tools/ordinary.sh", "echo project > guestpass-git-demo/data; cat guestpass-git-demo/data; echo dependency > node_modules/guestpass-git-helper/data; cat node_modules/guestpass-git-helper/data");
+    let out = run(&item(&["tools/ordinary.sh"], &sha, "", 10), &fx.ctx())
+        .await
+        .unwrap();
+    assert_eq!(
+        out.stdout,
+        b"project\ndependency\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn git_split_indexes_work_in_filtered_views() {
+    for version in ["2", "4"] {
+        let fx = fixture();
+        let git = |args: &[&str]| {
+            assert!(
+                std::process::Command::new("/usr/bin/git")
+                    .args(args)
+                    .current_dir(&fx.project)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "index.version", version]);
+        std::fs::write(fx.project.join("tracked"), "tracked-data").unwrap();
+        git(&["add", "tracked"]);
+        git(&["update-index", "--split-index"]);
+        std::fs::write(fx.project.join("tracked-again"), "second").unwrap();
+        git(&["add", "tracked-again"]);
+        let path = "/usr/bin:/bin".to_string();
+        let ctx = fx.ctx();
+        for args in [
+            vec!["git", "status", "--short"],
+            vec!["git", "diff", "--cached", "--stat"],
+            vec!["git", "ls-files"],
+        ] {
+            let target = guestpass_tools::pin_run(
+                args.into_iter().map(str::to_string).collect(),
+                &fx.project,
+                Some(&path),
+                30,
+                Network::Offline,
+                Default::default(),
+            )
+            .unwrap();
+            let out = run(&target, &ctx).await.unwrap();
+            assert_eq!(
+                out.exit_code,
+                Some(0),
+                "v{version}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(String::from_utf8_lossy(&out.stdout).contains("tracked"));
+        }
+    }
 }

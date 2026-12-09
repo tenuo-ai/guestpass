@@ -32,7 +32,7 @@ toml = { version = "0.9", default-features = false, features = ["std", "parse", 
 tokio.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nix = { version = "0.30", features = ["fs"] }
+nix = { version = "0.30", features = ["fs", "user"] }
 
 [dev-dependencies]
 serde_json.workspace = true

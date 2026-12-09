@@ -81,15 +81,19 @@ fn quote(path: &Path) -> Result<String, SandboxError> {
     Ok(format!("\"{s}\""))
 }
 
+/// Shared host-only namespace, independent of a command's TMPDIR and project.
+pub(crate) fn git_view_root() -> PathBuf {
+    PathBuf::from(format!(
+        "/private/tmp/guestpass-git-views-{}",
+        nix::unistd::geteuid()
+    ))
+}
+
 /// Only this invocation may read its host-prepared Git view. Write denial
 /// remains in force, including for the owning invocation.
 pub(crate) fn allow_git_view(profile: &str, view: &Path) -> Result<String, SandboxError> {
     let view = view.canonicalize()?;
-    if view
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_none_or(|n| !n.starts_with("guestpass-git-"))
-    {
+    if view.parent() != Some(git_view_root().as_path()) || !view.is_dir() {
         return Err(SandboxError::BadPolicy("not a Git view directory".into()));
     }
     Ok(format!(
@@ -434,7 +438,12 @@ pub(crate) fn profile(
     }
     // Views are prepared by the unsandboxed host and shared read-only with
     // commands. Protect their names even before creation, across all runs.
-    p.push_str("(deny file-read* file-write* (regex #\"(^|/)guestpass-git-[^/]+(/|$)\"))\n");
+    let views = git_view_root();
+    p.push_str(&format!(
+        "(deny file-read* file-write* {} {})\n",
+        sub(&views)?,
+        lit(&views)?
+    ));
     Ok(p)
 }
 

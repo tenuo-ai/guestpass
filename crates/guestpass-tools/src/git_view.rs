@@ -282,6 +282,14 @@ impl GitView {
                 git.and_then(|git| read_settings(git, file, deadline))
             })
             .flatten();
+        let hash_len = if settings.as_ref().is_some_and(|s| {
+            s.iter()
+                .any(|(k, v)| k == "extensions.objectformat" && v == "sha256")
+        }) {
+            32
+        } else {
+            20
+        };
         let config = render(
             &settings.unwrap_or_else(|| vec![("core.repositoryformatversion".into(), "0".into())]),
         );
@@ -336,6 +344,34 @@ impl GitView {
                 remaining -= bytes.len();
                 view.write_file(Path::new(name), &bytes)?;
             } else {
+                if text == "index" && meta.is_file() {
+                    let index =
+                        guestpass_sandbox::open_command_input(root, entry.strip_prefix(root).ok()?)
+                            .ok()?;
+                    if protected_input(&index) {
+                        continue;
+                    }
+                    if let Some(shared_name) = shared_index(index, hash_len, deadline)? {
+                        let shared = real.join(&shared_name);
+                        if !explicitly_hidden(&shared)
+                            && !crate::files::is_secret_path(shared.strip_prefix(root).ok()?)
+                        {
+                            let source = guestpass_sandbox::open_command_input(
+                                root,
+                                shared.strip_prefix(root).ok()?,
+                            )
+                            .ok()?;
+                            if !protected_input(&source) {
+                                nix::unistd::symlinkat(
+                                    shared.as_path(),
+                                    &view.handle,
+                                    Path::new(&shared_name),
+                                )
+                                .ok()?;
+                            }
+                        }
+                    }
+                }
                 nix::unistd::symlinkat(entry.as_path(), &view.handle, Path::new(name)).ok()?;
             }
         }
@@ -387,7 +423,17 @@ impl Drop for GitView {
 fn unique_dir() -> Option<PathBuf> {
     use std::hash::{BuildHasher, Hasher};
     use std::os::unix::fs::DirBuilderExt;
-    let base = std::env::temp_dir();
+    use std::os::unix::fs::MetadataExt;
+    let base = guestpass_sandbox::git_view_root();
+    match std::fs::DirBuilder::new().mode(0o700).create(&base) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(_) => return None,
+    }
+    let meta = base.symlink_metadata().ok()?;
+    if !meta.is_dir() || meta.uid() != nix::unistd::geteuid().as_raw() || meta.mode() & 0o077 != 0 {
+        return None;
+    }
     for attempt in 0..16u32 {
         let mut noise = std::collections::hash_map::RandomState::new().build_hasher();
         noise.write_u32(attempt);
@@ -402,6 +448,102 @@ fn unique_dir() -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Find only the shared-index companion named by the index's link extension.
+/// Format: https://git-scm.com/docs/gitformat-index (versions 2, 3 and 4).
+/// Reads are streamed with bounded path lengths and the preparation deadline.
+fn shared_index(
+    file: std::fs::File,
+    hash_len: usize,
+    deadline: std::time::Instant,
+) -> Option<Option<String>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let end = file.metadata().ok()?.len().checked_sub(hash_len as u64)?;
+    let mut input = std::io::BufReader::new(file);
+    let mut header = [0u8; 12];
+    input.read_exact(&mut header).ok()?;
+    if &header[..4] != b"DIRC" {
+        return None;
+    }
+    let version = u32::from_be_bytes(header[4..8].try_into().ok()?);
+    if !(2..=4).contains(&version) {
+        return None;
+    }
+    let count = u32::from_be_bytes(header[8..12].try_into().ok()?);
+    for _ in 0..count {
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        let start = input.stream_position().ok()?;
+        input.seek(SeekFrom::Current((40 + hash_len) as i64)).ok()?;
+        let mut flags = [0u8; 2];
+        input.read_exact(&mut flags).ok()?;
+        if u16::from_be_bytes(flags) & 0x4000 != 0 {
+            input.seek(SeekFrom::Current(2)).ok()?;
+        }
+        if version == 4 {
+            let mut terminated = false;
+            for _ in 0..10 {
+                let mut byte = [0u8; 1];
+                input.read_exact(&mut byte).ok()?;
+                if byte[0] & 0x80 == 0 {
+                    terminated = true;
+                    break;
+                }
+            }
+            if !terminated {
+                return None;
+            }
+        }
+        let mut terminated = false;
+        for _ in 0..4096 {
+            let mut byte = [0u8; 1];
+            input.read_exact(&mut byte).ok()?;
+            if byte[0] == 0 {
+                terminated = true;
+                break;
+            }
+        }
+        if !terminated {
+            return None;
+        }
+        if version != 4 {
+            let used = input.stream_position().ok()?.checked_sub(start)?;
+            input
+                .seek(SeekFrom::Current(((8 - used % 8) % 8) as i64))
+                .ok()?;
+        }
+        if input.stream_position().ok()? > end {
+            return None;
+        }
+    }
+    while input.stream_position().ok()? < end {
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        let mut extension = [0u8; 8];
+        input.read_exact(&mut extension).ok()?;
+        let size = u32::from_be_bytes(extension[4..].try_into().ok()?) as u64;
+        let next = input.stream_position().ok()?.checked_add(size)?;
+        if next > end {
+            return None;
+        }
+        if &extension[..4] == b"link" {
+            if size < hash_len as u64 {
+                return None;
+            }
+            let mut hash = vec![0; hash_len];
+            input.read_exact(&mut hash).ok()?;
+            return Some(
+                hash.iter()
+                    .any(|b| *b != 0)
+                    .then(|| format!("sharedindex.{}", data_encoding::HEXLOWER.encode(&hash))),
+            );
+        }
+        input.seek(SeekFrom::Start(next)).ok()?;
+    }
+    Some(None)
 }
 
 /// The real config's kept settings, as git itself reads them: no includes,
@@ -872,6 +1014,29 @@ mod tests {
             guestpass_sandbox::scan_by_until(&root, &|_, _| false, Some(std::time::Instant::now()))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn malformed_split_index_extensions_are_refused() {
+        let parse = |bytes: &[u8], deadline| {
+            use std::io::{Seek, Write};
+            let mut file = tempfile::tempfile().unwrap();
+            file.write_all(bytes).unwrap();
+            file.rewind().unwrap();
+            shared_index(file, 20, deadline)
+        };
+        let deadline = std::time::Instant::now() + PREPARATION_TIMEOUT;
+        let mut bytes = b"DIRC\0\0\0\x02\0\0\0\0link\0\0\0\x14".to_vec();
+        bytes.extend([1; 20]);
+        bytes.extend([0; 20]);
+        assert_eq!(
+            parse(&bytes, deadline),
+            Some(Some(format!("sharedindex.{}", "01".repeat(20))))
+        );
+        assert!(parse(&bytes, std::time::Instant::now()).is_none());
+        bytes[16..20].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(parse(&bytes, deadline).is_none());
+        assert!(parse(&bytes[..12], deadline).is_none());
     }
 
     #[test]
