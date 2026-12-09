@@ -353,6 +353,67 @@ print('Installed',file=sys.stderr,flush=True)
         try await Task.sleep(nanoseconds: 300_000_000)
         check({ if case .paired = pairing.pairState { return true }; return false }(), "late Docker output cannot reopen prompt")
         pairing.cancelPairing()
+
+        // Gated call approvals show the manifest item's human-readable label.
+        let askState: SessionState = try decode(#"{"session":"s","root":"r","deadline":100,"closed":false,"manifest":{"items":[{"id":3,"target":{"kind":"mcp","server":"github","tool":"create_issue","definition":{}}}]},"pending":[],"asking":[{"id":"a1","grant":"g1","name":"agent","holder":"key","item":3,"arguments":{"title":"hi"},"since":1,"until":60}],"grants":[],"events":[{"event":{"sequence":1,"time":0,"kind":"asked","details":{"name":"agent","holder":"key"}}}]}"#)
+        check(askState.toolLabel(for: askState.asking[0]) == "Use create_issue from github", "call approval uses human-readable tool label")
+        let fallbackAsk: AskingCall = try decode(#"{"id":"a2","grant":"g1","name":"agent","holder":"key","item":99,"arguments":{},"since":1,"until":60}"#)
+        check(askState.toolLabel(for: fallbackAsk) == "tool #99", "missing manifest item falls back to item number")
+
+        // Editing presets preserves non-GUI fields, strips leading '#' on PR numbers,
+        // rejects invalid PR numbers, and removes the old key on rename.
+        let editHome = root.appendingPathComponent("edit-home")
+        try FileManager.default.createDirectory(at: editHome, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let editApp = GuestpassController(homeURL: editHome, loadSystemState: false)
+        let savedInitial = editApp.saveNewPreset(projectPath: editHome.path, named: "old-name", reads: ["README.md"], listRoot: true, envInfo: false, commandText: "npm test", githubRepo: "owner/repo", githubPR: "#42", allowComments: true)
+        check(savedInitial, "initial save succeeds with #42 PR")
+        let initialPreset = editApp.presets.first { $0.key == "old-name" }!
+        check(initialPreset.spec.pr == 42, "leading # stripped from PR number")
+        let badPR = editApp.saveNewPreset(projectPath: editHome.path, named: "old-name", reads: ["README.md"], listRoot: true, envInfo: false, commandText: "npm test", githubRepo: "owner/repo", githubPR: "not-a-number", allowComments: false, replacing: initialPreset)
+        check(!badPR && editApp.sessionError != nil, "non-numeric PR is rejected")
+        let editStoreFile = editHome.appendingPathComponent(".guestpass/presets.json")
+        var editDoc = try JSONSerialization.jsonObject(with: Data(contentsOf: editStoreFile)) as! [String: Any]
+        var namedMap = editDoc["named"] as! [String: [String: Any]]
+        namedMap["old-name"]?["seconds"] = 1800
+        namedMap["old-name"]?["read_dirs"] = ["src"]
+        editDoc["named"] = namedMap
+        try writePrivateAtomically(JSONSerialization.data(withJSONObject: editDoc), to: editStoreFile)
+        editApp.loadPresets()
+        let enrichedPreset = editApp.presets.first { $0.key == "old-name" }!
+        let renamed = editApp.saveNewPreset(projectPath: editHome.path, named: "new-name", reads: ["README.md", "Cargo.toml"], listRoot: true, envInfo: true, commandText: "npm test", githubRepo: "owner/repo", githubPR: "42", allowComments: false, replacing: enrichedPreset)
+        check(renamed && editApp.sessionError == nil, "rename edit succeeds")
+        check(editApp.presets.first { $0.key == "old-name" } == nil, "old preset key removed on rename")
+        let updatedPreset = editApp.presets.first { $0.key == "new-name" }!
+        check(updatedPreset.spec.reads == ["README.md", "Cargo.toml"], "edited reads saved")
+        check(updatedPreset.spec.seconds == 1800 && updatedPreset.spec.readDirs == ["src"], "non-GUI fields preserved across edit")
+
+        // Stopping a session archives its activity lines for post-session inspection.
+        editApp.activePresetId = updatedPreset.id
+        editApp.sessionState = askState
+        editApp.stopSession()
+        check(editApp.sessionState == nil, "session cleared on stop")
+        check(editApp.lastSessionActivity.count == 1, "last session activity preserved after stop")
+        check(editApp.lastSessionLabel == "@new-name", "last session label preserved after stop")
+
+        // Local MCP discovery includes Claude Desktop config.
+        let claudeDesktopDir = editHome.appendingPathComponent("Library/Application Support/Claude")
+        try FileManager.default.createDirectory(at: claudeDesktopDir, withIntermediateDirectories: true)
+        try Data(#"{"mcpServers":{"desktop-db":{"command":"npx","args":["-y","db-mcp"]}}}"#.utf8)
+            .write(to: claudeDesktopDir.appendingPathComponent("claude_desktop_config.json"))
+        editApp.discoverLocalMcpServers()
+        check(editApp.discoveredMcpServers.contains { $0.source == "Claude Desktop" && $0.name == "desktop-db" }, "Claude Desktop MCP server discovered")
+
+        // Docker pairing error formatting explains missing guestpass binary cleanly,
+        // and forceDirect does not mutate useDirectPairing.
+        let missingCliErr = GuestpassController.formatDockerJoinError(containerName: "devbox", output: #"OCI runtime exec failed: exec: "guestpass": executable file not found in $PATH"#)
+        check(missingCliErr.contains("not installed inside devbox"), "missing guestpass inside container gets actionable hint")
+        let directCheck = GuestpassController(homeURL: root, loadSystemState: false, dockerCommand: [docker.path])
+        directCheck.binaryPath = host.path
+        directCheck.useDirectPairing = false
+        directCheck.startPairing(dockerTarget: "box", forceDirect: true)
+        check(!directCheck.useDirectPairing, "forceDirect does not permanently mutate useDirectPairing")
+        directCheck.cancelPairing()
+
         print("macOS regression tests passed")
     }
 }

@@ -198,7 +198,18 @@ struct SessionState: Decodable {
     }
 }
 
+struct ActivityEntry: Identifiable, Equatable {
+    let id: UInt64
+    let time: String
+    let text: String
+    let warning: Bool
+}
+
 extension SessionState {
+    func toolLabel(for call: AskingCall) -> String {
+        itemsById[call.item]?.label ?? "tool #\(call.item)"
+    }
+
     /// Who each id is, as the dashboard works it out.
     var names: [String: String] {
         var known: [String: String] = [:]
@@ -259,12 +270,12 @@ extension SessionState {
     }
 
     /// Activity lines, newest first.
-    var activityLines: [(id: UInt64, time: String, text: String, warning: Bool)] {
+    var activityLines: [ActivityEntry] {
         let names = self.names, items = itemsById
         let automaticInvitations = automaticInvitationIds
         return events.compactMap { signed in
             guard let text = signed.event.line(names: names, items: items, automaticInvitations: automaticInvitations) else { return nil }
-            return (signed.id, signed.event.formattedTime, text, signed.event.isWarning)
+            return ActivityEntry(id: signed.id, time: signed.event.formattedTime, text: text, warning: signed.event.isWarning)
         }
     }
 }

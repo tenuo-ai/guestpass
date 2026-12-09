@@ -4,6 +4,7 @@ import UserNotifications
 
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     weak var controller: GuestpassController?
+    var openMainWindow: (() -> Void)?
     private var hotKey: GlobalHotKey?
     private var sigtermSource: DispatchSourceSignal?
 
@@ -55,7 +56,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let windows = NSApp.windows.filter { $0.canBecomeMain }
         let main = windows.first { $0.identifier?.rawValue.hasPrefix("main") == true }
             ?? windows.first { $0.identifier?.rawValue.localizedCaseInsensitiveContains("settings") != true }
-        main?.makeKeyAndOrderFront(nil)
+        if let main, main.isVisible {
+            main.makeKeyAndOrderFront(nil)
+        } else if let openMainWindow {
+            openMainWindow()
+        } else {
+            main?.makeKeyAndOrderFront(nil)
+        }
         controller?.hotkeyFocusTick += 1
     }
 
@@ -66,6 +73,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 }
 
+private struct SceneRootView: View {
+    @ObservedObject var controller: GuestpassController
+    let appDelegate: AppDelegate
+    let activateOnAppear: Bool
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        PopoverView(controller: controller)
+            .onAppear {
+                appDelegate.controller = controller
+                appDelegate.openMainWindow = { openWindow(id: "main") }
+                if activateOnAppear {
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+            }
+    }
+}
+
 @main
 struct GuestpassApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
@@ -73,23 +98,17 @@ struct GuestpassApp: App {
 
     var body: some Scene {
         Window("Guestpass", id: "main") {
-            PopoverView(controller: controller)
-                .onAppear {
-                    appDelegate.controller = controller
-                    NSApp.activate(ignoringOtherApps: true)
-                }
+            SceneRootView(controller: controller, appDelegate: appDelegate, activateOnAppear: true)
                 .onOpenURL { url in
                     controller.handleDeepLink(url)
+                    appDelegate.bringToFront()
                 }
         }
         .windowResizability(.contentSize)
         .defaultPosition(.center)
 
         MenuBarExtra {
-            PopoverView(controller: controller)
-                .onAppear {
-                    appDelegate.controller = controller
-                }
+            SceneRootView(controller: controller, appDelegate: appDelegate, activateOnAppear: false)
         } label: {
             HStack(spacing: 4) {
                 if controller.pendingApprovalCount > 0 {
