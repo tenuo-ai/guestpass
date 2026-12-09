@@ -3,7 +3,7 @@
 //! A host can allow bounded arguments inside a shared command without exposing
 //! a shell or arbitrary flags, for example:
 //!
-//! - `["npm", "test", "--", "{file:path:tests/**}"]`
+//! - `["tail", "-n", "{n:int:1..50}", "{file:path:logs/**}"]`
 //! - `["git", "log", "-n", "{n:int:1..50}", "--oneline"]`
 //! - `["git", "show", "--stat", "{sha:hex:7..40}"]`
 //! - `["cargo", "test", "-p", "{pkg:enum:guestpass,guestpass-authz}", "{filter:ident}"]`
@@ -11,7 +11,8 @@
 //! `argv[0]` (the program itself) is never parameterized and stays pinned by
 //! SHA-256. Each argument in `argv[1..]` may contain at most one placeholder
 //! (`prefix{name}suffix`), making both substitution and reverse verification
-//! deterministic and O(n).
+//! deterministic and O(n). File inputs must occupy a whole argument; execution
+//! substitutes an inherited descriptor path for the approved logical filename.
 
 use crate::is_one_line;
 use serde::{Deserialize, Serialize};
