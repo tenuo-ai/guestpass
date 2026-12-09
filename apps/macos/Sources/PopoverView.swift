@@ -178,12 +178,12 @@ struct PopoverView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
             }
-            .frame(minHeight: 270, maxHeight: 420)
+            .frame(minHeight: 290, maxHeight: 470)
 
             Divider()
             footerBar
         }
-        .frame(width: 364)
+        .frame(width: 400)
         .onAppear {
             controller.reloadDiskState()
         }
@@ -218,7 +218,7 @@ struct PopoverView: View {
             if controller.isSharing || controller.isStartingSession {
                 Button(action: { controller.stopSession() }) {
                     Label("Stop Sharing", systemImage: "stop.fill")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 12, weight: .semibold))
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.red)
@@ -235,14 +235,14 @@ struct PopoverView: View {
             HStack(spacing: 5) {
                 Circle().fill(Color.orange).frame(width: 6, height: 6)
                 Text("\(controller.pendingApprovalCount) awaiting approval")
-                    .font(.system(size: 11))
+                    .font(.system(size: 12))
                     .foregroundColor(.orange)
             }
         } else if controller.isStartingSession {
             HStack(spacing: 5) {
                 ProgressView().controlSize(.mini)
                 Text("Starting…")
-                    .font(.system(size: 11))
+                    .font(.system(size: 12))
                     .foregroundColor(.secondary)
             }
         } else if controller.isSharing {
@@ -250,15 +250,23 @@ struct PopoverView: View {
                 Circle().fill(Color.green).frame(width: 6, height: 6)
                 Text(sharingStatus)
                     .lineLimit(1)
-                    .font(.system(size: 11))
+                    .font(.system(size: 12))
                     .foregroundColor(.green)
                     .monospacedDigit()
             }
         } else {
             Text("Not sharing")
-                .font(.system(size: 11))
+                .font(.system(size: 12))
                 .foregroundColor(.secondary)
         }
+    }
+
+    /// "my-box asks to use orders-client", for an approval card.
+    private func pendingTitle(_ guest: PendingGuest) -> String {
+        let project = controller.presets.first(where: { $0.id == controller.activePresetId })?.displayName
+            ?? controller.attachedSessionTitle
+        let who = guest.trustedLabel ?? "Unpaired: \(guest.displayName)"
+        return project.map { "\(who) asks to use \($0)" } ?? "\(who) asks for access"
     }
 
     /// What is shared, and for how long, in the header.
@@ -299,14 +307,14 @@ struct PopoverView: View {
             if controller.attachedExternalPid != nil, let title = controller.attachedSessionTitle {
                 HStack(spacing: 8) {
                     Image(systemName: "terminal.fill")
-                        .font(.system(size: 11))
+                        .font(.system(size: 12))
                         .foregroundColor(.green)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Attached to terminal session: \(title)")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.system(size: 12, weight: .semibold))
                             .lineLimit(1)
                         Text("Approvals and Stop Sharing control the session running in your terminal.")
-                            .font(.system(size: 10))
+                            .font(.system(size: 11))
                             .foregroundColor(.secondary)
                     }
                     Spacer()
@@ -322,9 +330,9 @@ struct PopoverView: View {
                         .foregroundColor(brandAccent)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Web guestpass link ready")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.system(size: 12, weight: .semibold))
                         Text(webLink)
-                            .font(.system(size: 9.5, design: .monospaced))
+                            .font(.system(size: 10.5, design: .monospaced))
                             .foregroundColor(.secondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -348,11 +356,11 @@ struct PopoverView: View {
             if controller.presets.count > 2 {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
-                        .font(.system(size: 11))
+                        .font(.system(size: 12))
                         .foregroundColor(.secondary)
                     TextField("Filter projects (Return turns on the first)", text: $searchText)
                         .textFieldStyle(.plain)
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 12.5))
                         .focused($searchFocused)
                         .onSubmit {
                             // Turns the first match on; never stops one that is shared.
@@ -363,7 +371,7 @@ struct PopoverView: View {
                     if !searchText.isEmpty {
                         Button(action: { searchText = "" }) {
                             Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 11))
+                                .font(.system(size: 12))
                                 .foregroundColor(.secondary)
                         }
                         .buttonStyle(.borderless)
@@ -378,16 +386,16 @@ struct PopoverView: View {
             if filteredPresets.isEmpty && controller.presets.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Share a project or local MCP server")
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(.system(size: 13.5, weight: .semibold))
                     Text("Choose exact files, offline commands, a GitHub PR, or a local MCP server. Credentials stay on this Mac.")
-                        .font(.system(size: 11))
+                        .font(.system(size: 12))
                         .foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
 
                     HStack(spacing: 8) {
                         Button(action: { passOverlay = .addProject }) {
                             Label("Add Project", systemImage: "folder.badge.plus")
-                                .font(.system(size: 11.5, weight: .medium))
+                                .font(.system(size: 12.5, weight: .medium))
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(brandAccent)
@@ -396,7 +404,7 @@ struct PopoverView: View {
                         if !controller.discoveredMcpServers.isEmpty {
                             Button(action: { passOverlay = .shareMcp }) {
                                 Label("Share MCP", systemImage: "puzzlepiece.extension")
-                                    .font(.system(size: 11.5))
+                                    .font(.system(size: 12.5))
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
@@ -416,7 +424,7 @@ struct PopoverView: View {
                 HStack(spacing: 8) {
                     Button(action: { passOverlay = .addProject }) {
                         Label("Add Project", systemImage: "plus.circle")
-                            .font(.system(size: 11.5, weight: .medium))
+                            .font(.system(size: 12.5, weight: .medium))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 6)
                             .background(Color.primary.opacity(0.04))
@@ -427,7 +435,7 @@ struct PopoverView: View {
                     if !controller.discoveredMcpServers.isEmpty {
                         Button(action: { passOverlay = .shareMcp }) {
                             Label("Share Local MCP", systemImage: "puzzlepiece.extension")
-                                .font(.system(size: 11.5, weight: .medium))
+                                .font(.system(size: 12.5, weight: .medium))
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 6)
                                 .background(Color.primary.opacity(0.04))
@@ -443,16 +451,16 @@ struct PopoverView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "link.badge.plus")
                         .foregroundColor(brandAccent)
-                        .font(.system(size: 12))
+                        .font(.system(size: 13))
                     Text("No paired agents yet.")
-                        .font(.system(size: 11))
+                        .font(.system(size: 12))
                         .foregroundColor(.secondary)
                     Spacer()
                     Button("Pair") {
                         selectedTab = .devices
                         controller.startPairing()
                     }
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 12, weight: .medium))
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
                 }
@@ -467,15 +475,15 @@ struct PopoverView: View {
         HStack(spacing: 6) {
             Image(systemName: "checkmark.shield.fill")
                 .foregroundColor(.green)
-                .font(.system(size: 11))
+                .font(.system(size: 12))
             Text("Commands run offline in a sandbox. MCP tools run with your own access.")
-                .font(.system(size: 10))
+                .font(.system(size: 11))
                 .foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer()
             if controller.blockedCallCount > 0 {
                 Text("\(controller.blockedCallCount) blocked")
-                    .font(.system(size: 9.5, weight: .semibold))
+                    .font(.system(size: 10.5, weight: .semibold))
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1.5)
                     .background(Color.red.opacity(0.15))
@@ -503,19 +511,19 @@ struct PopoverView: View {
                     HStack(spacing: 8) {
                         Image(systemName: item.spec.upstreams != nil ? "puzzlepiece.extension.fill" : (item.isNamed ? "tag.fill" : "folder.fill"))
                             .foregroundColor(isOn ? .green : brandAccent)
-                            .font(.system(size: 12))
+                            .font(.system(size: 13))
                         VStack(alignment: .leading, spacing: 1) {
                             Text(item.displayName)
-                                .font(.system(size: 12.5, weight: .semibold))
+                                .font(.system(size: 13.5, weight: .semibold))
                                 .foregroundColor(.primary)
                             Text(summaryLine(for: item))
-                                .font(.system(size: 10.5))
+                                .font(.system(size: 11.5))
                                 .foregroundColor(.secondary)
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 4)
                         Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 9.5, weight: .semibold))
+                            .font(.system(size: 10.5, weight: .semibold))
                             .foregroundColor(.secondary.opacity(0.7))
                     }
                     .contentShape(Rectangle())
@@ -536,7 +544,7 @@ struct PopoverView: View {
                 Divider().opacity(0.5)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(item.subtitle)
-                        .font(.system(size: 10, design: .monospaced))
+                        .font(.system(size: 11, design: .monospaced))
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -551,15 +559,15 @@ struct PopoverView: View {
                                 HStack(spacing: 5) {
                                     ProgressView().controlSize(.mini)
                                     Text("Creating link...")
-                                        .font(.system(size: 10.5))
+                                        .font(.system(size: 11.5))
                                 }
                             } else if controller.copiedWebLinkPresetId == item.id {
                                 Label("Copied!", systemImage: "checkmark")
-                                    .font(.system(size: 10.5, weight: .medium))
+                                    .font(.system(size: 11.5, weight: .medium))
                                     .foregroundColor(.green)
                             } else {
                                 Label("Copy Web Link", systemImage: "link")
-                                    .font(.system(size: 10.5))
+                                    .font(.system(size: 11.5))
                             }
                         }
                         .buttonStyle(.bordered)
@@ -569,7 +577,7 @@ struct PopoverView: View {
 
                         if isOn {
                             Button("Activity") { selectedTab = .activity }
-                                .font(.system(size: 10.5))
+                                .font(.system(size: 11.5))
                                 .buttonStyle(.bordered)
                                 .controlSize(.mini)
                         }
@@ -586,7 +594,7 @@ struct PopoverView: View {
                             }
                         }) {
                             Image(systemName: "trash")
-                                .font(.system(size: 10.5))
+                                .font(.system(size: 11.5))
                         }
                         .buttonStyle(.borderless)
                         .foregroundColor(.red.opacity(0.85))
@@ -618,10 +626,10 @@ struct PopoverView: View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
                 Text("Add Project")
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: 13.5, weight: .semibold))
                 Spacer()
                 Button("Cancel") { passOverlay = .none }
-                    .font(.system(size: 11))
+                    .font(.system(size: 12))
                     .buttonStyle(.borderless)
             }
 
@@ -629,7 +637,7 @@ struct PopoverView: View {
                 HStack(spacing: 6) {
                     TextField("Choose a folder", text: $newProjectPath)
                         .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 11))
+                        .font(.system(size: 12))
                     Button("Choose…") { pickProjectFolder() }
                         .controlSize(.small)
                 }
@@ -638,48 +646,48 @@ struct PopoverView: View {
             formField("Files the agent may read") {
                 TextField("package.json, README.md", text: $newReadFiles)
                     .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 11))
+                    .font(.system(size: 12))
             }
 
             formField("Command the agent may run (optional)") {
                 TextField("npm test", text: $newCommand)
                     .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 11))
+                    .font(.system(size: 12))
             }
 
             formField("Name (optional)") {
                 TextField("The folder's name", text: $newPresetName)
                     .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 11))
+                    .font(.system(size: 12))
             }
 
             DisclosureGroup("More options", isExpanded: $showAdvancedPresetFields) {
                 VStack(alignment: .leading, spacing: 7) {
                     Text("GitHub pull request")
-                        .font(.system(size: 10.5))
+                        .font(.system(size: 11.5))
                         .foregroundColor(.secondary)
                     HStack(spacing: 6) {
                         TextField("owner/repo", text: $newGithubRepo)
                             .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 11))
+                            .font(.system(size: 12))
                         TextField("PR #", text: $newGithubPR)
                             .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 11))
+                            .font(.system(size: 12))
                             .frame(width: 56)
                     }
                     HStack(spacing: 12) {
                         Toggle("Project file list", isOn: $newListRoot)
                         Toggle("Tool versions", isOn: $newEnvInfo)
                     }
-                    .font(.system(size: 11))
+                    .font(.system(size: 12))
                     if !newGithubRepo.trimmingCharacters(in: .whitespaces).isEmpty {
                         Toggle("Allow comments on the pull request (you approve each)", isOn: $newAllowComments)
-                            .font(.system(size: 11))
+                            .font(.system(size: 12))
                     }
                 }
                 .padding(.top, 4)
             }
-            .font(.system(size: 11, weight: .medium))
+            .font(.system(size: 12, weight: .medium))
 
             HStack {
                 Spacer()
@@ -719,18 +727,18 @@ struct PopoverView: View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
                 Text("Share Local MCP Server")
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: 13.5, weight: .semibold))
                 Spacer()
                 Button("Cancel") {
                     selectedMcpServer = nil
                     passOverlay = .none
                 }
-                .font(.system(size: 11))
+                .font(.system(size: 12))
                 .buttonStyle(.borderless)
             }
 
             Text("Detected in Claude Code / Cursor. Credentials stay on this Mac.")
-                .font(.system(size: 10.5))
+                .font(.system(size: 11.5))
                 .foregroundColor(.secondary)
 
             if let srv = selectedMcpServer {
@@ -738,13 +746,13 @@ struct PopoverView: View {
                     Image(systemName: "puzzlepiece.extension.fill")
                         .foregroundColor(brandAccent)
                     Text(srv.name)
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                     Text("(\(srv.source))")
-                        .font(.system(size: 10.5))
+                        .font(.system(size: 11.5))
                         .foregroundColor(.secondary)
                     Spacer()
                     Button("Change") { selectedMcpServer = nil }
-                        .font(.system(size: 10.5))
+                        .font(.system(size: 11.5))
                         .buttonStyle(.borderless)
                 }
 
@@ -752,7 +760,7 @@ struct PopoverView: View {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
                         Text("Inspecting tools...")
-                            .font(.system(size: 11))
+                            .font(.system(size: 12))
                             .foregroundColor(.secondary)
                     }
                     .padding(.vertical, 6)
@@ -760,18 +768,18 @@ struct PopoverView: View {
                     VStack(alignment: .leading, spacing: 5) {
                         HStack {
                             Text("TOOL")
-                                .font(.system(size: 9.5, weight: .semibold))
+                                .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundColor(.secondary)
                             Spacer()
                             Text("ASK EACH CALL")
-                                .font(.system(size: 9.5, weight: .semibold))
+                                .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundColor(.secondary)
                         }
                         ForEach($controller.probedTools) { $tool in
                             HStack(spacing: 6) {
                                 Toggle(isOn: $tool.enabled) {
                                     Text(tool.name)
-                                        .font(.system(size: 11, design: .monospaced))
+                                        .font(.system(size: 12, design: .monospaced))
                                         .lineLimit(1)
                                 }
                                 .toggleStyle(.checkbox)
@@ -792,15 +800,15 @@ struct PopoverView: View {
                 } else {
                     if let note = controller.mcpProbeNote {
                         Text(note)
-                            .font(.system(size: 10.5))
+                            .font(.system(size: 11.5))
                             .foregroundColor(.secondary)
                     }
                     TextField("Allowed tools (comma-separated, blank = all)", text: $manualMcpTools)
                         .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 11))
+                        .font(.system(size: 12))
                     TextField("Tools requiring approval (comma-separated)", text: $manualMcpAsk)
                         .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 11))
+                        .font(.system(size: 12))
                 }
 
                 HStack {
@@ -835,14 +843,14 @@ struct PopoverView: View {
                                 .foregroundColor(brandAccent)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(srv.name)
-                                    .font(.system(size: 12, weight: .medium))
+                                    .font(.system(size: 13, weight: .medium))
                                 Text("\(srv.source) · \(srv.isStdio ? "stdio" : "HTTP")")
-                                    .font(.system(size: 10))
+                                    .font(.system(size: 11))
                                     .foregroundColor(.secondary)
                             }
                             Spacer()
                             Image(systemName: "chevron.right")
-                                .font(.system(size: 10))
+                                .font(.system(size: 11))
                                 .foregroundColor(.secondary)
                         }
                         .padding(8)
@@ -887,10 +895,10 @@ struct PopoverView: View {
                     Image(systemName: "plus.circle.fill")
                         .foregroundColor(brandAccent)
                     Text("Pair a Remote VPS or Container")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                     Spacer()
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 10))
+                        .font(.system(size: 11))
                         .foregroundColor(.secondary)
                 }
                 .padding(10)
@@ -906,11 +914,11 @@ struct PopoverView: View {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text("Opening pairing channel...")
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 12.5))
                         .foregroundColor(.secondary)
                     Spacer()
                     Button("Cancel") { controller.cancelPairing() }
-                        .font(.system(size: 10.5))
+                        .font(.system(size: 11.5))
                         .buttonStyle(.bordered)
                         .controlSize(.mini)
                 }
@@ -923,11 +931,11 @@ struct PopoverView: View {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
                 Text("Pairing local container \(containerName)...")
-                    .font(.system(size: 11.5))
+                    .font(.system(size: 12.5))
                     .foregroundColor(.secondary)
                 Spacer()
                 Button("Cancel") { controller.cancelPairing() }
-                    .font(.system(size: 10.5))
+                    .font(.system(size: 11.5))
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
             }
@@ -955,7 +963,7 @@ struct PopoverView: View {
                     HStack(spacing: 5) {
                         ProgressView().controlSize(.mini)
                         Text("Waiting...")
-                            .font(.system(size: 10.5))
+                            .font(.system(size: 11.5))
                             .foregroundColor(.secondary)
                     }
                     Spacer()
@@ -967,7 +975,7 @@ struct PopoverView: View {
                         }
                     }) {
                         Label(copiedFeedback ? "Copied!" : "Copy Join Command", systemImage: copiedFeedback ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 11, weight: .medium))
+                            .font(.system(size: 12, weight: .medium))
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(brandAccent)
@@ -976,14 +984,14 @@ struct PopoverView: View {
 
                 DisclosureGroup("Show command") {
                     Text(cmd)
-                        .font(.system(size: 10, design: .monospaced))
+                        .font(.system(size: 11, design: .monospaced))
                         .textSelection(.enabled)
                         .padding(6)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color.black.opacity(0.07))
                         .clipShape(RoundedRectangle(cornerRadius: 6))
                 }
-                .font(.system(size: 10.5))
+                .font(.system(size: 11.5))
                 .foregroundColor(.secondary)
             }
             .padding(10)
@@ -993,13 +1001,13 @@ struct PopoverView: View {
         case .confirming(let guestName, let guestKey, let confirmWords):
             VStack(alignment: .leading, spacing: 8) {
                 Text("Confirm code matches on \(guestName):")
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 12.5, weight: .medium))
                 Text(confirmWords)
                     .font(.system(size: 19, weight: .bold, design: .monospaced))
-                    .foregroundColor(brandAccent)
+                    .foregroundColor(.primary)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
-                    .background(brandAccent.opacity(0.1))
+                    .background(Color.primary.opacity(0.07))
                     .clipShape(RoundedRectangle(cornerRadius: 7))
                 if let guestWords = controller.dockerConfirmWords {
                     Text("Container code: \(guestWords)")
@@ -1012,13 +1020,13 @@ struct PopoverView: View {
                     Text("Waiting for the container's confirmation code…").font(.caption)
                 }
                 Text(guestKey)
-                    .font(.system(size: 9.5, design: .monospaced))
+                    .font(.system(size: 10.5, design: .monospaced))
                     .foregroundColor(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 if controller.trustedGuests.contains(where: { $0.label == guestName && $0.pubkey != guestKey }) {
                     Text("You already have an agent named \(guestName). Rename one in Agents to tell them apart.")
-                        .font(.system(size: 10.5))
+                        .font(.system(size: 11.5))
                         .foregroundColor(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -1059,7 +1067,7 @@ struct PopoverView: View {
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundColor(.green)
                 Text("Paired with \(guestName).")
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 12.5, weight: .medium))
                 Spacer()
                 Button("Go to Projects") {
                     controller.cancelPairing()
@@ -1076,7 +1084,7 @@ struct PopoverView: View {
             VStack(alignment: .leading, spacing: 8) {
                 pairOptionsBar
                 Text(message)
-                    .font(.system(size: 11))
+                    .font(.system(size: 12))
                     .foregroundColor(.red)
                 HStack {
                     Button("Try Again") { controller.startPairing() }
@@ -1084,7 +1092,7 @@ struct PopoverView: View {
                         .controlSize(.small)
                     Spacer()
                     Button("Close") { controller.cancelPairing() }
-                        .font(.system(size: 11))
+                        .font(.system(size: 12))
                         .buttonStyle(.borderless)
                 }
             }
@@ -1098,12 +1106,12 @@ struct PopoverView: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text("LOCAL DOCKER CONTAINERS")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(.secondary)
                     Spacer()
                     Button(action: { controller.refreshDockerContainers() }) {
                         Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 10))
+                            .font(.system(size: 11))
                     }
                     .buttonStyle(.borderless)
                 }
@@ -1112,19 +1120,19 @@ struct PopoverView: View {
                 ForEach(controller.dockerContainers) { c in
                     HStack(spacing: 8) {
                         Image(systemName: "shippingbox.fill")
-                            .font(.system(size: 11))
+                            .font(.system(size: 12))
                             .foregroundColor(.blue)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(c.name)
-                                .font(.system(size: 12, weight: .medium))
+                                .font(.system(size: 13, weight: .medium))
                             Text(c.image)
-                                .font(.system(size: 9.5, design: .monospaced))
+                                .font(.system(size: 10.5, design: .monospaced))
                                 .foregroundColor(.secondary)
                                 .lineLimit(1)
                         }
                         Spacer()
                         Button("Pair") { controller.pairDockerContainer(c) }
-                            .font(.system(size: 10.5, weight: .medium))
+                            .font(.system(size: 11.5, weight: .medium))
                             .buttonStyle(.bordered)
                             .controlSize(.mini)
                             .disabled(controller.isSharing)
@@ -1140,7 +1148,7 @@ struct PopoverView: View {
         if !controller.trustedGuests.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 Text("PAIRED AGENTS")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(.secondary)
                     .padding(.top, 4)
 
@@ -1148,25 +1156,25 @@ struct PopoverView: View {
                 ForEach(controller.trustedGuests) { guest in
                     HStack(spacing: 8) {
                         Image(systemName: "desktopcomputer")
-                            .font(.system(size: 11))
+                            .font(.system(size: 12))
                             .foregroundColor(.secondary)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(guest.label)
-                                .font(.system(size: 12, weight: .medium))
+                                .font(.system(size: 13, weight: .medium))
                             Text(guest.shortKey)
-                                .font(.system(size: 9.5, design: .monospaced))
+                                .font(.system(size: 10.5, design: .monospaced))
                                 .foregroundColor(.secondary)
                                 .help(guest.pubkey)
                             if sameNames.contains(guest.label) {
                                 Text("Same name as another agent: rename one")
-                                    .font(.system(size: 9.5))
+                                    .font(.system(size: 10.5))
                                     .foregroundColor(.orange)
                             }
                         }
                         Spacer()
                         Button(action: { renameAgent(guest) }) {
                             Image(systemName: "pencil")
-                                .font(.system(size: 10.5))
+                                .font(.system(size: 11.5))
                                 .foregroundColor(.secondary)
                         }
                         .buttonStyle(.borderless)
@@ -1187,7 +1195,7 @@ struct PopoverView: View {
                             }
                         }) {
                             Image(systemName: "trash")
-                                .font(.system(size: 10.5))
+                                .font(.system(size: 11.5))
                                 .foregroundColor(.secondary)
                         }
                         .buttonStyle(.borderless)
@@ -1217,7 +1225,7 @@ struct PopoverView: View {
                 }
                 Spacer()
                 Button("Close") { controller.cancelPairing() }
-                    .font(.system(size: 10.5))
+                    .font(.system(size: 11.5))
                     .buttonStyle(.borderless)
             }
             Picker("", selection: $controller.selectedClient) {
@@ -1239,10 +1247,10 @@ struct PopoverView: View {
                 HStack {
                     Circle().fill(Color.green).frame(width: 6, height: 6)
                     Text(env.grant.displayName)
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.system(size: 13, weight: .medium))
                     Spacer()
                     Button("End Access") { controller.revokeGrant(env.grant) }
-                        .font(.system(size: 10.5))
+                        .font(.system(size: 11.5))
                         .buttonStyle(.bordered)
                         .controlSize(.mini)
                 }
@@ -1253,21 +1261,21 @@ struct PopoverView: View {
             }
 
             VStack(alignment: .leading, spacing: 5) {
-                Text("RECENT CALLS")
-                    .font(.system(size: 10, weight: .semibold))
+                Text("ACTIVITY")
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(.secondary)
-                ForEach(state.events.prefix(12)) { signed in
+                ForEach(Array(state.activityLines.prefix(12)), id: \.id) { row in
                     HStack(spacing: 6) {
-                        Text(signed.event.formattedTime)
-                            .font(.system(size: 9.5, design: .monospaced))
+                        Text(row.time)
+                            .font(.system(size: 10.5, design: .monospaced))
                             .foregroundColor(.secondary)
                         Circle()
-                            .fill(signed.event.isWarning ? Color.red : Color.green)
+                            .fill(row.warning ? Color.orange : Color.green)
                             .frame(width: 5, height: 5)
-                        Text(signed.event.summary)
-                            .font(.system(size: 11))
-                            .foregroundColor(signed.event.isWarning ? .red : .primary)
-                            .lineLimit(1)
+                        Text(row.text)
+                            .font(.system(size: 12))
+                            .foregroundColor(.primary)
+                            .lineLimit(2)
                         Spacer()
                     }
                 }
@@ -1277,7 +1285,7 @@ struct PopoverView: View {
             .clipShape(RoundedRectangle(cornerRadius: 8))
         } else {
             Text("Nothing is shared right now. Turn on a project in Projects to see its calls here.")
-                .font(.system(size: 11.5))
+                .font(.system(size: 12.5))
                 .foregroundColor(.secondary)
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1289,24 +1297,34 @@ struct PopoverView: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Label("Session record", systemImage: "checkmark.seal.fill")
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(.system(size: 12.5, weight: .semibold))
                         .foregroundColor(.green)
                     Spacer()
                     Button("Show in Finder") { controller.revealLastReceipt() }
-                        .font(.system(size: 10.5))
+                        .font(.system(size: 11.5))
                         .buttonStyle(.borderless)
                     if controller.lastRootKey != nil {
                         Button("Verify") { controller.verifyLastReceipt() }
-                            .font(.system(size: 10.5, weight: .medium))
+                            .font(.system(size: 11.5, weight: .medium))
                             .buttonStyle(.bordered)
                             .controlSize(.mini)
                     }
                 }
                 if let output = controller.receiptVerificationOutput {
                     Text(output)
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundColor(.secondary)
+                        .font(.system(size: 12.5))
                         .fixedSize(horizontal: false, vertical: true)
+                    if let details = controller.receiptVerificationDetails, !details.isEmpty {
+                        DisclosureGroup("Details") {
+                            Text(details)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundColor(.secondary)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.secondary)
+                    }
                 }
             }
             .padding(10)
@@ -1324,15 +1342,15 @@ struct PopoverView: View {
                 Image(systemName: "envelope.open.fill")
                     .foregroundColor(brandAccent)
                 Text("Answer guestpass request")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                 Spacer()
                 Button(action: { controller.incomingWebRequestLink = nil }) {
-                    Image(systemName: "xmark").font(.system(size: 9.5))
+                    Image(systemName: "xmark").font(.system(size: 10.5))
                 }
                 .buttonStyle(.borderless)
             }
             Text(link)
-                .font(.system(size: 10, design: .monospaced))
+                .font(.system(size: 11, design: .monospaced))
                 .foregroundColor(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -1375,11 +1393,11 @@ struct PopoverView: View {
                             Image(systemName: "envelope.badge.shield.half.filled")
                                 .foregroundColor(.orange)
                             Text(req.trustedLabel.map { "Trusted: \($0) requested a pass" } ?? "Unverified name: \(req.displayName) requested a pass")
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(.system(size: 13, weight: .semibold))
                             Spacer()
                         }
                         Text(req.holder)
-                            .font(.system(size: 10, design: .monospaced))
+                            .font(.system(size: 11, design: .monospaced))
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                         if req.trustedLabel == nil {
@@ -1388,21 +1406,21 @@ struct PopoverView: View {
                         }
                         if let want = req.want, !want.isEmpty {
                             Text(want)
-                                .font(.system(size: 10.5))
+                                .font(.system(size: 11.5))
                                 .foregroundColor(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         if req.undelivered == true {
                             Text("Delivery failed: retry or check the dashboard")
-                                .font(.system(size: 10, design: .monospaced))
+                                .font(.system(size: 11, design: .monospaced))
                                 .foregroundColor(.orange)
                         } else if req.hasExplicitItems {
                             Text("\(namedCount) named item\(namedCount == 1 ? "" : "s")")
-                                .font(.system(size: 10, design: .monospaced))
+                                .font(.system(size: 11, design: .monospaced))
                                 .foregroundColor(.secondary)
                         } else {
                             Text("Pick files in the dashboard before approving")
-                                .font(.system(size: 10, design: .monospaced))
+                                .font(.system(size: 11, design: .monospaced))
                                 .foregroundColor(.secondary)
                         }
                         HStack(spacing: 6) {
@@ -1451,16 +1469,39 @@ struct PopoverView: View {
                         HStack {
                             Image(systemName: "hand.raised.fill")
                                 .foregroundColor(.orange)
-                            Text(guest.trustedLabel.map { "Trusted: \($0) wants a pass" } ?? "Unverified name: \(guest.displayName) wants a pass")
-                                .font(.system(size: 12, weight: .semibold))
+                            Text(pendingTitle(guest))
+                                .font(.system(size: 13, weight: .semibold))
+                                .fixedSize(horizontal: false, vertical: true)
                             Spacer()
                         }
-                        Text(guest.holder)
-                            .font(.system(size: 10, design: .monospaced))
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
+                        if let asked = guest.askedFor, !asked.isEmpty {
+                            Text("\u{201C}\(asked)\u{201D}")
+                                .font(.system(size: 12))
+                                .italic()
+                                .foregroundColor(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        let offered = (guest.items ?? []).compactMap { state.itemsById[$0]?.label }
+                        if !offered.isEmpty {
+                            VStack(alignment: .leading, spacing: 3) {
+                                ForEach(Array(offered.prefix(6).enumerated()), id: \.offset) { _, label in
+                                    Label(label, systemImage: label.hasPrefix("Run") ? "terminal" : "doc.text")
+                                        .font(.system(size: 12, design: .monospaced))
+                                        .lineLimit(1)
+                                }
+                                if offered.count > 6 {
+                                    Text("and \(offered.count - 6) more")
+                                        .font(.system(size: 11))
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+                        }
                         if guest.trustedLabel == nil {
-                            Text("Compare this full key with the guest over a trusted channel before approving.")
+                            Text(guest.holder)
+                                .font(.system(size: 11, design: .monospaced))
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text("Not a paired agent. Approve only if this key matches theirs.")
                                 .font(.caption)
                         }
                         HStack(spacing: 8) {
@@ -1494,12 +1535,12 @@ struct PopoverView: View {
                             Image(systemName: "lock.shield.fill")
                                 .foregroundColor(brandAccent)
                             Text("\(call.name) · tool #\(call.item)")
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(.system(size: 13, weight: .semibold))
                             Spacer()
                         }
                         ScrollView(.horizontal, showsIndicators: false) {
                             Text(call.prettyArguments)
-                                .font(.system(size: 10, design: .monospaced))
+                                .font(.system(size: 11, design: .monospaced))
                                 .textSelection(.enabled)
                                 .padding(6)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1540,13 +1581,13 @@ struct PopoverView: View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundColor(.orange)
-                .font(.system(size: 11.5))
+                .font(.system(size: 12.5))
             Text(message)
-                .font(.system(size: 11))
+                .font(.system(size: 12))
                 .fixedSize(horizontal: false, vertical: true)
             Spacer()
             Button(action: { controller.sessionError = nil }) {
-                Image(systemName: "xmark").font(.system(size: 9.5))
+                Image(systemName: "xmark").font(.system(size: 10.5))
             }
             .buttonStyle(.borderless)
         }
@@ -1560,7 +1601,7 @@ struct PopoverView: View {
     private func formField<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(label)
-                .font(.system(size: 10.5))
+                .font(.system(size: 11.5))
                 .foregroundColor(.secondary)
             content()
         }
@@ -1610,7 +1651,7 @@ struct PopoverView: View {
                 }
             }) {
                 Text("Guides")
-                    .font(.system(size: 10.5))
+                    .font(.system(size: 11.5))
                     .foregroundColor(.secondary)
             }
             .buttonStyle(.borderless)
@@ -1620,7 +1661,7 @@ struct PopoverView: View {
 
             SettingsLink {
                 Image(systemName: "gearshape")
-                    .font(.system(size: 11))
+                    .font(.system(size: 12))
                     .foregroundColor(.secondary)
             }
             .buttonStyle(.borderless)
@@ -1628,14 +1669,14 @@ struct PopoverView: View {
             .accessibilityLabel("Settings")
 
             Text("⌃⌥⌘G")
-                .font(.system(size: 10, design: .monospaced))
+                .font(.system(size: 11, design: .monospaced))
                 .foregroundColor(.secondary.opacity(0.75))
 
             Button("Quit") {
                 controller.cleanupBeforeQuit()
                 NSApp.terminate(nil)
             }
-            .font(.system(size: 11))
+            .font(.system(size: 12))
             .buttonStyle(.borderless)
         }
         .padding(.horizontal, 14)
@@ -1649,7 +1690,7 @@ private struct FlowPills: View {
         HStack(spacing: 4) {
             ForEach(pills.prefix(4), id: \.self) { pill in
                 Text(pill)
-                    .font(.system(size: 9.5, design: .monospaced))
+                    .font(.system(size: 10.5, design: .monospaced))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(Color.primary.opacity(0.07))

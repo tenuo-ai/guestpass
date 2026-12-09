@@ -52,6 +52,8 @@ final class GuestpassController: ObservableObject {
     @Published var lastReceiptPath: String?
     @Published var lastRootKey: String?
     @Published var receiptVerificationOutput: String?
+    /// What `guestpass verify-session` printed, under Details.
+    @Published var receiptVerificationDetails: String?
 
     // Deep-linked web request (`guestpass://answer?link=https://guest.tenuo.ai/r/...`)
     @Published var incomingWebRequestLink: String?
@@ -1075,6 +1077,7 @@ final class GuestpassController: ObservableObject {
             isCreatingWebLinkForPresetId = preset.id
         }
         receiptVerificationOutput = nil
+        receiptVerificationDetails = nil
         notifiedPendingIds.removeAll()
         notifiedAskingIds.removeAll()
 
@@ -1288,6 +1291,7 @@ final class GuestpassController: ObservableObject {
             sessionError = nil
             sharedWebLink = nil
             receiptVerificationOutput = nil
+        receiptVerificationDetails = nil
             externalSessionMisses = 0
             notifiedRequestHolder = nil
             notifiedPendingIds.removeAll()
@@ -1676,11 +1680,28 @@ final class GuestpassController: ObservableObject {
 
     func verifyLastReceipt() {
         guard let bin = binaryPath, let path = lastReceiptPath, let root = lastRootKey else { return }
-        let res = runCapture(bin, args: ["verify-session", path, "--root", root])
+        // A session still running has no closing checkpoint yet: check what
+        // it has recorded so far.
+        let running = sessionState.map { !$0.closed } ?? false
+        let res = runCapture(bin, args: ["verify-session", path, "--root", root] + (running ? ["--allow-incomplete"] : []))
         if res.code == 0 {
-            receiptVerificationOutput = res.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            let out = res.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            receiptVerificationDetails = out
+            // "Calls: 2 allowed, 0 denied." becomes the line people read.
+            var calls = ""
+            if let line = out.split(separator: "\n").first(where: { $0.hasPrefix("Calls:") }) {
+                // "2 allowed, 0 denied." becomes "2 calls allowed, 0 refused."
+                let parts = line.dropFirst("Calls:".count).trimmingCharacters(in: .whitespaces)
+                    .replacingOccurrences(of: "denied", with: "refused")
+                if let space = parts.firstIndex(of: " ") {
+                    let count = parts[..<space]
+                    calls = " \(count) \(count == "1" ? "call" : "calls")\(parts[space...])"
+                }
+            }
+            receiptVerificationOutput = (running ? "Signed by this Mac so far; the session is still running." : "Signed by this Mac, and unchanged.") + calls
         } else {
-            receiptVerificationOutput = "Verification failed: \(res.stderr.trimmingCharacters(in: .whitespacesAndNewlines))"
+            receiptVerificationDetails = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            receiptVerificationOutput = "This record does not check out."
         }
     }
 

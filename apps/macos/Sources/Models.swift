@@ -56,14 +56,15 @@ struct PresetSpec: Codable, Equatable {
         if let r = reads, !r.isEmpty {
             out.append(r.count == 1 ? "read \(r[0])" : "\(r.count) files")
         }
+        // The command before folders and listings: the row shows the first two.
+        if let cmd = command, !cmd.isEmpty {
+            out.append("run " + cmd.joined(separator: " "))
+        }
         if let rd = readDirs, !rd.isEmpty {
             out.append("dir \(rd[0])")
         }
         if let l = lists, !l.isEmpty {
             out.append("list \(l[0])")
-        }
-        if let cmd = command, !cmd.isEmpty {
-            out.append(cmd.joined(separator: " "))
         }
         if let gh = github {
             if let prNum = pr {
@@ -183,6 +184,35 @@ struct SessionState: Decodable {
     }
 }
 
+extension SessionState {
+    /// Who each id is, as the dashboard works it out.
+    var names: [String: String] {
+        var known: [String: String] = [:]
+        for signed in events {
+            let d = signed.event.details
+            if let id = d["id"]?.stringValue, let name = d["name"]?.stringValue { known[id] = name }
+            if let id = d["grant"]?["id"]?.stringValue, let name = d["grant"]?["name"]?.stringValue { known[id] = name }
+        }
+        for p in pending { known[p.id] = p.displayName }
+        for g in grants { known[g.grant.id] = g.grant.displayName }
+        return known
+    }
+
+    var itemsById: [UInt32: ManifestItem] {
+        Dictionary((manifest?.items ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    /// Activity lines, newest first.
+    var activityLines: [(id: UInt64, time: String, text: String, warning: Bool)] {
+        let names = self.names, items = itemsById
+        let askers = Set(events.filter { $0.event.kind == "asked" }.compactMap { $0.event.details["name"]?.stringValue })
+        return events.compactMap { signed in
+            guard let text = signed.event.line(names: names, items: items, askers: askers) else { return nil }
+            return (signed.id, signed.event.formattedTime, text, signed.event.isWarning)
+        }
+    }
+}
+
 struct NeverShareState: Decodable {
     let items: [UInt32]?
 }
@@ -232,6 +262,37 @@ struct SessionManifest: Decodable {
 struct ManifestItem: Decodable, Identifiable {
     let id: UInt32
     let target: AnyCodableValue
+
+    /// What the item lets an agent do, as the dashboard says it.
+    var label: String {
+        let path = target["path"]?.stringValue ?? ""
+        switch target["kind"]?.stringValue {
+        case "read": return "Read \(path)"
+        case "list": return path == "." ? "List the project's files" : "List \(path)"
+        case "stat": return "Check \(path)"
+        case "env_info": return "See tool versions"
+        case "run":
+            if case .array(let argv)? = target["argv"] {
+                return "Run " + argv.compactMap(\.stringValue).joined(separator: " ")
+            }
+            return "Run a command"
+        case "mcp":
+            return "Use \(target["tool"]?.stringValue ?? "a tool") from \(target["server"]?.stringValue ?? "an MCP server")"
+        default: return "Item \(id)"
+        }
+    }
+
+    /// The same, as a past action: "read package.json", "ran npm test".
+    var done: String {
+        let text = label
+        if text.hasPrefix("Read ") { return "read " + text.dropFirst(5) }
+        if text.hasPrefix("Run ") { return "ran " + text.dropFirst(4) }
+        if text.hasPrefix("List ") { return "listed " + text.dropFirst(5) }
+        if text.hasPrefix("Check ") { return "checked " + text.dropFirst(6) }
+        if text.hasPrefix("See ") { return "saw " + text.dropFirst(4) }
+        if text.hasPrefix("Use ") { return "used " + text.dropFirst(4) }
+        return "used " + text
+    }
 }
 
 struct PendingGuest: Decodable, Identifiable, Equatable {
@@ -240,10 +301,15 @@ struct PendingGuest: Decodable, Identifiable, Equatable {
     let holder: String
     let trustedLabel: String?
     let expires: UInt64
+    /// What approving gives them.
+    let items: [UInt32]?
+    /// The line an agent wrote when it asked this Mac itself.
+    let askedFor: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, name, holder, expires
+        case id, name, holder, expires, items
         case trustedLabel = "trusted_label"
+        case askedFor = "asked_for"
     }
 
     var displayName: String {
@@ -330,8 +396,51 @@ struct AuditEvent: Decodable {
         }
     }
 
+    /// The line the Activity tab shows, in the dashboard's words; nil for
+    /// steps that only matter inside the protocol.
+    func line(names: [String: String], items: [UInt32: ManifestItem], askers: Set<String>) -> String? {
+        func name(_ key: String) -> String {
+            if let id = details[key]?.stringValue, let n = names[id] { return n }
+            return details["name"]?.stringValue ?? "The agent"
+        }
+        func what(_ tried: Bool) -> String {
+            guard let raw = details["item"]?.intValue, let item = items[UInt32(raw)] else {
+                return tried ? "use an item" : "used an item"
+            }
+            if tried {
+                let l = item.label
+                return l.prefix(1).lowercased() + l.dropFirst()
+            }
+            return item.done
+        }
+        let who = details["name"]?.stringValue ?? "The agent"
+        switch kind {
+        case "opened", "started": return "You started sharing."
+        case "asked": return "\(who) asked for access."
+        case "invited", "claim_requested":
+            // An agent that asked this Mac gets these steps by itself.
+            if askers.contains(who) { return nil }
+            return kind == "invited" ? "You made a guestpass for \(who)." : "\(who) opened their guestpass."
+        case "admitted": return "You approved \(who)."
+        case "admission_denied":
+            if let id = details["id"]?.stringValue, let n = names[id] { return "You refused \(n)." }
+            return "You refused a request."
+        case "allowed": return "\(name("grant")) \(what(false))."
+        case "denied": return "\(name("grant")) tried to \(what(true)), and was refused."
+        case "revoked":
+            let n = details["id"]?.stringValue.flatMap { names[$0] } ?? "the agent"
+            return details["by"]?.stringValue == "guest" ? "\(n) ended their access." : "You ended access for \(n)."
+        case "approval_answered":
+            return (details["approved"]?.boolValue ?? false) ? "You approved a call." : "You refused a call."
+        case "reissued": return "You changed access."
+        case "closed": return "You ended the session."
+        case "completed", "failed_or_cancelled", "gateway_custody": return nil
+        default: return nil
+        }
+    }
+
     var isWarning: Bool {
-        kind == "denied" || kind == "revoked"
+        kind == "denied"
     }
 
     var formattedTime: String {
