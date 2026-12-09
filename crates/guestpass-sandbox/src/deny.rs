@@ -1009,12 +1009,21 @@ pub fn scan(root: &Path) -> Result<Vec<PathBuf>, String> {
 /// [`scan`], with the caller's own rule for what is secret: an entry's
 /// name and its path relative to `root`.
 pub fn scan_by(root: &Path, secret: &dyn Fn(&str, &Path) -> bool) -> Result<Vec<PathBuf>, String> {
+    scan_by_until(root, secret, None)
+}
+
+/// A bounded scan with an optional deadline, checked while traversing entries.
+pub fn scan_by_until(
+    root: &Path,
+    secret: &dyn Fn(&str, &Path) -> bool,
+    deadline: Option<std::time::Instant>,
+) -> Result<Vec<PathBuf>, String> {
     let mut found: Vec<PathBuf> = GIT_SECRETS
         .iter()
         .map(|name| root.join(".git").join(name))
         .filter(|path| path.symlink_metadata().is_ok())
         .collect();
-    found.extend(walk(root, secret, true)?);
+    found.extend(walk(root, secret, true, deadline)?);
     Ok(found)
 }
 
@@ -1022,13 +1031,18 @@ pub fn scan_by(root: &Path, secret: &dyn Fn(&str, &Path) -> bool) -> Result<Vec<
 /// [`scan`] finds secrets: through linked folders, with the same limits.
 /// A covered folder is returned, not what is in it.
 pub fn covered(root: &Path, never: &crate::NeverShare) -> Result<Vec<PathBuf>, String> {
-    walk(root, &|_, rel| never.covers(rel), false)
+    walk(root, &|_, rel| never.covers(rel), false, None)
 }
 
 /// Entries under `root` that `hit` matches by name or by path relative to
 /// `root`; a match is not searched further. `.git` is never searched: with
 /// `git`, what is directly inside it is matched too.
-fn walk(root: &Path, hit: &dyn Fn(&str, &Path) -> bool, git: bool) -> Result<Vec<PathBuf>, String> {
+fn walk(
+    root: &Path,
+    hit: &dyn Fn(&str, &Path) -> bool,
+    git: bool,
+    deadline: Option<std::time::Instant>,
+) -> Result<Vec<PathBuf>, String> {
     use std::collections::HashSet;
     use std::os::unix::fs::MetadataExt;
     let mut found = Vec::new();
@@ -1041,6 +1055,9 @@ fn walk(root: &Path, hit: &dyn Fn(&str, &Path) -> bool, git: bool) -> Result<Vec
     let (mut seen, mut seen_deps) = (0usize, 0usize);
     // Every entry looked at counts, wherever it is.
     let mut count = |in_deps: bool| {
+        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+            return Err("secret scan preparation deadline exceeded".into());
+        }
         match in_deps {
             false => seen += 1,
             true => seen_deps += 1,

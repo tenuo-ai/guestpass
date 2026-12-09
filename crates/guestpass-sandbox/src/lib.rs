@@ -41,8 +41,8 @@ pub use deny::{
     PROJECT_READ_ONLY, ProtectedEntries, ProtectedReach, covered, folded, folders_to_keep,
     home_root_secrets, home_roots, inside_any, install_read_only, is_env_file_name, is_secret_file,
     is_secret_name, linked_secret_targets, outside_dependencies, protected_reach,
-    protected_second_name_refusal, scan, scan_by, second_name, second_name_refusal, secret_link,
-    secret_link_refusal, writable_outside_project,
+    protected_second_name_refusal, scan, scan_by, scan_by_until, second_name, second_name_refusal,
+    secret_link, secret_link_refusal, writable_outside_project,
 };
 pub use launcher::{SETUP_FAILED, launcher_main};
 
@@ -220,6 +220,25 @@ pub struct Wrapped {
 }
 
 impl Wrapped {
+    /// Grant this Seatbelt invocation read access to its own Git view.
+    #[cfg(target_os = "macos")]
+    pub fn allow_git_view(&mut self, view: &Path) -> Result<(), SandboxError> {
+        if self.program != Path::new(macos::SANDBOX_EXEC)
+            || self.args.first().is_none_or(|a| a != "-p")
+        {
+            return Err(SandboxError::BadPolicy(
+                "Git views require a Seatbelt wrapper".into(),
+            ));
+        }
+        let profile = self
+            .args
+            .get(1)
+            .and_then(|a| a.to_str())
+            .ok_or_else(|| SandboxError::BadPolicy("missing Seatbelt profile".into()))?;
+        self.args[1] = macos::allow_git_view(profile, view)?.into();
+        Ok(())
+    }
+
     /// Bind argv positions (including argv[0]) to project-relative file inputs.
     /// Call only on a wrapper prefix, before appending the command.
     pub fn bind_read_paths(&mut self, paths: &[(usize, PathBuf)]) -> Result<(), SandboxError> {

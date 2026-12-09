@@ -534,6 +534,10 @@ pub(crate) async fn run_binary(
     };
     let mut wrapped = wrap_prefix_with_argv0(&sandbox_policy, ctx.isolation, &ctx.launcher, argv0)?;
     wrapped.bind_read_paths(path_args)?;
+    #[cfg(target_os = "macos")]
+    if let Some(view) = &git_view {
+        wrapped.allow_git_view(view.path())?;
+    }
     let mut prepared = prepared.wrap_with(&wrapped.program, wrapped.args.iter().cloned());
     for (key, value) in &wrapped.env {
         prepared = prepared.with_launch_env(

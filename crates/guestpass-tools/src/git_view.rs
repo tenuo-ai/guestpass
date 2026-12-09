@@ -7,16 +7,46 @@
 //! git stops at a config it cannot open.
 //!
 //! So a run on macOS gets its own git folder in a temporary directory:
-//! a config holding only settings that carry no secret, and links to every
-//! other entry of the real `.git`, as `git-new-workdir` does. `GIT_DIR`
+//! a config holding only settings that carry no secret, bounded copies of
+//! supported pseudo-refs, and links to supported metadata in the real `.git`. `GIT_DIR`
 //! points git at it. The real `.git` stays read-only to the command, the
 //! links resolve to it, and the folder is removed when the run ends.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Entries of `.git` the view never links: they stay out of reach.
-const NOT_LINKED: &[&str] = &["config", "config.worktree", "credentials"];
+const COPIED_REFS: &[&str] = &[
+    "HEAD",
+    "ORIG_HEAD",
+    "FETCH_HEAD",
+    "MERGE_HEAD",
+    "REBASE_HEAD",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "AUTO_MERGE",
+    "BISECT_HEAD",
+];
+const LINKED_ENTRIES: &[&str] = &[
+    "objects",
+    "refs",
+    "logs",
+    "index",
+    "packed-refs",
+    "shallow",
+    "info",
+    "reftable",
+    "MERGE_MSG",
+    "MERGE_MODE",
+    "SQUASH_MSG",
+    "BISECT_LOG",
+    "BISECT_NAMES",
+    "BISECT_EXPECTED_REV",
+    "rebase-merge",
+    "rebase-apply",
+    "sequencer",
+];
+const MAX_VIEW_BYTES: usize = 2 * 1024 * 1024;
+const PREPARATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Settings a run's git may see: how the repository is stored and which
 /// remote branch a local one follows. Not remote URLs, HTTP headers,
@@ -164,23 +194,33 @@ impl GitView {
         hidden: &[crate::host_grant::SecretSource],
     ) -> Option<Self> {
         use std::os::unix::fs::MetadataExt;
+        let deadline = std::time::Instant::now() + PREPARATION_TIMEOUT;
         let real = project.join(".git");
         let mut protected: Vec<_> = hidden.iter().map(|source| source.path.clone()).collect();
-        if let Some(never) = never {
-            protected.extend(guestpass_sandbox::covered(root, never).ok()?);
-        }
-        // The repository config has one narrow exception: its validated
-        // settings may be copied. Other secret aliases to it still protect
-        // the entire input, just as they do in Seatbelt.
+        // One deadline-bounded scan covers built-in secrets and never-share
+        // aliases. Only the ordinary config's validated settings are exempt.
         protected.extend(
-            guestpass_sandbox::scan(root)
-                .ok()?
-                .into_iter()
-                .filter(|path| path != &real.join("config")),
+            guestpass_sandbox::scan_by_until(
+                root,
+                &|_, rel| crate::files::is_secret_path(rel) || never.is_some_and(|n| n.covers(rel)),
+                Some(deadline),
+            )
+            .ok()?
+            .into_iter()
+            .filter(|path| {
+                path != &real.join("config")
+                    || path
+                        .strip_prefix(root)
+                        .ok()
+                        .is_some_and(|rel| never.is_some_and(|n| n.covers(rel)))
+            }),
         );
         let mut identities = Vec::new();
         let mut resolved = Vec::new();
         for path in &protected {
+            if std::time::Instant::now() >= deadline {
+                return None;
+            }
             match path.canonicalize() {
                 Ok(path) => {
                     let meta = path.metadata().ok()?;
@@ -239,20 +279,32 @@ impl GitView {
                 if protected_input(&file) {
                     return None;
                 }
-                git.and_then(|git| read_settings(git, file))
+                git.and_then(|git| read_settings(git, file, deadline))
             })
             .flatten();
         let config = render(
             &settings.unwrap_or_else(|| vec![("core.repositoryformatversion".into(), "0".into())]),
         );
+        let mut remaining = MAX_VIEW_BYTES.checked_sub(config.len())?;
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
         view.write_file(Path::new("config"), config.as_bytes())?;
-        for entry in std::fs::read_dir(&real).ok()?.flatten() {
-            let name = entry.file_name();
-            let text = name.to_string_lossy();
-            if NOT_LINKED.iter().any(|n| text.eq_ignore_ascii_case(n))
-                || explicitly_hidden(&entry.path())
+        // Never enumerate or copy arbitrary names supplied by a repository.
+        for name in COPIED_REFS.iter().chain(LINKED_ENTRIES) {
+            if std::time::Instant::now() >= deadline {
+                return None;
+            }
+            let entry = real.join(name);
+            let meta = match entry.symlink_metadata() {
+                Ok(meta) => meta,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return None,
+            };
+            let text = *name;
+            if explicitly_hidden(&entry)
                 || entry
-                    .path()
+                    .as_path()
                     .strip_prefix(root)
                     .ok()
                     .is_none_or(crate::files::is_secret_path)
@@ -261,32 +313,37 @@ impl GitView {
             }
             // Git reads a `HEAD` that is a link as the name of a ref, so
             // `HEAD`, `ORIG_HEAD` and the like are copied; the rest is linked.
-            let file = entry.file_type().is_ok_and(|t| t.is_file());
-            if file && text.ends_with("HEAD") {
-                let mut source = guestpass_sandbox::open_command_input(
-                    root,
-                    entry.path().strip_prefix(root).ok()?,
-                )
-                .ok()?;
+            if COPIED_REFS.contains(&text) {
+                if !meta.is_file() {
+                    continue;
+                }
+                let mut source =
+                    guestpass_sandbox::open_command_input(root, entry.strip_prefix(root).ok()?)
+                        .ok()?;
                 if protected_input(&source) {
                     continue;
                 }
                 use std::io::Read;
                 let mut bytes = Vec::new();
                 (&mut source)
-                    .take(1024 * 1024 + 1)
+                    .take((remaining.min(1024 * 1024) + 1) as u64)
                     .read_to_end(&mut bytes)
                     .ok()?;
-                if bytes.len() > 1024 * 1024 {
+                if bytes.len() > remaining.min(1024 * 1024) || std::time::Instant::now() >= deadline
+                {
                     return None;
                 }
-                view.write_file(Path::new(&name), &bytes)?;
+                remaining -= bytes.len();
+                view.write_file(Path::new(name), &bytes)?;
             } else {
-                nix::unistd::symlinkat(entry.path().as_path(), &view.handle, Path::new(&name))
-                    .ok()?;
+                nix::unistd::symlinkat(entry.as_path(), &view.handle, Path::new(name)).ok()?;
             }
         }
-        Some(view)
+        (std::time::Instant::now() < deadline).then_some(view)
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.dir
     }
 
     /// Never follow or replace a pre-existing destination, even if another
@@ -349,7 +406,11 @@ fn unique_dir() -> Option<PathBuf> {
 
 /// The real config's kept settings, as git itself reads them: no includes,
 /// no global or system files.
-fn read_settings(git: &Path, config: std::fs::File) -> Option<Vec<(String, String)>> {
+fn read_settings(
+    git: &Path,
+    config: std::fs::File,
+    deadline: std::time::Instant,
+) -> Option<Vec<(String, String)>> {
     use std::io::Read;
     let mut bytes = Vec::new();
     config.take(1024 * 1024 + 1).read_to_end(&mut bytes).ok()?;
@@ -359,7 +420,9 @@ fn read_settings(git: &Path, config: std::fs::File) -> Option<Vec<(String, Strin
     let text = String::from_utf8(config_output(
         git,
         &bytes,
-        std::time::Duration::from_secs(2),
+        deadline
+            .saturating_duration_since(std::time::Instant::now())
+            .min(std::time::Duration::from_secs(2)),
     )?)
     .ok()?;
     Some(
@@ -778,6 +841,36 @@ mod tests {
                 Some(nix::sys::wait::WaitPidFlag::WNOHANG)
             ),
             Err(nix::errno::Errno::ECHILD)
+        );
+    }
+
+    #[test]
+    fn arbitrary_sparse_heads_are_ignored_and_total_copy_bytes_are_bounded() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let real = root.join(".git");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::write(real.join("config"), "[core]\nrepositoryformatversion = 0\n").unwrap();
+        std::fs::write(real.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        for i in 0..128 {
+            std::fs::File::create(real.join(format!("sparse-{i}-HEAD")))
+                .unwrap()
+                .set_len(16 * 1024 * 1024)
+                .unwrap();
+        }
+        let view = GitView::prepare(&root, Some(system_git()), &root, None, &[]).unwrap();
+        assert!(!view.dir.join("sparse-0-HEAD").exists());
+        assert_eq!(std::fs::read_dir(&view.dir).unwrap().count(), 2);
+        for name in ["HEAD", "ORIG_HEAD"] {
+            std::fs::File::create(real.join(name))
+                .unwrap()
+                .set_len(1024 * 1024)
+                .unwrap();
+        }
+        assert!(GitView::prepare(&root, Some(system_git()), &root, None, &[]).is_none());
+        assert!(
+            guestpass_sandbox::scan_by_until(&root, &|_, _| false, Some(std::time::Instant::now()))
+                .is_err()
         );
     }
 

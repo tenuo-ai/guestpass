@@ -1358,3 +1358,48 @@ echo finished
     );
     assert!(dir.join("config").symlink_metadata().is_err());
 }
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn git_view_reads_are_private_to_the_owning_invocation() {
+    let fx = fixture();
+    let foreign = tempfile::Builder::new()
+        .prefix("guestpass-git-")
+        .tempdir()
+        .unwrap();
+    let foreign_path = foreign.path().canonicalize().unwrap();
+    std::fs::write(foreign_path.join("HEAD"), "foreign-secret-head").unwrap();
+    std::fs::write(foreign_path.join("config"), "foreign-secret-config").unwrap();
+    std::fs::create_dir(fx.project.join(".git")).unwrap();
+    std::fs::write(
+        fx.project.join(".git/config"),
+        "[core]\nrepositoryformatversion = 0\n",
+    )
+    .unwrap();
+    std::fs::write(fx.project.join(".git/HEAD"), "own-head\n").unwrap();
+    std::os::unix::fs::symlink(&foreign_path, fx.project.join("foreign-view")).unwrap();
+    let sha = fx.script(
+        "tools/git",
+        &format!(
+            r#"
+cat "$GIT_DIR/HEAD"
+cat '{}/HEAD' 2>/dev/null
+cat '{}/config' 2>/dev/null
+cat foreign-view/HEAD 2>/dev/null
+ls '{}' 2>/dev/null
+echo finished
+"#,
+            foreign_path.display(),
+            foreign_path.display(),
+            foreign_path.display()
+        ),
+    );
+    let target = item(&["tools/git", "log"], &sha, "", 10);
+    let out = run(&target, &fx.ctx()).await.unwrap();
+    assert_eq!(
+        out.stdout,
+        b"own-head\nfinished\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

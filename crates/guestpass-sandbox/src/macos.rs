@@ -81,6 +81,24 @@ fn quote(path: &Path) -> Result<String, SandboxError> {
     Ok(format!("\"{s}\""))
 }
 
+/// Only this invocation may read its host-prepared Git view. Write denial
+/// remains in force, including for the owning invocation.
+pub(crate) fn allow_git_view(profile: &str, view: &Path) -> Result<String, SandboxError> {
+    let view = view.canonicalize()?;
+    if view
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_none_or(|n| !n.starts_with("guestpass-git-"))
+    {
+        return Err(SandboxError::BadPolicy("not a Git view directory".into()));
+    }
+    Ok(format!(
+        "{profile}\n(allow file-read* (subpath {}) (literal {}))\n",
+        quote(&view)?,
+        quote(&view)?
+    ))
+}
+
 /// A rule for one path, whatever characters are in it. A path a quoted
 /// string cannot hold is matched as a pattern, with any character where
 /// one of those stands: the rule then covers a little more, never less.
@@ -416,7 +434,7 @@ pub(crate) fn profile(
     }
     // Views are prepared by the unsandboxed host and shared read-only with
     // commands. Protect their names even before creation, across all runs.
-    p.push_str("(deny file-write* (regex #\"(^|/)guestpass-git-[^/]+(/|$)\"))\n");
+    p.push_str("(deny file-read* file-write* (regex #\"(^|/)guestpass-git-[^/]+(/|$)\"))\n");
     Ok(p)
 }
 
