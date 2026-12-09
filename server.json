@@ -8,13 +8,13 @@
     "url": "https://github.com/tenuo-ai/guestpass",
     "source": "github"
   },
-  "version": "0.1.14",
+  "version": "0.1.15",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@tenuo/guestpass",
-      "version": "0.1.14",
+      "version": "0.1.15",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
