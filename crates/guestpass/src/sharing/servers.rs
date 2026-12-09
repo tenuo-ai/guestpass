@@ -121,8 +121,9 @@ pub fn known_host_key(home: &Path, host: &str) -> Result<String> {
     known_host_keys(home, host).map(|mut keys| keys.remove(0))
 }
 
-/// Every key `known_hosts` holds for `host`, the preferred type first.
-/// An error when there is none.
+/// Every key `known_hosts` holds for `host`, the preferred type first,
+/// leaving out any key marked `@revoked` in a known-hosts file. An error
+/// when there is none.
 pub fn known_host_keys(home: &Path, host: &str) -> Result<Vec<String>> {
     ensure!(
         guestpass_manifest::remote_alias_ok(host),
@@ -135,37 +136,50 @@ pub fn known_host_keys(home: &Path, host: &str) -> Result<Vec<String>> {
             .find(|(k, _)| k == key)
             .map(|(_, v)| v.clone())
     };
-    let name = get("hostkeyalias")
-        .or_else(|| get("hostname"))
-        .unwrap_or_else(|| host.to_string());
-    let port = get("port").unwrap_or_else(|| "22".into());
-    let lookup = if port == "22" {
-        name.clone()
-    } else {
-        format!("[{name}]:{port}")
+    // As ssh looks a host up: a HostKeyAlias as it is, and otherwise the
+    // host name, with the port when it is not 22.
+    let lookup = match get("hostkeyalias") {
+        Some(alias) => alias,
+        None => {
+            let name = get("hostname").unwrap_or_else(|| host.to_string());
+            match get("port").as_deref() {
+                None | Some("22") => name,
+                Some(port) => format!("[{name}]:{port}"),
+            }
+        }
     };
-    let files: Vec<String> = get("userknownhostsfile")
-        .map(|v| v.split_whitespace().map(String::from).collect())
-        .unwrap_or_default();
+    let files = |key: &str| -> Vec<String> {
+        get(key)
+            .map(|v| v.split_whitespace().map(String::from).collect())
+            .unwrap_or_default()
+    };
+    let user_files = files("userknownhostsfile");
     let mut found = Vec::new();
-    for file in files {
-        if !Path::new(&file).is_file() {
+    let mut revoked = Vec::new();
+    for (file, user) in user_files.iter().map(|f| (f, true)).chain(
+        files("globalknownhostsfile")
+            .iter()
+            .map(|f| (f, false))
+            .collect::<Vec<_>>(),
+    ) {
+        if !Path::new(file).is_file() {
             continue;
         }
         let out = std::process::Command::new("ssh-keygen")
-            .args(["-F", &lookup, "-f", &file])
+            .args(["-F", &lookup, "-f", file])
             .output()
             .context("could not run ssh-keygen")?;
         for line in String::from_utf8_lossy(&out.stdout).lines() {
-            if line.starts_with('#') || line.starts_with('@') {
-                continue;
-            }
             let words: Vec<&str> = line.split_whitespace().collect();
-            if let [_, kind, body, ..] = words[..] {
-                found.push(format!("{kind} {body}"));
+            match words[..] {
+                ["@revoked", _, kind, body, ..] => revoked.push(format!("{kind} {body}")),
+                [first, ..] if first.starts_with('#') || first.starts_with('@') => {}
+                [_, kind, body, ..] if user => found.push(format!("{kind} {body}")),
+                _ => {}
             }
         }
     }
+    found.retain(|key| guestpass_manifest::host_key_ok(key) && !revoked.contains(key));
     found.sort_by_key(|key| {
         let kind = key.split(' ').next().unwrap_or_default();
         KEY_ORDER
@@ -173,7 +187,6 @@ pub fn known_host_keys(home: &Path, host: &str) -> Result<Vec<String>> {
             .position(|k| *k == kind)
             .unwrap_or(KEY_ORDER.len())
     });
-    found.retain(|key| guestpass_manifest::host_key_ok(key));
     found.dedup();
     ensure!(
         !found.is_empty(),
@@ -311,5 +324,28 @@ mod tests {
         let missing = known_host_key(home, "web3").unwrap_err().to_string();
         assert!(missing.contains("ssh web3"), "{missing}");
         assert!(known_host_key(home, "deploy@web1").is_err());
+    }
+
+    #[test]
+    fn a_revoked_key_is_never_pinned_and_an_alias_is_looked_up_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        let known = home.join("kh");
+        std::fs::write(
+            &known,
+            format!("10.0.0.5 {KEY}\n@revoked 10.0.0.5 {KEY}\nprod-key {KEY}\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            home.join(".ssh/config"),
+            format!(
+                "Host web1\n  HostName 10.0.0.5\n  UserKnownHostsFile {k}\nHost prod\n  HostName 10.0.0.9\n  Port 2222\n  HostKeyAlias prod-key\n  UserKnownHostsFile {k}\n",
+                k = known.display()
+            ),
+        )
+        .unwrap();
+        assert!(known_host_key(home, "web1").is_err());
+        assert_eq!(known_host_key(home, "prod").unwrap(), KEY);
     }
 }
