@@ -1,5 +1,19 @@
 import Foundation
 
+/// Preserve argument boundaries in approvals and activity, as the dashboard does.
+func displayCommand(_ argv: [String]) -> String {
+    let safe = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_@%+=:,./-")
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.withoutEscapingSlashes]
+    return argv.map { arg in
+        if !arg.isEmpty && arg.unicodeScalars.allSatisfy({ safe.contains($0) }) { return arg }
+        guard let data = try? encoder.encode(arg), let quoted = String(data: data, encoding: .utf8) else {
+            return String(reflecting: arg)
+        }
+        return quoted
+    }.joined(separator: " ")
+}
+
 // MARK: - Presets (~/.guestpass/presets.json)
 
 struct PresetStore: Codable {
@@ -58,7 +72,7 @@ struct PresetSpec: Codable, Equatable {
         }
         // The command before folders and listings: the row shows the first two.
         if let cmd = command, !cmd.isEmpty {
-            out.append("run " + cmd.joined(separator: " "))
+            out.append("run " + displayCommand(cmd))
         }
         if let rd = readDirs, !rd.isEmpty {
             out.append("dir \(rd[0])")
@@ -202,12 +216,33 @@ extension SessionState {
         Dictionary((manifest?.items ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
     }
 
+    /// `ask_noting_new` records asked, invited, and claim_requested consecutively.
+    /// Only hide the automatic pair when the sequence, invitation ID, name and
+    /// holder agree. A truncated event window leaves entries visible.
+    var automaticInvitationIds: Set<String> {
+        let ordered = events.map(\.event).sorted { $0.sequence < $1.sequence }
+        var ids = Set<String>()
+        for (asked, pair) in zip(ordered, zip(ordered.dropFirst(), ordered.dropFirst(2))) {
+            let (invited, claimed) = pair
+            guard asked.kind == "asked", invited.kind == "invited", claimed.kind == "claim_requested",
+                  invited.sequence > asked.sequence, invited.sequence - asked.sequence == 1,
+                  claimed.sequence > invited.sequence, claimed.sequence - invited.sequence == 1,
+                  let id = invited.details["id"]?.stringValue, claimed.details["id"]?.stringValue == id,
+                  let name = asked.details["name"]?.stringValue,
+                  invited.details["name"]?.stringValue == name, claimed.details["name"]?.stringValue == name,
+                  let holder = asked.details["holder"]?.stringValue,
+                  claimed.details["holder"]?.stringValue == holder else { continue }
+            ids.insert(id)
+        }
+        return ids
+    }
+
     /// Activity lines, newest first.
     var activityLines: [(id: UInt64, time: String, text: String, warning: Bool)] {
         let names = self.names, items = itemsById
-        let askers = Set(events.filter { $0.event.kind == "asked" }.compactMap { $0.event.details["name"]?.stringValue })
+        let automaticInvitations = automaticInvitationIds
         return events.compactMap { signed in
-            guard let text = signed.event.line(names: names, items: items, askers: askers) else { return nil }
+            guard let text = signed.event.line(names: names, items: items, automaticInvitations: automaticInvitations) else { return nil }
             return (signed.id, signed.event.formattedTime, text, signed.event.isWarning)
         }
     }
@@ -292,7 +327,7 @@ struct ManifestItem: Decodable, Identifiable {
     /// A run item's command line, from its argv.
     var command: String? {
         guard target["kind"]?.stringValue == "run", case .array(let argv)? = target["argv"] else { return nil }
-        return argv.compactMap(\.stringValue).joined(separator: " ")
+        return displayCommand(argv.compactMap(\.stringValue))
     }
 
     /// The same, as a past action: "read package.json", "ran npm test".
@@ -411,7 +446,7 @@ struct AuditEvent: Decodable {
 
     /// The line the Activity tab shows, in the dashboard's words; nil for
     /// steps that only matter inside the protocol.
-    func line(names: [String: String], items: [UInt32: ManifestItem], askers: Set<String>) -> String? {
+    func line(names: [String: String], items: [UInt32: ManifestItem], automaticInvitations: Set<String>) -> String? {
         func name(_ key: String) -> String {
             if let id = details[key]?.stringValue, let n = names[id] { return n }
             return details["name"]?.stringValue ?? "The agent"
@@ -432,7 +467,7 @@ struct AuditEvent: Decodable {
         case "asked": return "\(who) asked for access."
         case "invited", "claim_requested":
             // An agent that asked this Mac gets these steps by itself.
-            if askers.contains(who) { return nil }
+            if let id = details["id"]?.stringValue, automaticInvitations.contains(id) { return nil }
             return kind == "invited" ? "You made a guestpass for \(who)." : "\(who) opened their guestpass."
         case "admitted":
             let id = details["id"]?.stringValue
