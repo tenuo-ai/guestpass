@@ -1287,6 +1287,22 @@ fn shutdown_signal() -> Result<tokio::sync::watch::Receiver<bool>> {
     Ok(rx)
 }
 
+/// Removes the control file at `path` only if it is still this session's
+/// (its token), under the same lock a starting host takes: a host that
+/// started on the path meanwhile keeps its file.
+fn remove_own_control_file(path: &std::path::Path, token: &str) {
+    let Ok(_lock) = control_file_lock(path) else {
+        return;
+    };
+    let ours = std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<control::Descriptor>(&bytes).ok())
+        .is_some_and(|descriptor| descriptor.token == token);
+    if ours {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 /// An exclusive lock on `<path>.lock`, for as long as it is held.
 fn control_file_lock(path: &std::path::Path) -> Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -2068,7 +2084,7 @@ async fn expose_session_once(
                 ui.abort();
                 endpoint.close().await;
                 if let Some(path) = &args.control_file {
-                    let _ = std::fs::remove_file(path);
+                    remove_own_control_file(path, &host.control);
                 }
                 return Err(error);
             }
@@ -2192,7 +2208,7 @@ async fn expose_session_once(
     }
     endpoint.close().await;
     if let Some(path) = &args.control_file {
-        let _ = std::fs::remove_file(path);
+        remove_own_control_file(path, &host.control);
     }
     if let Some(path) = &args.public_demo {
         // The demo is over with this host: stop offering it.
@@ -4736,6 +4752,29 @@ mod result_tests {
 
     /// A file at the control-file path that `guestpass owner` would not
     /// accept is never removed, even when nothing answers its port.
+    /// A host that ends removes its control file only while the file is
+    /// still its own: a host that started on the path meanwhile keeps its.
+    #[test]
+    fn a_host_removes_only_its_own_control_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("owner.json");
+        let mine = "m".repeat(43);
+        let theirs = "t".repeat(43);
+        let write = |token: &str| {
+            std::fs::write(
+                &path,
+                format!(r#"{{"url":"http://127.0.0.1:1/","token":"{token}"}}"#),
+            )
+            .unwrap()
+        };
+        write(&theirs);
+        super::remove_own_control_file(&path, &mine);
+        assert!(path.exists(), "another host's file stays");
+        write(&mine);
+        super::remove_own_control_file(&path, &mine);
+        assert!(!path.exists(), "its own file goes");
+    }
+
     #[tokio::test]
     async fn only_a_dead_control_file_is_replaced() {
         use std::os::unix::fs::PermissionsExt;
