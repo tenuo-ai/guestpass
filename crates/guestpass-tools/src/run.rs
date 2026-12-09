@@ -267,7 +267,11 @@ pub(crate) async fn run_binary(
     #[cfg(target_os = "macos")]
     let git_view = matches!(ctx.isolation, Isolation::Seatbelt)
         .then(|| {
-            let git = find_on_path("git", ctx.env.get("PATH"));
+            // The system's git, never one found on the run's PATH: that can
+            // name a folder of the project, which a run can write to, and
+            // this git runs outside the sandbox.
+            let git = developer_tool("git", Path::new("/usr/bin/git"))
+                .or_else(|| Some(PathBuf::from("/usr/bin/git")).filter(|p| p.is_file()));
             crate::git_view::GitView::prepare(&ctx.project_root, git.as_deref())
         })
         .flatten();
@@ -547,18 +551,6 @@ pub(crate) struct ResolvedBinary {
 
 /// A path with a slash is relative to the project and must stay inside it;
 /// a bare name (a package manager) is looked up on the run's `PATH`.
-/// The first `name` on `path`, Apple's shim resolved to its tool.
-#[cfg(target_os = "macos")]
-fn find_on_path(name: &str, path: Option<&String>) -> Option<PathBuf> {
-    let found = path
-        .into_iter()
-        .flat_map(std::env::split_paths)
-        .map(|dir| dir.join(name))
-        .find(|p| p.is_file())?;
-    let canonical = found.canonicalize().ok()?;
-    Some(developer_tool(name, &canonical).unwrap_or(canonical))
-}
-
 /// Where `xcrun` says Apple's developer tool `name` is, when `canonical`
 /// is the shim in `/usr/bin` that stands in for it.
 #[cfg(target_os = "macos")]

@@ -917,3 +917,37 @@ async fn git_runs_without_the_repository_config() {
         }
     }
 }
+
+/// What prepares a run's view of `.git` runs outside the sandbox, so it
+/// never uses a `git` from the run's PATH: a run can write one into the
+/// project for the next run to pick up.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_git_on_the_run_path_is_not_used_outside_the_sandbox() {
+    let fx = fixture();
+    std::fs::create_dir_all(fx.project.join(".git")).unwrap();
+    std::fs::write(fx.project.join(".git/config"), "[core]\n\tbare = false\n").unwrap();
+    std::fs::create_dir_all(fx.project.join("bin")).unwrap();
+    let marker = fx.home.join("ran-outside");
+    fx.script("bin/git", &format!("touch '{}'", marker.display()));
+    fx.script("tools/ok.sh", "echo ok");
+    let mut ctx = fx.ctx();
+    ctx.env.insert(
+        "PATH".into(),
+        format!("{}:/usr/bin:/bin", fx.project.join("bin").display()),
+    );
+    let target = guestpass_tools::pin_run(
+        vec!["tools/ok.sh".into()],
+        &fx.project,
+        ctx.env.get("PATH"),
+        10,
+        Network::Offline,
+        Default::default(),
+    )
+    .unwrap();
+    run(&target, &ctx).await.unwrap();
+    assert!(
+        !marker.exists(),
+        "the project's git ran outside the sandbox"
+    );
+}
