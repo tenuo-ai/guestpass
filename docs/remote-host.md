@@ -2,7 +2,7 @@
 
 Turn a running Docker container, staging VM or headless Linux server into a temporary, scoped MCP server for your local AI agent (Claude Code, Cursor or any MCP client).
 
-Your agent reads only the files you list and runs only the exact commands you allow, offline and without a shell. There is no SSH daemon to expose, no inbound port to open, and every session produces an offline-verifiable signed record.
+File tools read only the files you list. Your agent can also run the exact commands you allow, offline and without a shell. Those commands can read or change other non-secret project files inside the sandbox. There is no SSH daemon to expose, no inbound port to open, and every session produces an offline-verifiable signed record.
 
 ## Why this instead of `ssh-mcp` or `docker exec`
 
@@ -34,7 +34,7 @@ Install Guestpass on the target machine:
 
 - **With Node.js (containers or VMs):** run directly with `npx --yes @tenuo/guestpass ...` (works even in minimal images such as `node:22-slim`).
 - **With Homebrew on Linux:** `brew install tenuo-ai/tap/guestpass`
-- **Static Linux binary (`x64` or `arm64`, glibc 2.34+):** download `guestpass-linux-x64` (or `guestpass-linux-arm64`) and `SHA256SUMS` from [GitHub Releases](https://github.com/tenuo-ai/guestpass/releases) and verify with `sha256sum --check --ignore-missing SHA256SUMS`.
+- **Standalone Linux binary (`x64` or `arm64`, glibc 2.34+):** download `guestpass-linux-x64` (or `guestpass-linux-arm64`) and `SHA256SUMS` from [GitHub Releases](https://github.com/tenuo-ai/guestpass/releases) and verify with `sha256sum --check --ignore-missing SHA256SUMS`.
 
 Then expose only what you want your agent to inspect, naming your public key with `--admit`:
 
@@ -47,7 +47,7 @@ guestpass expose /app \
   --allow-requests \
   --seconds 1800 \
   --evidence /tmp/guestpass-record.json \
-  -- pg_isready
+  -- pg_isready --version
 ```
 
 What each flag does:
@@ -58,7 +58,7 @@ What each flag does:
 - `--env-info` offers OS, architecture and project tool versions.
 - `--admit YOUR_PUBLIC_KEY` admits only the holder of that key without a browser dashboard on the remote host.
 - `--allow-requests` lets your agent ask for one more file, folder listing or exact command while debugging; Guestpass prompts you in your agent's own window before adding it.
-- `-- pg_isready` offers one exact offline command (use repeatable `--run-json '["cmd","arg"]'` to offer more than one command).
+- `-- pg_isready --version` checks the PostgreSQL client version with one exact offline command (use repeatable `--run-json '["cmd","arg"]'` to offer more than one command).
 - `--seconds 1800` sets a hard deadline (30 minutes; up to 24 hours).
 
 The host prints one `guestpass connect ...` line. Only your key can use it.
@@ -89,7 +89,7 @@ This checks the Ed25519 signature chain and confirms nothing in the record was m
 
 If you prefer to approve each connection from your phone or a second terminal instead of pre-admitting a key with `--admit`:
 
-- **Approve from Telegram (`--listen --telegram`):** keep trusted keys with `guestpass trust add` on the host, then start `guestpass expose /app --read-dir logs --listen --telegram`. Your local agent requests access with `guestpass request --to ADDRESS`, and you tap **Let in** or **Deny** on Telegram.
+- **Approve from Telegram (`--listen --telegram`):** keep trusted keys with `guestpass trust add` on the host, then start `guestpass expose /app --read-dir logs --listen --telegram`. Your local agent requests access with `guestpass request --to ADDRESS --identity ~/.guestpass/remote.key`, and you tap **Let in** or **Deny** on Telegram.
 - **Approve from a second terminal (`--control-file`):** start `guestpass expose` with `--control-file /private/path/owner.json` and manage invitations and approvals with `guestpass owner`.
 
 See [Run on a server](multi-user-sharing.md#run-on-a-server) for the full command reference.
@@ -97,6 +97,6 @@ See [Run on a server](multi-user-sharing.md#run-on-a-server) for the full comman
 ## Container and Ubuntu notes
 
 - **Inside a Docker container:** shared commands run in a Linux user namespace + Landlock sandbox. Standard unprivileged Docker containers may block nested `unshare(CLONE_NEWUSER)` under the default seccomp profile; if you only need read-only file/log inspection (`--read`, `--read-dir`, `--list`, `--env-info`), no command sandbox is needed. To run sandboxed commands inside a container, pass `--security-opt seccomp=unconfined` or a seccomp profile that permits user namespaces.
-- **Ubuntu 23.10+ VMs:** Ubuntu restricts unprivileged user namespaces by default. Install the static binary at a fixed path and load the Guestpass AppArmor profile as described in [Commands on Ubuntu](multi-user-sharing.md#commands-on-ubuntu).
+- **Ubuntu 23.10+ VMs:** Ubuntu restricts unprivileged user namespaces by default. Install the standalone binary at a fixed path and load the Guestpass AppArmor profile as described in [Commands on Ubuntu](multi-user-sharing.md#commands-on-ubuntu).
 - **Transport:** key-based sessions (`--admit`, `--listen`) travel end-to-end encrypted over iroh QUIC through the iroh relay with no Guestpass bridge in the path. The host needs outbound HTTPS/QUIC access to the relay and zero open inbound ports.
 
