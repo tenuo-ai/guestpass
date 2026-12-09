@@ -5,14 +5,15 @@
 //! rendezvous code on the bridge (or prints a direct `pair:<addr>:<code>`
 //! token with `--direct`), and waits for one pairing handshake.
 //!
-//! Agent runs `guestpass join <CODE>`; MCP installation flags also require
-//! `--clients-stopped` after stopping clients that write their configuration.
-//! which resolves the host's iroh address, connects directly over iroh QUIC
-//! (`guestpass/pair/1`), proves possession of both the 6-digit code and its
-//! own Ed25519 identity key (`~/.guestpass/agent.key`, created automatically
-//! if absent), and displays a 3-word confirmation code (with commit-reveal
-//! nonces) bound to `(code, host_address, guest_pubkey, host_nonce, guest_nonce)`
-//! so a compromised bridge cannot MITM or adaptively grind the exchange.
+//! Agent runs `guestpass join <CODE>`, which resolves the host's iroh
+//! address, connects directly over iroh QUIC (`guestpass/pair/1`), proves
+//! possession of both the 6-digit code and its own Ed25519 identity key
+//! (`~/.guestpass/agent.key`, created automatically if absent), and displays
+//! a 3-word confirmation code (with commit-reveal nonces) bound to
+//! `(code, host_address, guest_pubkey, host_nonce, guest_nonce)` so a
+//! compromised bridge cannot MITM or adaptively grind the exchange. MCP
+//! installation flags also require `--clients-stopped`, after stopping the
+//! clients that write their configuration.
 //!
 //! Once the owner confirms on the host, the host saves the guest's Ed25519
 //! public key into `~/.guestpass/known-guests`, and the agent saves the
