@@ -430,6 +430,15 @@ pub(super) fn save_preset_as(
     replace: bool,
 ) -> Result<String> {
     change_store_dropping(home, |store| {
+        // A recipe file another command removed while this preset was
+        // being made is not saved as its configuration.
+        if let Some(path) = spec.upstreams.as_deref() {
+            ensure!(
+                !recipe_owned(home, path) || path.is_file(),
+                "{} was removed while this preset was being saved: make the preset again",
+                path.display()
+            );
+        }
         let total = store.projects.len() + store.named.len();
         let label = match name.filter(|s| !s.trim().is_empty()) {
             Some(n) => {
@@ -574,6 +583,12 @@ mod tests {
         assert!(own.exists());
         assert!(remove("copy"));
         assert!(!own.exists());
+        // A copy that names a recipe file removed meanwhile is not saved.
+        let gone = PresetSpec {
+            upstreams: Some(own.clone()),
+            ..Default::default()
+        };
+        assert!(save_preset(home.path(), project.path(), Some("late"), gone).is_err());
         // A file outside the recipes' folder is never removed.
         save("hand", &elsewhere);
         assert!(remove("hand"));
