@@ -1178,6 +1178,17 @@ fn capture_preset(args: &Expose) -> Result<presets::PresetSpec> {
         .evidence_dir
         .as_deref()
         .map(|dir| absolute_unresolved(dir, &cwd));
+    // A key named by its file is kept as an absolute path, so the preset
+    // finds the same file from any folder; a fingerprint is kept as it is.
+    let ssh_key = args
+        .ssh_key
+        .as_deref()
+        .map(|key| match key.starts_with("SHA256:") {
+            true => key.to_string(),
+            false => absolute_unresolved(std::path::Path::new(key), &cwd)
+                .to_string_lossy()
+                .into_owned(),
+        });
     Ok(presets::PresetSpec {
         project_path: Some(resolve_preset_path(&args.project)?),
         reads: args.reads.clone(),
@@ -1187,7 +1198,7 @@ fn capture_preset(args: &Expose) -> Result<presets::PresetSpec> {
         runs: args.runs.clone(),
         servers: args.servers.clone(),
         ssh_sign_in: args.ssh_sign_in.clone(),
-        ssh_key: args.ssh_key.clone(),
+        ssh_key,
         ssh_sign_in_without_asking: args.ssh_sign_in_without_asking,
         command: args.command.clone(),
         no_auto: args.no_auto,

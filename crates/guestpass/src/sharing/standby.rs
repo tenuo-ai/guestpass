@@ -1404,9 +1404,14 @@ pub async fn run(args: Standby) -> Result<()> {
                     listener, current,
                 )))
             }
+            // Asked for and not had, such as when another agent's
+            // standby serves it: ssh there would go through that agent's
+            // guestpass, so this one does not start.
             Err(error) => {
-                eprintln!("guestpass: no SSH sign-in socket: {error}");
-                None
+                endpoint.close().await;
+                return Err(error.context(
+                    "the SSH sign-in socket asked for with --ssh-agent-socket cannot be served: only one agent in this box can use it at a time",
+                ));
             }
         },
         None => None,

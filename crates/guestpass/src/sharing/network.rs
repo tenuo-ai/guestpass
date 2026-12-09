@@ -565,21 +565,26 @@ async fn dispatch(host: &Host, holder: &B64, request: Request) -> Result<Value> 
                     .is_some_and(|asked| room.call_unanswered(asked));
                 // A sign-in that fails its checks is refused before the
                 // owner is asked about it: no answer could make it pass.
-                if let Some(found) = room.manifest().get(item)
+                // The refusal counts against the grant's share of the log.
+                if let Some(found) = room.manifest().get(item).cloned()
                     && matches!(found.target, guestpass_manifest::Target::SignIn { .. })
-                    && room.active(&grant).is_ok_and(|g| g.holder == *holder)
                     && let Err(problem) =
                         guestpass_tools::ssh_sign::request(&arguments).and_then(|request| {
                             guestpass_tools::ssh_sign::check(&found.target, &request)
                         })
                 {
-                    eprintln!("Refused an SSH sign-in for item {item}: {problem}");
-                    room.record(
+                    let recorded = room.refuse_call(
+                        &grant,
+                        holder,
+                        item,
                         "sign_in_refused",
-                        json!({"grant": grant, "item": item, "reason": problem.to_string()}),
+                        &problem.to_string(),
                     )?;
                     drop(room);
-                    host.save().await?;
+                    if recorded {
+                        eprintln!("Refused an SSH sign-in for item {item}: {problem}");
+                        host.save().await?;
+                    }
                     return Err(NotRun.into());
                 }
                 // Nothing has run yet: a refusal here is said to be one.

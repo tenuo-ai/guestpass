@@ -158,20 +158,22 @@ pub async fn run(args: SshAgent) -> Result<()> {
     let serving = tokio::spawn(serve_socket(listener, current));
 
     let outcome = if let Some((program, rest)) = args.command.split_first() {
-        let status = tokio::process::Command::new(program)
-            .args(rest)
-            .env("SSH_AUTH_SOCK", &socket)
-            .status()
-            .await
-            .with_context(|| format!("could not start `{program}`"))?;
-        Some(status)
+        // Started or not, the socket is cleaned up below.
+        Some(
+            tokio::process::Command::new(program)
+                .args(rest)
+                .env("SSH_AUTH_SOCK", &socket)
+                .status()
+                .await
+                .with_context(|| format!("could not start `{program}`")),
+        )
     } else {
         println!(
             "SSH_AUTH_SOCK={}; export SSH_AUTH_SOCK;",
             shell_word(&socket)
         );
         eprintln!("Serving until you stop it (Ctrl-C).");
-        tokio::signal::ctrl_c().await?;
+        let _ = tokio::signal::ctrl_c().await;
         None
     };
     serving.abort();
@@ -181,7 +183,7 @@ pub async fn run(args: SshAgent) -> Result<()> {
     drop(folder);
     guest.endpoint.close().await;
     if let Some(status) = outcome {
-        std::process::exit(status.code().unwrap_or(1));
+        std::process::exit(status?.code().unwrap_or(1));
     }
     Ok(())
 }
