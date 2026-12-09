@@ -43,7 +43,7 @@ Calls that wait for your OK go to Telegram when `guestpass telegram link` is don
 | `container_restart` | `docker restart CONTAINER` | yes |
 | `reboot` | `sudo -n systemctl reboot` | yes |
 
-`UNIT` and `CONTAINER` must be one of the names you picked. `LINES` is 1 to 2000. Output is cut at 64 KiB per stream, and each command has 60 seconds, connection included. A command whose units or containers you left empty is left out for that server.
+`UNIT` and `CONTAINER` must be one of the names you picked. `LINES` is 1 to 2000. Output is cut at 64 KiB per stream, and each command has 60 seconds, connection included. Where the server has `timeout` (most Linux servers do), the command is stopped there at the limit too. A command whose units or containers you left empty is left out for that server.
 
 `restart` and `reboot` use `sudo -n`, which fails instead of asking for a password. They work only where the server's `sudoers` lets that account run that exact command without one:
 
