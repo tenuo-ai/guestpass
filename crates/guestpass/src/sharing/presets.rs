@@ -365,18 +365,48 @@ fn save_store(home: &Path, store: &PresetStore) -> Result<()> {
     Ok(())
 }
 
-fn change_store<T>(
+/// Changes the store under its lock. The change may leave recipe files
+/// that no preset uses any more. Those named are removed once the store is saved,
+/// under the same lock, if still no preset uses them then.
+fn change_store_dropping<T>(
     home: &Path,
-    mutate: impl FnOnce(&mut PresetStore) -> Result<(T, bool)>,
+    mutate: impl FnOnce(&mut PresetStore) -> Result<(T, bool, Vec<PathBuf>)>,
 ) -> Result<T> {
     let dir = trust::store_dir(home)?;
     let _lock = PresetLock::take(dir.join("presets.lock"))?;
     let mut store = load(home)?;
-    let (result, changed) = mutate(&mut store)?;
+    let (result, changed, dropped) = mutate(&mut store)?;
     if changed {
         save_store(home, &store)?;
+        for path in dropped {
+            if recipe_owned(home, &path) && !used(&store, &path) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
     }
     Ok(result)
+}
+
+/// Whether `path` is a file a recipe wrote: one in `~/.guestpass/upstreams`.
+fn recipe_owned(home: &Path, path: &Path) -> bool {
+    path.parent() == Some(home.join(".guestpass").join("upstreams").as_path())
+}
+
+/// Whether any saved preset names `path` as its upstreams.
+fn used(store: &PresetStore, path: &Path) -> bool {
+    store
+        .named
+        .values()
+        .chain(store.projects.values())
+        .any(|spec| spec.upstreams.as_deref() == Some(path))
+}
+
+/// The recipe file `spec` named, as one that may be dropped.
+fn dropped_file(spec: Option<&PresetSpec>) -> Vec<PathBuf> {
+    spec.filter(|spec| spec.from.is_some())
+        .and_then(|spec| spec.upstreams.clone())
+        .into_iter()
+        .collect()
 }
 
 pub(super) fn save_preset(
@@ -398,7 +428,7 @@ pub(super) fn save_preset_as(
     spec: PresetSpec,
     replace: bool,
 ) -> Result<String> {
-    change_store(home, |store| {
+    change_store_dropping(home, |store| {
         let total = store.projects.len() + store.named.len();
         let label = match name.filter(|s| !s.trim().is_empty()) {
             Some(n) => {
@@ -410,19 +440,19 @@ pub(super) fn save_preset_as(
                 if !store.named.contains_key(&key) && total >= MAX_PRESETS {
                     bail!("too many saved presets (limit {MAX_PRESETS})");
                 }
-                store.named.insert(key.clone(), spec);
-                format!("@{key}")
+                let dropped = dropped_file(store.named.insert(key.clone(), spec).as_ref());
+                (format!("@{key}"), dropped)
             }
             None => {
                 let key = project_key(project)?;
                 if !store.projects.contains_key(&key) && total >= MAX_PRESETS {
                     bail!("too many saved presets (limit {MAX_PRESETS})");
                 }
-                store.projects.insert(key.clone(), spec);
-                key
+                let dropped = dropped_file(store.projects.insert(key.clone(), spec).as_ref());
+                (key, dropped)
             }
         };
-        Ok((label, true))
+        Ok((label.0, true, label.1))
     })
 }
 
@@ -481,42 +511,27 @@ fn resolve_for_cli(home: &Path, cwd: &Path, arg: Option<&str>) -> Result<(String
 }
 
 fn remove_for_cli(home: &Path, cwd: &Path, arg: Option<&str>) -> Result<bool> {
-    let mut written = None;
-    let removed = change_store(home, |store| {
+    // The file a recipe wrote for a removed preset goes with it, unless
+    // another preset uses it too.
+    change_store_dropping(home, |store| {
         let removed = if let Some(raw) = arg {
             let trimmed = raw.trim().strip_prefix('@').unwrap_or(raw.trim());
-            if let Some(spec) = store.named.remove(trimmed) {
-                written = recipe_file(home, trimmed, &spec);
-                true
-            } else if store.projects.remove(raw).is_some() {
-                true
-            } else if let Ok(key) = project_key(Path::new(raw)) {
-                store.projects.remove(&key).is_some()
-            } else {
-                false
+            match store.named.remove(trimmed) {
+                Some(spec) => Some(spec),
+                None => match store.projects.remove(raw) {
+                    Some(spec) => Some(spec),
+                    None => project_key(Path::new(raw))
+                        .ok()
+                        .and_then(|key| store.projects.remove(&key)),
+                },
             }
         } else {
             let key = project_key(cwd)?;
-            store.projects.remove(&key).is_some()
+            store.projects.remove(&key)
         };
-        Ok((removed, removed))
-    })?;
-    // The file a recipe wrote for this preset goes with it, so the same
-    // recipe can make the preset again.
-    if let Some(path) = written {
-        let _ = std::fs::remove_file(path);
-    }
-    Ok(removed)
-}
-
-/// The upstreams file a recipe wrote for the preset `name`, if `spec` is
-/// one a recipe made and still names it.
-fn recipe_file(home: &Path, name: &str, spec: &PresetSpec) -> Option<PathBuf> {
-    let own = home
-        .join(".guestpass")
-        .join("upstreams")
-        .join(format!("{name}.json"));
-    (spec.from.is_some() && spec.upstreams.as_deref() == Some(own.as_path())).then_some(own)
+        let dropped = dropped_file(removed.as_ref());
+        Ok((removed.is_some(), removed.is_some(), dropped))
+    })
 }
 
 #[cfg(test)]
@@ -525,32 +540,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn removing_a_recipe_preset_removes_the_file_it_wrote() {
+    fn a_recipe_file_goes_when_no_preset_uses_it() {
         let home = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
         let dir = home.path().join(".guestpass").join("upstreams");
         std::fs::create_dir_all(&dir).unwrap();
-        let own = dir.join("db.json");
-        let other = home.path().join("mine.json");
+        let own = dir.join("db-abc.json");
+        let elsewhere = home.path().join("mine.json");
         std::fs::write(&own, "{}").unwrap();
-        std::fs::write(&other, "{}").unwrap();
-        let recipe = Some(RecipeRef {
-            recipe: "postgres-readonly".into(),
-            version: 1,
-        });
-        for (name, upstreams) in [("db", &own), ("hand", &other)] {
-            let spec = PresetSpec {
-                upstreams: Some(upstreams.clone()),
-                from: recipe.clone(),
-                ..Default::default()
-            };
-            save_preset(home.path(), project.path(), Some(name), spec).unwrap();
-        }
-        assert!(remove_for_cli(home.path(), project.path(), Some("db")).unwrap());
+        std::fs::write(&elsewhere, "{}").unwrap();
+        let spec = |upstreams: &Path| PresetSpec {
+            upstreams: Some(upstreams.to_path_buf()),
+            from: Some(RecipeRef {
+                recipe: "postgres-readonly".into(),
+                version: 1,
+            }),
+            ..Default::default()
+        };
+        let save = |name: &str, upstreams: &Path| {
+            save_preset(home.path(), project.path(), Some(name), spec(upstreams)).unwrap();
+        };
+        let remove = |name: &str| remove_for_cli(home.path(), project.path(), Some(name)).unwrap();
+        // Two presets use it: removing one keeps it, removing both drops it.
+        save("db", &own);
+        save("copy", &own);
+        assert!(remove("db"));
+        assert!(own.exists());
+        assert!(remove("copy"));
         assert!(!own.exists());
-        // A file the preset only names, not one a recipe wrote for it, stays.
-        assert!(remove_for_cli(home.path(), project.path(), Some("hand")).unwrap());
-        assert!(other.exists());
+        // A file outside the recipes' folder is never removed.
+        save("hand", &elsewhere);
+        assert!(remove("hand"));
+        assert!(elsewhere.exists());
     }
 
     #[test]

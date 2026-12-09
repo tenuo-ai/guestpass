@@ -496,13 +496,17 @@ fn make(
         return Ok(None);
     }
 
+    // A file of its own for each preset made: replacing or removing a
+    // preset never touches another's, and its name is the preset's as
+    // saved.
+    let name = args.name.trim();
     let upstreams = match &plan.upstreams {
         Some(servers) => Some(write_private(
             &trust::store_dir(home)?,
             "upstreams",
-            &args.name,
+            &format!("{name}-{}", &guestpass_session::room::random_id()[..8]),
             &json!({ "mcpServers": servers }),
-            args.replace,
+            false,
         )?),
         None => None,
     };
@@ -532,13 +536,17 @@ fn make(
         }),
         ..Default::default()
     };
-    Ok(Some(presets::save_preset_as(
-        home,
-        cwd,
-        Some(&args.name),
-        spec,
-        args.replace,
-    )?))
+    let written = spec.upstreams.clone();
+    match presets::save_preset_as(home, cwd, Some(name), spec, args.replace) {
+        Ok(label) => Ok(Some(label)),
+        // Not saved: the file made for it goes, so nothing is left behind.
+        Err(error) => {
+            if let Some(path) = written {
+                let _ = std::fs::remove_file(path);
+            }
+            Err(error)
+        }
+    }
 }
 
 /// Writes `~/.guestpass/FOLDER/NAME.json`, readable only by its owner.
@@ -1187,6 +1195,16 @@ mod tests {
         assert_eq!(spec.servers.len(), 1);
     }
 
+    /// The upstreams file of the saved preset `name`.
+    fn upstreams_of(home: &Path, cwd: &Path, name: &str) -> Value {
+        let path = presets::load_preset(home, cwd, Some(name))
+            .unwrap()
+            .1
+            .upstreams
+            .unwrap();
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
     fn from(name: &str, recipe: &str, set: &[&str]) -> NewArgs {
         NewArgs {
             from: recipe.into(),
@@ -1230,10 +1248,7 @@ mod tests {
             |_| Ok(true),
         )
         .unwrap();
-        let upstreams: Value = serde_json::from_slice(
-            &std::fs::read(home.join(".guestpass/upstreams/db.json")).unwrap(),
-        )
-        .unwrap();
+        let upstreams = upstreams_of(&home, &cwd, "db");
         let entry = &upstreams["mcpServers"]["postgres"];
         assert_eq!(entry["ask"], json!(["postgres_query"]));
         assert_eq!(entry["args"][2], "db.internal");
@@ -1276,22 +1291,53 @@ mod tests {
             )
             .is_err()
         );
-        // A file a recipe wrote is never overwritten without --replace.
+        // A file a recipe wrote is never overwritten.
+        let base = home.join(".guestpass");
+        write_private(&base, "upstreams", "taken", &json!({"a": 1}), false).unwrap();
+        assert!(write_private(&base, "upstreams", "taken", &json!({}), false).is_err());
         assert!(
-            write_private(
-                &home.join(".guestpass"),
-                "upstreams",
-                "db",
-                &json!({}),
-                false
+            std::fs::read_to_string(base.join("upstreams/taken.json"))
+                .unwrap()
+                .contains("\"a\"")
+        );
+        // Each preset has its own file, named as the preset is saved; a
+        // replaced preset's file goes, and a refused save leaves none.
+        let first = presets::load_preset(&home, &cwd, Some("db"))
+            .unwrap()
+            .1
+            .upstreams
+            .unwrap();
+        assert!(
+            first
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("db-")
+        );
+        let mut again = from(" db ", "postgres-readonly", &set);
+        again.replace = true;
+        make(&home, &cwd, &again, None, None, |_| Ok(true)).unwrap();
+        let second = presets::load_preset(&home, &cwd, Some("db"))
+            .unwrap()
+            .1
+            .upstreams
+            .unwrap();
+        assert_ne!(first, second);
+        assert!(!first.exists() && second.exists());
+        let files = || std::fs::read_dir(base.join("upstreams")).unwrap().count();
+        let before = files();
+        assert!(
+            make(
+                &home,
+                &cwd,
+                &from("db", "postgres-readonly", &set),
+                None,
+                None,
+                |_| Ok(true)
             )
             .is_err()
         );
-        assert!(
-            std::fs::read_to_string(home.join(".guestpass/upstreams/db.json"))
-                .unwrap()
-                .contains("postgres")
-        );
+        assert_eq!(files(), before);
     }
 
     #[test]
@@ -1325,10 +1371,7 @@ mod tests {
             |_| Ok(true),
         )
         .unwrap();
-        let upstreams: Value = serde_json::from_slice(
-            &std::fs::read(home.join(".guestpass/upstreams/k.json")).unwrap(),
-        )
-        .unwrap();
+        let upstreams = upstreams_of(&home, &cwd, "k");
         assert_eq!(
             upstreams["mcpServers"]["k8s"]["tools"],
             json!(["k8s_list", "k8s_get", "k8s_events", "k8s_pod_logs"])
