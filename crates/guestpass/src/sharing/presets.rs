@@ -8,7 +8,7 @@ use super::trust;
 use anyhow::{Result, bail, ensure};
 use clap::{Args, Subcommand};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -158,6 +158,11 @@ struct PresetStore {
     projects: BTreeMap<String, PresetSpec>,
     #[serde(default)]
     named: BTreeMap<String, PresetSpec>,
+    /// The upstreams files recipes wrote. Only these are ever removed,
+    /// and only once no preset uses them: a file you wrote yourself and
+    /// saved a preset with is never removed, wherever it is.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    recipe_files: BTreeSet<PathBuf>,
 }
 
 impl Default for PresetStore {
@@ -166,6 +171,7 @@ impl Default for PresetStore {
             version: PRESETS_VERSION,
             projects: BTreeMap::new(),
             named: BTreeMap::new(),
+            recipe_files: BTreeSet::new(),
         }
     }
 }
@@ -377,17 +383,22 @@ fn change_store_dropping<T>(
     let mut store = load(home)?;
     let (result, changed, dropped) = mutate(&mut store)?;
     if changed {
+        let gone: Vec<PathBuf> = dropped
+            .into_iter()
+            .filter(|path| store.recipe_files.contains(path) && !used(&store, path))
+            .collect();
+        for path in &gone {
+            store.recipe_files.remove(path);
+        }
         save_store(home, &store)?;
-        for path in dropped {
-            if recipe_owned(home, &path) && !used(&store, &path) {
-                let _ = std::fs::remove_file(path);
-            }
+        for path in gone {
+            let _ = std::fs::remove_file(path);
         }
     }
     Ok(result)
 }
 
-/// Whether `path` is a file a recipe wrote: one in `~/.guestpass/upstreams`.
+/// Whether `path` is in the folder recipes write their files to.
 fn recipe_owned(home: &Path, path: &Path) -> bool {
     path.parent() == Some(home.join(".guestpass").join("upstreams").as_path())
 }
@@ -438,6 +449,10 @@ pub(super) fn save_preset_as(
                 "{} was removed while this preset was being saved: make the preset again",
                 path.display()
             );
+            // A preset a recipe makes names the file it just wrote.
+            if spec.from.is_some() && recipe_owned(home, path) {
+                store.recipe_files.insert(path.to_path_buf());
+            }
         }
         let total = store.projects.len() + store.named.len();
         let label = match name.filter(|s| !s.trim().is_empty()) {
@@ -593,6 +608,17 @@ mod tests {
         save("hand", &elsewhere);
         assert!(remove("hand"));
         assert!(elsewhere.exists());
+        // Nor is one you wrote yourself in that folder and saved a preset
+        // with: no recipe wrote it.
+        let manual = dir.join("manual.json");
+        std::fs::write(&manual, "{}").unwrap();
+        let mine = PresetSpec {
+            upstreams: Some(manual.clone()),
+            ..Default::default()
+        };
+        save_preset(home.path(), project.path(), Some("manual"), mine).unwrap();
+        assert!(remove("manual"));
+        assert!(manual.exists());
     }
 
     #[test]

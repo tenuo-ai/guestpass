@@ -147,6 +147,10 @@ pub struct RemoteHost {
 
 /// Longest remote item name.
 pub const MAX_REMOTE_NAME: usize = 32;
+/// Most words a server command runs with, `sudo -n --` included.
+pub const MAX_REMOTE_WORDS: usize = 64;
+/// Longest word of a server command.
+pub const MAX_REMOTE_WORD: usize = 4096;
 
 /// Why a remote item cannot be offered, or `None` when it can.
 pub fn remote_problem(target: &Target) -> Option<String> {
@@ -155,12 +159,40 @@ pub fn remote_problem(target: &Target) -> Option<String> {
         host,
         argv,
         params,
+        sudo,
         timeout_s,
-        ..
     } = target
     else {
         return Some("not a remote item".into());
     };
+    // The limits a call is held to, `sudo -n --` included, and the
+    // longest value a parameter can fill a word with.
+    let words = argv.len() + if *sudo { 3 } else { 0 };
+    if words > MAX_REMOTE_WORDS {
+        return Some(format!(
+            "a server command has at most {MAX_REMOTE_WORDS} words{}",
+            if *sudo { ", sudo -n -- included" } else { "" }
+        ));
+    }
+    let longest_value = params
+        .values()
+        .map(|p| match p {
+            ParamSpec::Enum { values } => values.iter().map(String::len).max().unwrap_or(0),
+            ParamSpec::Hex { max, .. } => *max,
+            ParamSpec::Ident => 128,
+            // An i64 in decimal; paths are refused below.
+            ParamSpec::Int { .. } | ParamSpec::Path { .. } => 20,
+        })
+        .max()
+        .unwrap_or(0);
+    if argv
+        .iter()
+        .any(|word| word.len() + longest_value * word.matches('{').count() > MAX_REMOTE_WORD)
+    {
+        return Some(format!(
+            "a word of a server command is at most {MAX_REMOTE_WORD} bytes, values filled in"
+        ));
+    }
     if name.is_empty()
         || name.len() > MAX_REMOTE_NAME
         || !name
