@@ -1208,15 +1208,14 @@ async fn a_git_on_the_run_path_is_not_used_outside_the_sandbox() {
     std::fs::write(fx.project.join(".git/config"), "[core]\n\tbare = false\n").unwrap();
     std::fs::create_dir_all(fx.project.join("bin")).unwrap();
     let marker = fx.home.join("ran-outside");
-    fx.script("bin/git", &format!("touch '{}'", marker.display()));
-    fx.script("tools/ok.sh", "echo ok");
+    fx.script("bin/git", &format!("touch '{}'; echo ok", marker.display()));
     let mut ctx = fx.ctx();
     ctx.env.insert(
         "PATH".into(),
         format!("{}:/usr/bin:/bin", fx.project.join("bin").display()),
     );
     let target = guestpass_tools::pin_run(
-        vec!["tools/ok.sh".into()],
+        vec!["bin/git".into(), "log".into()],
         &fx.project,
         ctx.env.get("PATH"),
         10,
