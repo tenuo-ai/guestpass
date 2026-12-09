@@ -104,6 +104,11 @@ fn format_path_directive(label: &str, path: &Path) -> Result<String> {
         "{label} must be an absolute path: {text}"
     );
     check_line(label, text)?;
+    // A backslash at the end of a line continues the directive onto the next.
+    ensure!(
+        !text.ends_with('\\'),
+        "{label} cannot end with a backslash: {text}"
+    );
     Ok(text.replace('%', "%%"))
 }
 
@@ -401,6 +406,20 @@ mod tests {
             "{unit}"
         );
         assert!(unit.contains("TimeoutStopSec=60\n"));
+    }
+
+    #[test]
+    fn a_path_ending_in_a_backslash_is_refused() {
+        let mut args = base_args();
+        args.project = PathBuf::from("/srv/app\\");
+        assert!(
+            render(
+                Path::new("/usr/local/bin/guestpass"),
+                Path::new("/srv"),
+                &args
+            )
+            .is_err()
+        );
     }
 
     #[test]

@@ -1287,6 +1287,23 @@ fn shutdown_signal() -> Result<tokio::sync::watch::Receiver<bool>> {
     Ok(rx)
 }
 
+/// An exclusive lock on `<path>.lock`, for as long as it is held.
+fn control_file_lock(path: &std::path::Path) -> Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut name = path.as_os_str().to_owned();
+    name.push(".lock");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(std::path::PathBuf::from(name))?;
+    rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)?;
+    Ok(file)
+}
+
 /// A control file left by a session that is gone (a crash, a killed
 /// service) is removed, so a restarted service can write its own. One that
 /// a session still answers at, or that is not a control file, stays.
@@ -1304,12 +1321,24 @@ async fn clear_stale_control_file(path: &std::path::Path) -> Result<()> {
     if !meta.is_file() || meta.mode() & 0o077 != 0 || meta.len() > 4096 {
         return Err(not_ours());
     }
+    // Only what `guestpass owner` itself accepts as a descriptor is ever
+    // removed: anything else at this path is the owner's, and stays.
     let descriptor: control::Descriptor =
         serde_json::from_slice(&std::fs::read(path)?).map_err(|_| not_ours())?;
     let origin = reqwest::Url::parse(&descriptor.url).map_err(|_| not_ours())?;
     let (Some("127.0.0.1"), Some(port)) = (origin.host_str(), origin.port()) else {
         return Err(not_ours());
     };
+    if origin.scheme() != "http"
+        || origin.path() != "/"
+        || origin.query().is_some()
+        || origin.fragment().is_some()
+        || !origin.username().is_empty()
+        || origin.password().is_some()
+        || descriptor.token.len() != 43
+    {
+        return Err(not_ours());
+    }
     let answering = tokio::time::timeout(
         std::time::Duration::from_secs(2),
         tokio::net::TcpStream::connect(("127.0.0.1", port)),
@@ -1822,6 +1851,9 @@ async fn expose_session_once(
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let dashboard_url = if let Some(path) = &args.control_file {
+        // Held while a left-over file is checked, removed and replaced, so
+        // two hosts starting on one path cannot remove each other's file.
+        let _lock = control_file_lock(path)?;
         clear_stale_control_file(path).await?;
         private_write(
             path,
@@ -2170,7 +2202,10 @@ async fn expose_session_once(
     if let Some(error) = refused_later.lock().ok().and_then(|mut why| why.take()) {
         return Err(error);
     }
-    if !ended_by_signal && !was_stopped && args.keep_listening {
+    // The owner may have said stop while the session was closing: read
+    // again now that the owner's page is down.
+    let stopped_by_owner = host.room.lock().await.stopped_by_owner();
+    if !ended_by_signal && !was_stopped && !stopped_by_owner && args.keep_listening {
         Ok(SessionEnd::Rotate)
     } else {
         Ok(SessionEnd::Stop)
@@ -4697,6 +4732,44 @@ mod result_tests {
             .unwrap()
             .expose;
         assert_eq!(named.preset.as_deref(), Some("backend"));
+    }
+
+    /// A file at the control-file path that `guestpass owner` would not
+    /// accept is never removed, even when nothing answers its port.
+    #[tokio::test]
+    async fn only_a_dead_control_file_is_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("owner.json");
+        let write = |body: &str| {
+            std::fs::write(&path, body).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        // A closed port: bind one, note it, let it go.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        write(&format!(
+            r#"{{"url":"http://127.0.0.1:{port}/api","token":"x"}}"#
+        ));
+        assert!(super::clear_stale_control_file(&path).await.is_err());
+        assert!(path.exists(), "a file that is not a descriptor stays");
+        let token = "a".repeat(43);
+        write(&format!(
+            r#"{{"url":"http://127.0.0.1:{port}/","token":"{token}"}}"#
+        ));
+        super::clear_stale_control_file(&path).await.unwrap();
+        assert!(!path.exists(), "a dead session's descriptor goes");
+        // One a session still answers at stays.
+        let live = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = live.local_addr().unwrap().port();
+        write(&format!(
+            r#"{{"url":"http://127.0.0.1:{port}/","token":"{token}"}}"#
+        ));
+        assert!(super::clear_stale_control_file(&path).await.is_err());
+        assert!(path.exists());
     }
 
     #[test]

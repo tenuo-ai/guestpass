@@ -484,7 +484,7 @@ async fn handle(
                 let mut room = host.room.lock().await;
                 host.retain_evidence
                     .store(true, std::sync::atomic::Ordering::SeqCst);
-                room.stop();
+                room.stop_by_owner();
             }
             host.seal().await?;
             let evidence = host.room.lock().await.evidence();
@@ -753,7 +753,7 @@ async fn handle(
             "stop" => {
                 host.retain_evidence
                     .store(false, std::sync::atomic::Ordering::SeqCst);
-                room.stop();
+                room.stop_by_owner();
                 json!({"ok":true})
             }
             _ => anyhow::bail!("unknown action"),
