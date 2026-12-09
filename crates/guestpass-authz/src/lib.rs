@@ -105,7 +105,7 @@ fn constraints_for(tool: Tool, ids: &[u32]) -> ConstraintSet {
     // The target argument is checked against the manifest by the daemon;
     // the warrant only declares that the field exists.
     match tool {
-        Tool::McpCall => set.insert("arguments", Wildcard::new()),
+        Tool::McpCall | Tool::SshSign => set.insert("arguments", Wildcard::new()),
         Tool::EnvInfo => {}
         Tool::ListDir | Tool::ReadFile | Tool::Stat => set.insert(PATH_ARG, Wildcard::new()),
         Tool::Run => set.insert(ARGV_ARG, Wildcard::new()),
@@ -357,7 +357,7 @@ pub fn call_args(item: &Item) -> HashMap<String, ConstraintValue> {
         ConstraintValue::Integer(item.id.into()),
     )]);
     match &item.target {
-        Target::Mcp { .. } => {
+        Target::Mcp { .. } | Target::SignIn { .. } => {
             args.insert("arguments".into(), ConstraintValue::String("{}".into()));
         }
         Target::EnvInfo => {}
@@ -429,6 +429,16 @@ pub fn call_args_with(
             .iter()
             .any(|(key, value)| supplied.get(key) != Some(value))
         {
+            return Err(Denial::TargetMismatch(item.id));
+        }
+        let canonical =
+            serde_jcs::to_string(arguments).map_err(|_| Denial::TargetMismatch(item.id))?;
+        args.insert("arguments".into(), ConstraintValue::String(canonical));
+    } else if matches!(item.target, Target::SignIn { .. }) {
+        // The whole sign-in request is bound: the host's proof, the
+        // session and the bytes to sign. What they hold is checked where
+        // the sign-in runs.
+        if !arguments.is_object() {
             return Err(Denial::TargetMismatch(item.id));
         }
         let canonical =
@@ -580,7 +590,7 @@ impl Session {
         if item.target.tool() != tool {
             return Err(Denial::WrongKind(id));
         }
-        let expected = if matches!(item.target, Target::Mcp { .. }) {
+        let expected = if matches!(item.target, Target::Mcp { .. } | Target::SignIn { .. }) {
             let Some(ConstraintValue::String(encoded)) = args.get("arguments") else {
                 return Err(Denial::TargetMismatch(id));
             };

@@ -36,6 +36,7 @@ Run Guestpass on the **host** (the machine with the files, commands or credentia
 | [Failed CI runner](#debug-the-ci-job-that-only-fails-on-the-runner) | Your laptop | The failed CI runner | The repository variable `GUESTPASS_KEY` |
 | [Remote VM or container](docs/remote-host.md) | Your laptop | A container, staging VM or headless box | `guestpass expose --admit` (no SSH shell) |
 | [Check and fix your servers](docs/servers.md) | A container, VPS or your laptop | Your laptop, which runs the commands you pick over your own `ssh` | `guestpass pair` and `join` for a box, or an invitation for an agent on your laptop |
+| [Use your SSH key from a box](docs/ssh-sign-in.md) | A container or VPS | Your laptop, whose SSH agent signs each sign-in to the hosts you list | `guestpass expose --admit` with the box's key |
 | [A person helping you](docs/multi-user-sharing.md) | Their machine | Your laptop | A link you send; you approve when the key their page shows matches the one on your dashboard |
 
 ## Use cases

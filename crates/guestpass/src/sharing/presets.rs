@@ -37,6 +37,13 @@ pub struct PresetSpec {
     /// Commands on servers, run with the owner's own ssh.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub servers: Vec<super::servers::ServerCommand>,
+    /// Hosts the guest's ssh and git may sign in to with the owner's key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ssh_sign_in: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_key: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ssh_sign_in_without_asking: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub command: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -105,6 +112,17 @@ impl PresetSpec {
                 "{} server command(s) on {}",
                 self.servers.len(),
                 hosts.join(", ")
+            ));
+        }
+        if !self.ssh_sign_in.is_empty() {
+            parts.push(format!(
+                "SSH sign-in to {}{}",
+                self.ssh_sign_in.join(", "),
+                if self.ssh_sign_in_without_asking {
+                    " (without asking)"
+                } else {
+                    ""
+                }
             ));
         }
         if !self.command.is_empty() {

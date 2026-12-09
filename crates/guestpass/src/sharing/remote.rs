@@ -124,7 +124,21 @@ pub(super) fn items(status: &Value) -> Result<Vec<Item>> {
         status.get("pending").is_none(),
         "The owner has not approved access yet. Keep the invitation page open."
     );
-    Ok(serde_json::from_value(status["items"].clone())?)
+    let mut items: Vec<Item> = serde_json::from_value(status["items"].clone())?;
+    // A sign-in is for `ssh` and `git`, through `guestpass ssh-agent`: the
+    // agent is not offered it as a tool.
+    items.retain(|item| !matches!(item.target, Target::SignIn { .. }));
+    Ok(items)
+}
+/// The sign-in items in a status, for `guestpass ssh-agent`.
+pub(super) fn sign_in_items(status: &Value) -> Result<Vec<Item>> {
+    ensure!(
+        status.get("pending").is_none(),
+        "The owner has not approved access yet."
+    );
+    let mut items: Vec<Item> = serde_json::from_value(status["items"].clone())?;
+    items.retain(|item| matches!(item.target, Target::SignIn { .. }));
+    Ok(items)
 }
 pub(super) fn name(item: &Item) -> String {
     let suffix = match &item.target {
@@ -497,6 +511,24 @@ pub(super) async fn call(
     key: &SigningKey,
     status: &Value,
     item: &Item,
+    arguments: Value,
+) -> Result<Value> {
+    let output = call_output(endpoint, ticket, key, status, item, arguments).await?;
+    if matches!(item.target, Target::Mcp { .. }) {
+        Ok(output)
+    } else {
+        Ok(json!({"content":[{"type":"text","text":output.to_string()}],"isError":false}))
+    }
+}
+
+/// Makes one call of `item`, through any wait for the owner, and gives
+/// back what the host sent as its output.
+pub(super) async fn call_output(
+    endpoint: &iroh::Endpoint,
+    ticket: &Ticket,
+    key: &SigningKey,
+    status: &Value,
+    item: &Item,
     mut arguments: Value,
 ) -> Result<Value> {
     if let Target::Mcp { fixed, .. } = &item.target {
@@ -555,11 +587,7 @@ pub(super) async fn call(
         }
         tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
     };
-    if matches!(item.target, Target::Mcp { .. }) {
-        Ok(result["output"].clone())
-    } else {
-        Ok(json!({"content":[{"type":"text","text":result["output"].to_string()}],"isError":false}))
-    }
+    Ok(result["output"].clone())
 }
 /// Protocol framing, negotiation and lifecycle are owned by the official MCP SDK.
 #[derive(Clone)]

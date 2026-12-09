@@ -15,6 +15,7 @@ pub mod redact;
 pub mod remote;
 pub mod run;
 pub mod secrets;
+pub mod ssh_sign;
 
 pub use files::{
     MAX_FILE_BYTES, MAX_LIST_DEPTH, MAX_LIST_ENTRIES, MAX_READ_BYTES, ReadPart, is_secret_file,
@@ -348,6 +349,9 @@ pub async fn execute(target: &Target, ctx: &RunContext) -> Result<ToolOutput, To
             Ok(format_run_output(out, ctx))
         }
         Target::Remote { .. } => Ok(remote::run_remote(target, &serde_json::json!({}), ctx).await?),
+        Target::SignIn { .. } => Err(ToolError::NotFound(
+            "a sign-in runs with its request, through the sharing host".into(),
+        )),
     }
 }
 

@@ -73,24 +73,10 @@ pub(super) fn resolve_identity_path(path: &Path) -> Result<PathBuf> {
     }
 }
 
-pub(super) async fn connect(args: Connect) -> Result<()> {
-    let raw_ticket = Ticket::extract(&args.ticket)?;
-    let ticket = Ticket::parse(raw_ticket)?;
-    if args.print_config {
-        ensure!(
-            ticket.secret.is_some() || args.identity.is_some(),
-            "delegated connections require --identity for the recipient key"
-        );
-        let identity = args
-            .identity
-            .as_deref()
-            .map(resolve_identity_path)
-            .transpose()?;
-        let config = mcp_config_json("guestpass", raw_ticket, identity.as_deref());
-        println!("{}", serde_json::to_string_pretty(&config)?);
-        return Ok(());
-    }
-    let identity = match args.identity {
+/// The holder key file for `ticket`: the one given, or the one made for
+/// this guestpass the first time and kept after.
+pub(super) fn identity_for(ticket: &Ticket, identity: Option<PathBuf>) -> Result<PathBuf> {
+    let identity = match identity {
         Some(path) => path,
         None => {
             ensure!(
@@ -123,15 +109,41 @@ pub(super) async fn connect(args: Connect) -> Result<()> {
             path
         }
     };
+    Ok(identity)
+}
+
+/// Reads a holder key, which must be in a private file.
+pub(super) fn holder_key(identity: &Path) -> Result<SigningKey> {
     use std::os::unix::fs::MetadataExt;
-    let meta = std::fs::symlink_metadata(&identity)?;
+    let meta = std::fs::symlink_metadata(identity)?;
     ensure!(
         meta.is_file() && meta.mode() & 0o077 == 0 && meta.len() < 128,
         "identity must be a private regular file"
     );
-    let key = SigningKey::from_bytes(
-        &B64(std::fs::read_to_string(&identity)?.trim().into()).decode::<32>()?,
-    );
+    Ok(SigningKey::from_bytes(
+        &B64(std::fs::read_to_string(identity)?.trim().into()).decode::<32>()?,
+    ))
+}
+
+pub(super) async fn connect(args: Connect) -> Result<()> {
+    let raw_ticket = Ticket::extract(&args.ticket)?;
+    let ticket = Ticket::parse(raw_ticket)?;
+    if args.print_config {
+        ensure!(
+            ticket.secret.is_some() || args.identity.is_some(),
+            "delegated connections require --identity for the recipient key"
+        );
+        let identity = args
+            .identity
+            .as_deref()
+            .map(resolve_identity_path)
+            .transpose()?;
+        let config = mcp_config_json("guestpass", raw_ticket, identity.as_deref());
+        println!("{}", serde_json::to_string_pretty(&config)?);
+        return Ok(());
+    }
+    let identity = identity_for(&ticket, args.identity)?;
+    let key = holder_key(&identity)?;
     let endpoint = network::endpoint().await?;
     eprintln!("Guest holder key: {}", public(&key.public_key()).0);
     eprintln!("Host evidence key: {}", ticket.root.0);
@@ -690,7 +702,7 @@ pub(super) async fn handle_control_asking(
         "No active guestpass grant is available. Ask the owner to check the session."
     );
     let grant: Grant = serde_json::from_value(status["grant"].clone())?;
-    let items: Vec<Item> = serde_json::from_value(status["items"].clone())?;
+    let items: Vec<Item> = super::remote::items(&status)?;
     match name {
         "guestpass_call" => {
             let id: u32 = args["item"]

@@ -118,6 +118,12 @@ const KEY_ORDER: &[&str] = &[
 /// The key `known_hosts` already holds for `host`, as `type base64`.
 /// The owner checked it when they first connected; nothing is fetched.
 pub fn known_host_key(home: &Path, host: &str) -> Result<String> {
+    known_host_keys(home, host).map(|mut keys| keys.remove(0))
+}
+
+/// Every key `known_hosts` holds for `host`, the preferred type first.
+/// An error when there is none.
+pub fn known_host_keys(home: &Path, host: &str) -> Result<Vec<String>> {
     ensure!(
         guestpass_manifest::remote_alias_ok(host),
         "\"{host}\" is not a host name or a Host from ~/.ssh/config (set the user in ~/.ssh/config, not as user@host)"
@@ -167,14 +173,13 @@ pub fn known_host_key(home: &Path, host: &str) -> Result<String> {
             .position(|k| *k == kind)
             .unwrap_or(KEY_ORDER.len())
     });
-    found
-        .into_iter()
-        .find(|key| guestpass_manifest::host_key_ok(key))
-        .with_context(|| {
-            format!(
-                "{host}'s key is not in your known_hosts: connect once with `ssh {host}`, check the fingerprint it shows, then run this again"
-            )
-        })
+    found.retain(|key| guestpass_manifest::host_key_ok(key));
+    found.dedup();
+    ensure!(
+        !found.is_empty(),
+        "{host}'s key is not in your known_hosts: connect once with `ssh {host}`, check the fingerprint it shows, then run this again"
+    );
+    Ok(found)
 }
 
 /// Runs one fixed command on `host` the way a call would, for the owner

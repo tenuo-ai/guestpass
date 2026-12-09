@@ -161,7 +161,11 @@ pub fn covers(never: &NeverShare, target: &Target) -> bool {
         }
         // Upstream MCP tools have their own authority boundary; this list
         // applies only to local filesystem access.
-        Target::Run { .. } | Target::EnvInfo | Target::Mcp { .. } | Target::Remote { .. } => false,
+        Target::Run { .. }
+        | Target::EnvInfo
+        | Target::Mcp { .. }
+        | Target::Remote { .. }
+        | Target::SignIn { .. } => false,
     }
 }
 

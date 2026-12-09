@@ -161,5 +161,9 @@ pub fn describe(target: &Target) -> String {
             "run    {} (over SSH, {timeout_s} s)",
             guestpass_manifest::remote_summary(target).unwrap_or_default()
         ),
+        target @ Target::SignIn { .. } => format!(
+            "ssh    {}",
+            guestpass_manifest::sign_in_summary(target).unwrap_or_default()
+        ),
     }
 }

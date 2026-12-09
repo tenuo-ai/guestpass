@@ -408,6 +408,7 @@ The tools are fixed and implemented in the binary. Every call names an item by I
 | `stat` | `stat` | Type, size and symlink target of one path. The home directory is shown as `~`; targets outside the project are shown but not readable. |
 | `run` | `run` | One exact command line, in the sandbox (§9.4), with the item's timeout and network mode. |
 | `run` | `remote` | One exact command line on a server the owner names, run with the owner's own `ssh`. The item pins the server's host key, the command and whether it runs under `sudo -n`. Never offered by a published policy; see [servers](servers.md). |
+| `ssh_sign` | `sign_in` | Sign-ins with the owner's SSH key, asked for by `ssh` or `git` on the guest's side through `guestpass ssh-agent`, to listed hosts only. The item pins the key and, for each host, the keys `known_hosts` holds for it. A call carries the server's `session-bind@openssh.com` proof and the bytes to sign; the host checks both before the owner's SSH agent signs. Not offered to the agent as a tool, and never offered by a published policy; see [SSH sign-in](ssh-sign-in.md). |
 | `get_output` | (created by `run`) | The captured, redacted output of a run started by the same claimant. |
 | `propose_patch` | (Flow B only) | Stores a diff for the sharer; never applied by the helper. |
 | `request_item` | — | Asks for an item not in the manifest; handled by §8.4. |

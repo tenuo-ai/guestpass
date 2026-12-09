@@ -1032,7 +1032,11 @@ fn identity(project: &std::path::Path, target: &Target) -> Option<FileId> {
         Target::Read { file_id, .. } => return Some(*file_id),
         Target::Stat { path } => std::fs::symlink_metadata(project.join(path)),
         Target::List { path, .. } => std::fs::metadata(project.join(path)),
-        Target::Mcp { .. } | Target::EnvInfo | Target::Run { .. } | Target::Remote { .. } => {
+        Target::Mcp { .. }
+        | Target::EnvInfo
+        | Target::Run { .. }
+        | Target::Remote { .. }
+        | Target::SignIn { .. } => {
             return None;
         }
     };
@@ -1077,9 +1081,11 @@ fn same_subject(a: &Target, b: &Target) -> bool {
             Target::Read { path, .. } | Target::Stat { path } | Target::List { path, .. } => {
                 Some(path)
             }
-            Target::Mcp { .. } | Target::EnvInfo | Target::Run { .. } | Target::Remote { .. } => {
-                None
-            }
+            Target::Mcp { .. }
+            | Target::EnvInfo
+            | Target::Run { .. }
+            | Target::Remote { .. }
+            | Target::SignIn { .. } => None,
         }
     }
     match (a, b) {
@@ -3333,7 +3339,10 @@ selectors:
         match t {
             Target::Read { path, .. } | Target::Stat { path } | Target::List { path, .. } => path,
             Target::Run { argv, .. } => &argv[argv.len() - 1],
-            Target::Mcp { .. } | Target::EnvInfo | Target::Remote { .. } => "",
+            Target::Mcp { .. }
+            | Target::EnvInfo
+            | Target::Remote { .. }
+            | Target::SignIn { .. } => "",
         }
     }
 

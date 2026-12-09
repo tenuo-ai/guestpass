@@ -27,6 +27,8 @@ regex = "1"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+signature = { version = "3", default-features = false }
+ssh-key = { version = "0.7", default-features = false, features = ["std", "crypto"] }
 thiserror.workspace = true
 toml = { version = "0.9", default-features = false, features = ["std", "parse", "serde"] }
 tokio.workspace = true
