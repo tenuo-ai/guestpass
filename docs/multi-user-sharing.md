@@ -207,6 +207,27 @@ A long file, such as a build log, is read a part at a time. Each answer says whe
 
 **Commands** are written as JSON arrays, one program and its arguments: `--run-json '["npm","run","build"]'`. A command runs offline, for at most 60 seconds, in a sandbox that hides credential files and limits where it can write. It can use `localhost` for a server it starts itself, and cannot reach what was already running on your machine, such as a database or a proxy. It cannot change what acts later on its own: Git hooks, editor and coding-agent settings, or CI pipelines. Where a machine cannot provide that sandbox, guestpass refuses to share commands. Four commands can run at the same time.
 
+### Bounded command parameters
+
+When an agent needs to pass a bounded value (such as a test file path, a commit SHA, or a line count), put typed placeholders in `argv[1..]` of `-- <command>` or `--run-json`:
+
+```sh
+guestpass expose . -- npm test -- '{file:path:tests/**}'
+guestpass expose . -- git log -n '{n:int:1..50}' --oneline
+guestpass expose . -- git show --stat '{sha:hex:7..40}'
+guestpass expose . -- cargo test -p '{pkg:enum:guestpass,guestpass-authz}' '{filter:ident}'
+```
+
+Supported parameter kinds:
+
+- `path` or `path:GLOB`: project-relative file path (no `..`, no leading `-`, no secret or never-shared files, checked against symlinks on the host).
+- `int:MIN..MAX`: signed 64-bit integer within `MIN..=MAX`.
+- `enum:a,b,c`: one of the listed literal strings.
+- `hex` or `hex:MIN..MAX`: ASCII hex string (`4..64` by default).
+- `ident`: safe identifier starting with a letter or digit (no leading `-`, no `..`).
+
+`argv[0]` (the executable) cannot be parameterized and stays pinned by SHA-256. Each argument in `argv[1..]` may contain at most one placeholder (either the full argument or `prefix{name}suffix`, such as `--filter={filter:ident}`). The MCP tool schema exposes each parameter directly to the agent, the guest's Ed25519 proof of possession signs the concrete resolved `argv`, and the host re-validates every constraint before running inside the sandbox. Bounded command parameters cannot be combined with `--reach`, `--secret-env` or `--public-demo`.
+
 On macOS, `--reach` and `--secret-env` attach additional capabilities to exactly one offered command:
 
 ```sh

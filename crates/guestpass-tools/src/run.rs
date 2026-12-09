@@ -9,7 +9,7 @@
 //!   the sandbox's keeper ends the processes that left the group;
 //! - `guestpass-sandbox` keeps the process offline and away from secrets.
 
-use guestpass_manifest::{Network, Target};
+use guestpass_manifest::{Network, ParamError, ParamSpec, Target};
 use guestpass_sandbox::{Isolation, Launcher, Policy, SandboxError, wrap_prefix_with_argv0};
 use proc_jail::{
     ArgRules, CwdPolicy, EnvPolicy, ExecError, InjectDoubleDash, ProcPolicy, ProcRequest,
@@ -111,6 +111,12 @@ pub enum RunError {
     EmptyArgv,
     #[error("the command line holds a NUL character, which no program can be given")]
     NulInArgv,
+    #[error("invalid command template or parameter: {0}")]
+    BadParam(#[from] ParamError),
+    #[error("cannot execute a parameterized command without resolving its parameters")]
+    UnresolvedTemplate,
+    #[error("path parameter `{0}` refers to a secret or never-shared file")]
+    SecretParam(String),
     #[error("{0} is outside the project")]
     OutsideProject(String),
     #[error("{0} was not found")]
@@ -150,6 +156,7 @@ pub async fn run(target: &Target, ctx: &RunContext) -> Result<RunOutput, RunErro
     let Target::Run {
         host_grants,
         argv,
+        params,
         binary_sha256,
         cwd,
         timeout_s,
@@ -159,6 +166,9 @@ pub async fn run(target: &Target, ctx: &RunContext) -> Result<RunOutput, RunErro
     else {
         return Err(RunError::NotARun);
     };
+    if !params.is_empty() {
+        return Err(RunError::UnresolvedTemplate);
+    }
     if host_grants.is_some()
         && ctx
             .host_grant
@@ -209,6 +219,84 @@ pub async fn run(target: &Target, ctx: &RunContext) -> Result<RunOutput, RunErro
     .await
 }
 
+/// Runs an approved `run` item, resolving bounded template parameters when
+/// `params` is non-empty and verifying path parameters against secret and
+/// never-share boundaries before execution.
+pub async fn run_with_args(
+    target: &Target,
+    arguments: &serde_json::Value,
+    ctx: &RunContext,
+) -> Result<RunOutput, RunError> {
+    let Target::Run {
+        host_grants,
+        argv,
+        params,
+        binary_sha256,
+        cwd,
+        timeout_s,
+        network,
+        env,
+    } = target
+    else {
+        return Err(RunError::NotARun);
+    };
+    if params.is_empty() {
+        guestpass_manifest::resolve_run_argv(argv, params, arguments)?;
+        return run(target, ctx).await;
+    }
+    if host_grants.is_some() {
+        return Err(RunError::Sandbox(SandboxError::BadPolicy(
+            "command grants cannot be combined with template parameters".into(),
+        )));
+    }
+    let resolved_argv = guestpass_manifest::resolve_run_argv(argv, params, arguments)?;
+    // Defense in depth for `path` parameters: block secret filenames, the
+    // owner's never-share list, symlink escapes outside `project_root`, and
+    // symlinks/hardlinks pointing to secret files on disk.
+    let supplied = arguments.as_object().ok_or(ParamError::NotAnObject)?;
+    for (name, spec) in params {
+        if let ParamSpec::Path { .. } = spec {
+            let rel_str = supplied
+                .get(name)
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| ParamError::MissingArg(name.clone()))?;
+            let rel = Path::new(rel_str);
+            if crate::files::is_secret_path(rel)
+                || ctx.never.as_deref().is_some_and(|n| n.covers(rel))
+            {
+                return Err(RunError::SecretParam(name.clone()));
+            }
+            let joined = path_jail::join(&ctx.project_root, rel_str)
+                .map_err(|_| RunError::OutsideProject(rel_str.to_string()))?;
+            if let Ok(canonical_rel) = joined.strip_prefix(&ctx.project_root)
+                && (crate::files::is_secret_path(canonical_rel)
+                    || ctx
+                        .never
+                        .as_deref()
+                        .is_some_and(|n| n.covers(canonical_rel)))
+            {
+                return Err(RunError::SecretParam(name.clone()));
+            }
+            if let Ok(meta) = std::fs::metadata(&joined)
+                && crate::files::is_secret_file(&ctx.project_root, &meta)
+            {
+                return Err(RunError::SecretParam(name.clone()));
+            }
+        }
+    }
+    let concrete = Target::Run {
+        host_grants: None,
+        argv: resolved_argv,
+        params: std::collections::BTreeMap::new(),
+        binary_sha256: binary_sha256.clone(),
+        cwd: cwd.clone(),
+        timeout_s: *timeout_s,
+        network: *network,
+        env: env.clone(),
+    };
+    run(&concrete, ctx).await
+}
+
 /// A `run` item for `argv` in `project`, its binary pinned by its current
 /// SHA-256. A bare `argv[0]` is looked up on `path` (the run's `PATH`).
 pub fn pin_run(
@@ -219,15 +307,39 @@ pub fn pin_run(
     network: Network,
     env: std::collections::BTreeMap<String, String>,
 ) -> Result<Target, RunError> {
+    pin_run_with_params(
+        argv,
+        std::collections::BTreeMap::new(),
+        project,
+        path,
+        timeout_s,
+        network,
+        env,
+    )
+}
+
+/// A `run` item for a command template `(argv, params)` in `project`, with
+/// `argv[0]` pinned by its current SHA-256.
+pub fn pin_run_with_params(
+    argv: Vec<String>,
+    params: std::collections::BTreeMap<String, ParamSpec>,
+    project: &Path,
+    path: Option<&String>,
+    timeout_s: u32,
+    network: Network,
+    env: std::collections::BTreeMap<String, String>,
+) -> Result<Target, RunError> {
     let argv0 = argv.first().ok_or(RunError::EmptyArgv)?;
     if argv.iter().any(|arg| arg.contains('\0')) {
         return Err(RunError::NulInArgv);
     }
+    guestpass_manifest::validate_template(&argv, &params)?;
     let resolved = resolve_binary(argv0, project, path)?;
     Ok(Target::Run {
         host_grants: None,
         binary_sha256: sha256_hex(&resolved.canonical)?,
         argv,
+        params,
         cwd: ".".into(),
         timeout_s,
         network,
@@ -638,6 +750,7 @@ mod tests {
         };
         let target = Target::Run {
             argv: vec!["true".into()],
+            params: Default::default(),
             host_grants: None,
             binary_sha256: String::new(),
             cwd: ".".into(),

@@ -220,6 +220,21 @@ pub(super) fn validate_arguments(
             }
             Ok(())
         }
+        Target::Run { argv, params, .. } if !params.is_empty() => {
+            guestpass_manifest::resolve_run_argv(argv, params, arguments)
+                .map_err(|e| format!("Invalid arguments: {e}"))?;
+            for (name, spec) in params {
+                if let guestpass_manifest::ParamSpec::Path { .. } = spec
+                    && let Some(path) = supplied.get(name).and_then(Value::as_str)
+                    && guestpass_tools::is_secret_path(std::path::Path::new(path))
+                {
+                    return Err(format!(
+                        "Invalid arguments: '{name}' refers to a secret file path that cannot be accessed."
+                    ));
+                }
+            }
+            Ok(())
+        }
         _ => {
             if !supplied.is_empty() {
                 return Err("Invalid arguments: this tool takes no arguments.".into());
@@ -242,6 +257,18 @@ pub(super) fn outside_pass(item: &Item, parts: bool, arguments: &Value) -> bool 
         Target::Mcp { fixed, .. } => fixed
             .iter()
             .any(|(k, value)| supplied.get(k).is_some_and(|given| given != value)),
+        Target::Run { argv, params, .. } if !params.is_empty() => {
+            match guestpass_manifest::resolve_run_argv(argv, params, arguments) {
+                Ok(_) => params.iter().any(|(name, spec)| {
+                    matches!(spec, guestpass_manifest::ParamSpec::Path { .. })
+                        && supplied.get(name).and_then(Value::as_str).is_some_and(|p| {
+                            guestpass_tools::is_secret_path(std::path::Path::new(p))
+                        })
+                }),
+                Err(guestpass_manifest::ParamError::MissingArg(_)) => false,
+                Err(_) => true,
+            }
+        }
         _ => !supplied.is_empty(),
     }
 }
@@ -434,6 +461,11 @@ pub(super) fn definition(item: &Item, parts: bool) -> Value {
             }
             d
         }
+        Target::Run { params, .. } if !params.is_empty() => json!({
+            "name": name(item),
+            "description": tool_description(&item.target),
+            "inputSchema": guestpass_manifest::run_input_schema(params)
+        }),
         _ => {
             json!({"name":name(item),"description":tool_description(&item.target),"inputSchema":{"type":"object","properties":{},"additionalProperties":false}})
         }
@@ -836,6 +868,7 @@ mod tests {
                     },
                     Target::Run {
                         argv: vec!["echo".into(), "ok".into()],
+                        params: Default::default(),
                         host_grants: None,
                         binary_sha256: "0".repeat(64),
                         cwd: ".".into(),
@@ -1095,5 +1128,60 @@ mod tests {
             "anyOf": [{"required": ["repository"]}]
         });
         assert!(pin_input_schema(&combined, &fixed).get("allOf").is_some());
+    }
+
+    #[test]
+    fn parameterized_run_schema_validation_and_outside_pass() {
+        let (argv, params) = guestpass_manifest::parse_command_template(&[
+            "pytest".into(),
+            "{file:path:tests/**}".into(),
+            "--maxfail={n:int:1..5}".into(),
+            "-k".into(),
+            "{filter:ident}".into(),
+        ])
+        .unwrap();
+        let item = Item {
+            id: 4,
+            selector: "commands".into(),
+            target: Target::Run {
+                host_grants: None,
+                argv,
+                params,
+                binary_sha256: "0".repeat(64),
+                cwd: ".".into(),
+                timeout_s: 60,
+                network: guestpass_manifest::Network::Offline,
+                env: Default::default(),
+            },
+        };
+
+        let def = definition(&item, true);
+        let schema = &def["inputSchema"];
+        assert_eq!(schema["type"], "object");
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(schema["properties"]["n"]["type"], "integer");
+        assert_eq!(schema["properties"]["n"]["minimum"], 1);
+        assert_eq!(schema["properties"]["n"]["maximum"], 5);
+        assert_eq!(schema["properties"]["file"]["type"], "string");
+        assert_eq!(schema["properties"]["filter"]["type"], "string");
+        assert_eq!(schema["required"], json!(["file", "filter", "n"]));
+
+        let valid = json!({"file": "tests/auth.py", "n": 2, "filter": "login"});
+        assert!(validate_arguments(&item, true, &valid).is_ok());
+        assert!(!outside_pass(&item, true, &valid));
+
+        // Missing required argument is a validation mistake, not outside_pass.
+        let missing = json!({"file": "tests/auth.py", "n": 2});
+        assert!(validate_arguments(&item, true, &missing).is_err());
+        assert!(!outside_pass(&item, true, &missing));
+
+        // Out-of-bounds value and secret file path are outside_pass.
+        let oob = json!({"file": "tests/auth.py", "n": 99, "filter": "login"});
+        assert!(validate_arguments(&item, true, &oob).is_err());
+        assert!(outside_pass(&item, true, &oob));
+
+        let secret = json!({"file": "tests/.env", "n": 2, "filter": "login"});
+        assert!(validate_arguments(&item, true, &secret).is_err());
+        assert!(outside_pass(&item, true, &secret));
     }
 }

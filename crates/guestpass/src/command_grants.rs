@@ -46,6 +46,10 @@ impl CommandGrants {
             "command grants require an offline command; --online cannot be combined with them"
         );
         ensure!(
+            matches!(target, Target::Run { params, .. } if params.is_empty()),
+            "--reach and --secret-env require exact commands without template parameters"
+        );
+        ensure!(
             self.reach.len() <= 32 && self.secret_env.len() <= 32,
             "at most 32 destinations and secret variables may be granted"
         );

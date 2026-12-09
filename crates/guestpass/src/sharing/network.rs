@@ -624,6 +624,15 @@ async fn dispatch(host: &Host, holder: &B64, request: Request) -> Result<Value> 
                             fields.extend(part);
                         }
                         Ok(value)
+                    } else if matches!(target.target, guestpass_manifest::Target::Run { .. }) {
+                        Ok(serde_json::to_value(
+                            guestpass_tools::execute_run_with_args(
+                                &target.target,
+                                &arguments,
+                                &host.tools(),
+                            )
+                            .await?,
+                        )?)
                     } else {
                         Ok(serde_json::to_value(
                             guestpass_tools::execute(&target.target, &host.tools()).await?,

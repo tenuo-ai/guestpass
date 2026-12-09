@@ -77,6 +77,7 @@ fn hash(path: &Path) -> String {
 fn item(argv: &[&str], sha: &str, cwd: &str, timeout_s: u32) -> Target {
     Target::Run {
         argv: argv.iter().map(|s| s.to_string()).collect(),
+        params: Default::default(),
         host_grants: None,
         binary_sha256: sha.into(),
         cwd: cwd.into(),
@@ -837,5 +838,124 @@ echo safe"#,
         let output = run(&target, &ctx).await.unwrap();
         assert_eq!(output.exit_code, Some(0));
         assert!(!String::from_utf8_lossy(&output.stdout).contains("PrivateComponent2749"));
+    }
+}
+
+#[tokio::test]
+async fn parameterized_run_resolves_arguments_and_blocks_secret_and_escaped_paths() {
+    use guestpass_manifest::parse_command_template;
+    use guestpass_tools::{pin_run_with_params, run_with_args};
+    use serde_json::json;
+
+    let fx = fixture();
+    std::fs::create_dir_all(fx.project.join("tests")).unwrap();
+    std::fs::write(fx.project.join("tests/unit.txt"), "hello-from-unit").unwrap();
+    std::fs::write(fx.project.join(".env"), "API_KEY=secret123").unwrap();
+    std::fs::write(fx.project.join("private.csv"), "customer,email").unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("../.env", fx.project.join("tests/link-env.txt")).unwrap();
+        std::os::unix::fs::symlink("../private.csv", fx.project.join("tests/link-never.txt"))
+            .unwrap();
+        std::os::unix::fs::symlink("/etc/hosts", fx.project.join("tests/link-outside.txt"))
+            .unwrap();
+    }
+    fx.script(
+        "tools/echo-args.sh",
+        r#"printf '%s|%s|%s\n' "$1" "$2" "$(cat "$3")""#,
+    );
+    let raw = vec![
+        "tools/echo-args.sh".into(),
+        "{n:int:1..5}".into(),
+        "{mode:enum:fast,full}".into(),
+        "{file:path:tests/**}".into(),
+    ];
+    let (argv, params) = parse_command_template(&raw).unwrap();
+    let target = pin_run_with_params(
+        argv,
+        params,
+        &fx.project,
+        None,
+        10,
+        Network::Offline,
+        Default::default(),
+    )
+    .unwrap();
+
+    let mut ctx = fx.ctx();
+    let never =
+        guestpass_sandbox::NeverShare::parse("private.csv\n", fx.project.join("never")).unwrap();
+    ctx.never = Some(std::sync::Arc::new(never));
+
+    // Unresolved template cannot be passed directly to `run`.
+    assert!(matches!(
+        run(&target, &ctx).await,
+        Err(RunError::UnresolvedTemplate)
+    ));
+
+    // Valid parameterized invocation executes in the sandbox.
+    let out = run_with_args(
+        &target,
+        &json!({"n": 3, "mode": "fast", "file": "tests/unit.txt"}),
+        &ctx,
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.exit_code, Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "3|fast|hello-from-unit"
+    );
+
+    // Out-of-range int and invalid enum are rejected.
+    assert!(
+        run_with_args(
+            &target,
+            &json!({"n": 9, "mode": "fast", "file": "tests/unit.txt"}),
+            &ctx,
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        run_with_args(
+            &target,
+            &json!({"n": 2, "mode": "other", "file": "tests/unit.txt"}),
+            &ctx,
+        )
+        .await
+        .is_err()
+    );
+
+    // Symlink to secret file, never-share file, or outside project are all blocked.
+    #[cfg(unix)]
+    {
+        assert!(matches!(
+            run_with_args(
+                &target,
+                &json!({"n": 2, "mode": "fast", "file": "tests/link-env.txt"}),
+                &ctx,
+            )
+            .await,
+            Err(RunError::SecretParam(_))
+        ));
+        assert!(matches!(
+            run_with_args(
+                &target,
+                &json!({"n": 2, "mode": "fast", "file": "tests/link-never.txt"}),
+                &ctx,
+            )
+            .await,
+            Err(RunError::SecretParam(_))
+        ));
+        assert!(matches!(
+            run_with_args(
+                &target,
+                &json!({"n": 2, "mode": "fast", "file": "tests/link-outside.txt"}),
+                &ctx,
+            )
+            .await,
+            Err(RunError::OutsideProject(_))
+        ));
     }
 }

@@ -540,6 +540,7 @@ mod tests {
     fn describe_formats_run_argv_as_json_array() {
         let a = describe(&Target::Run {
             argv: vec!["sh".into(), "-c".into(), "echo a; rm -rf /".into()],
+            params: Default::default(),
             host_grants: None,
             binary_sha256: "0".repeat(64),
             cwd: ".".into(),
@@ -554,6 +555,7 @@ mod tests {
                 "echo".into(),
                 "a; rm -rf /".into(),
             ],
+            params: Default::default(),
             host_grants: None,
             binary_sha256: "0".repeat(64),
             cwd: ".".into(),

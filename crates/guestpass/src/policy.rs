@@ -148,12 +148,14 @@ pub fn describe(target: &Target) -> String {
         Target::Stat { path } => format!("stat   {path} (metadata only)"),
         Target::Run {
             argv,
+            params,
             timeout_s,
             env,
             ..
         } => {
             let env: String = env.iter().map(|(k, v)| format!(", {k}={v}")).collect();
-            format!("run    {} (offline, {timeout_s} s{env})", argv.join(" "))
+            let rendered = guestpass_manifest::format_run_command(argv, params);
+            format!("run    {rendered} (offline, {timeout_s} s{env})")
         }
     }
 }
