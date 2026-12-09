@@ -3,59 +3,41 @@
   <img alt="guestpass" src="docs/media/guestpass-logo-light.svg" height="40">
 </picture>
 
-**Your agent can use another machine.**
+**Turn any machine into a scoped MCP server.**
 
-Give it a guestpass: the files, commands and tools it may use on that machine, and for how long. It gets no shell, and your credentials stay on that machine.
-
-Debug a failing CI job on the runner itself, or let an agent in a container use your laptop's tools.
+Share exact files, commands and tools from any laptop, container, VM or CI runner. No shell, no copied secrets, and every session produces a signed record.
 
 ```sh
+# npm (macOS and Linux)
 npm install -g @tenuo/guestpass
+guestpass demo
+
+# or Homebrew (macOS and Linux)
+brew install tenuo-ai/tap/guestpass
 guestpass demo
 ```
 
-`guestpass demo` runs a whole session on a sample project: it opens the dashboard, a script plays the agent, and nothing is sent anywhere. Works on macOS and Linux (`x64`, `arm64`) with Claude Code, Cursor and any MCP client. No account required.
+For macOS, you can also install the signed, Apple-notarized menu-bar app via Homebrew (`brew install --cask tenuo-ai/tap/guestpass-app`) or download the universal `.dmg` from [GitHub Releases](https://github.com/tenuo-ai/guestpass/releases).
 
-![A test fails on the GitHub Actions runner, the job keeps the runner and prints a connect line, your agent reads the listed files and runs the listed commands there, finds the cause, and the job ends with a signed record](docs/media/ci-demo.gif)
+`guestpass demo` runs a whole session on a sample project: it opens the dashboard, a script plays the agent, and nothing is sent anywhere. Works on macOS and Linux (`x64`, `arm64`) with Claude Code, Cursor and any MCP client. No account required.
 
 ## How it works
 
-Two machines are involved. The **host** has the files, commands and credentials. The **agent** runs somewhere else and connects with a key: its own, or for a browser link, one the bridge holds for it.
+Run Guestpass on the **host** (the machine with the files, commands or credentials) to turn it into a temporary, scoped MCP server. The **agent** connects from somewhere else with a key: its own, or for a browser link, one the bridge holds for it.
 
-1. **Offer.** On the host, you list the files, commands and MCP tools to offer, and set a deadline. That list is the guestpass.
-2. **Connect.** The agent connects with that key. The host admits only keys it trusts.
+1. **Offer.** On the host, you list the files, commands and local MCP tools to expose, and set a deadline. That list is the guestpass.
+2. **Connect.** The agent connects as an MCP client with that key. The host admits only keys it trusts.
 3. **Call.** The host checks every call against the guestpass. Calls you mark for approval wait for you.
 4. **End.** You end the session, or the deadline passes. The host signs a record of every call, which you can verify offline.
 
-| Use case | Agent runs on | Host | How the host learns the agent's key |
+| Use case | Agent runs on | Host (MCP server) | How the host learns the agent's key |
 | --- | --- | --- | --- |
-| [CI runner](#debug-the-ci-job-that-only-fails-on-the-runner) | Your laptop | The failed CI runner | The repository variable `GUESTPASS_KEY` |
-| [Container or VPS](#run-your-agent-unattended-in-a-container-with-your-laptops-tools) | The container or VPS | Your laptop | `guestpass pair` on the laptop, `guestpass join` in the box |
+| [Container or VPS agent](#run-your-agent-unattended-in-a-container-with-your-laptops-tools) | Docker container or VPS | Your laptop | `guestpass pair` on the laptop, `guestpass join` in the box |
+| [Failed CI runner](#debug-the-ci-job-that-only-fails-on-the-runner) | Your laptop | The failed CI runner | The repository variable `GUESTPASS_KEY` |
+| [Remote VM or container](docs/remote-host.md) | Your laptop | A container, staging VM or headless box | `guestpass expose --admit` (no SSH shell) |
 | [A person helping you](docs/multi-user-sharing.md) | Their machine | Your laptop | A link you send; you approve when the key their page shows matches the one on your dashboard |
 
 ## Use cases
-
-### Debug the CI job that only fails on the runner
-
-Your agent looks and tries things on the runner itself. You stop pushing debug commits and waiting for each run.
-
-When a Linux or macOS job fails, the hold step keeps the runner up for your agent instead of shutting down. Your agent sees the project layout and tool versions, reads the files you listed, reruns the exact commands you listed (offline, without the job's secrets), and can ask you for one more file or command in its own window. When it calls `guestpass_done`, the step ends, writes a summary to the job page and uploads the signed record.
-
-```yaml
-- if: failure()
-  uses: tenuo-ai/guestpass-hold@v0.1.14
-  with:
-    admit: ${{ vars.GUESTPASS_KEY }}
-    list: .
-    env-info: true
-    allow-requests: true
-    read: test-results/failure.json
-    run: '["npm","test"]'
-```
-
-`GUESTPASS_KEY` is a repository variable holding your agent's public key: `guestpass identity` makes the key and prints the `gh variable set` line. When the job fails, its log prints a `guestpass connect` line to run on your machine. Only your key can use it, so it is safe in a public log. [CI debugging guide](docs/ci-debugging.md)
-
-To try it first, fork [tenuo-ai/guestpass-hold-demo](https://github.com/tenuo-ai/guestpass-hold-demo): its test passes on your machine and fails on the runner, and the job log does not say why.
 
 ### Run your agent unattended in a container, with your laptop's tools
 
@@ -79,6 +61,30 @@ guestpass expose --preset
 ```
 
 Both terminals show the same three words; confirm on each that they match before your laptop trusts the agent's key. When the agent asks for your laptop, its terminal prints the request and where to answer it: the dashboard, `guestpass owner`, or Telegram. Presets live privately in `~/.guestpass/presets.json` (`chmod 600`), never inside the repository. [Container and VPS guide](docs/throwaway-agent-box.md), with recipes for `gh`, `k8s-tools`, `postgres-mcp` and Telegram approvals.
+
+### Debug the CI job that only fails on the runner
+
+Your agent looks and tries things on the runner itself. You stop pushing debug commits and waiting for each run.
+
+![A test fails on the GitHub Actions runner, the job keeps the runner and prints a connect line, your agent reads the listed files and runs the listed commands there, finds the cause, and the job ends with a signed record](docs/media/ci-demo.gif)
+
+When a Linux or macOS job fails, the hold step keeps the runner up for your agent instead of shutting down. Your agent sees the project layout and tool versions, reads the files you listed, reruns the exact commands you listed (offline, without the job's secrets), and can ask you for one more file or command in its own window. When it calls `guestpass_done`, the step ends, writes a summary to the job page and uploads the signed record.
+
+```yaml
+- if: failure()
+  uses: tenuo-ai/guestpass-hold@v0.1.14
+  with:
+    admit: ${{ vars.GUESTPASS_KEY }}
+    list: .
+    env-info: true
+    allow-requests: true
+    read: test-results/failure.json
+    run: '["npm","test"]'
+```
+
+`GUESTPASS_KEY` is a repository variable holding your agent's public key: `guestpass identity` makes the key and prints the `gh variable set` line. When the job fails, its log prints a `guestpass connect` line to run on your machine. Only your key can use it, so it is safe in a public log. [CI debugging guide](docs/ci-debugging.md)
+
+To try it first, fork [tenuo-ai/guestpass-hold-demo](https://github.com/tenuo-ai/guestpass-hold-demo): its test passes on your machine and fails on the runner, and the job log does not say why.
 
 ## Compared with
 
@@ -107,8 +113,9 @@ Both terminals show the same three words; confirm on each that they match before
 
 - **Share a local repro with a teammate:** Send a browser and remote-MCP link with zero install on their side (`npx @tenuo/guestpass expose . --via https://guest.tenuo.ai --open -- npm run build`). [Sharing guide](docs/multi-user-sharing.md)
 - **GitHub issue triage bot:** Label an issue and a GitHub Action asks the reporter for a guestpass, investigates what they approve, and posts a diagnosis they review (`npx @tenuo/guestpass init`). [GitHub guide](docs/github-triage.md)
-- **Kubernetes, headless servers, and MCP upstreams:** [Kubernetes (`k8s-tools`)](docs/kubernetes-support.md) · [Headless servers](docs/multi-user-sharing.md#run-on-a-server) · [MCP servers (`--upstreams`)](docs/multi-user-sharing.md#share-tools-from-an-mcp-server)
-- **macOS menu-bar app:** A companion to the CLI for pairing, presets, local MCP tool selection and approvals. Build it from source: [macOS app](apps/macos/README.md)
+- **Container or remote VM as host (vs. `ssh-mcp` / `docker exec`):** Expose files, logs and exact diagnostic commands inside a running container, staging VM or headless server without SSH. [Container and VM host guide](docs/remote-host.md)
+- **Kubernetes and MCP upstreams:** [Kubernetes (`k8s-tools`)](docs/kubernetes-support.md) · [MCP servers (`--upstreams`)](docs/multi-user-sharing.md#share-tools-from-an-mcp-server)
+- **macOS menu-bar app:** A companion to the CLI for pairing, presets, local MCP tool selection and approvals. Install via `brew install --cask tenuo-ai/tap/guestpass-app`, download the signed universal `.dmg` from [GitHub Releases](https://github.com/tenuo-ai/guestpass/releases), or build from source: [macOS app](apps/macos/README.md)
 - **Agent skill & MCP Registry:** [`skills/guestpass/SKILL.md`](skills/guestpass/SKILL.md) · [`server.json`](server.json) (`io.github.tenuo-ai/guestpass`)
 
 ---

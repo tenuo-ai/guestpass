@@ -14,6 +14,13 @@ struct Guide {
 
 const GUIDES: &[Guide] = &[
     Guide {
+        slug: "throwaway-box",
+        title: "Run your agent unattended in a container, with your laptop's tools",
+        about: "Keep your host files, gh login, Kubernetes cluster, staging database and local MCP servers on your machine while an agent runs in Docker or on a VPS.",
+        path: "docs/throwaway-agent-box.md",
+        source: include_str!("../../../../../docs/throwaway-agent-box.md"),
+    },
+    Guide {
         slug: "ci-debugging",
         title: "Debug a failing GitHub Actions job with Claude Code",
         about: "Keep a failed Linux or macOS runner for your own agent, with the files and commands you list, a job summary and a signed record.",
@@ -21,11 +28,11 @@ const GUIDES: &[Guide] = &[
         source: include_str!("../../../../../docs/ci-debugging.md"),
     },
     Guide {
-        slug: "throwaway-box",
-        title: "Run your agent unattended in a container, with your laptop's tools",
-        about: "Keep your host files, gh login, Kubernetes cluster, staging database and local MCP servers on your machine while an agent runs in Docker or on a VPS.",
-        path: "docs/throwaway-agent-box.md",
-        source: include_str!("../../../../../docs/throwaway-agent-box.md"),
+        slug: "remote-host",
+        title: "Expose a container or remote VM as a scoped MCP server",
+        about: "Inspect logs, files and exact diagnostic commands inside a running container, staging VM or headless server without SSH or a shell.",
+        path: "docs/remote-host.md",
+        source: include_str!("../../../../../docs/remote-host.md"),
     },
     Guide {
         slug: "sharing",
@@ -210,7 +217,7 @@ fn render(guide: &Guide) -> (String, Vec<(String, String)>) {
 /// The list of guides.
 pub(super) fn index() -> String {
     let mut body = String::from(
-        "<p class=\"eyebrow\">GUIDES</p><h1>Guides</h1><p class=\"guide-lede\">Your agent can use another machine, with only the files, exact commands and local MCP tools you list. Start with debugging a failing CI job, or with running your agent unattended in a container with your laptop's tools. The others cover sharing with a person helping you, GitHub issue triage, Kubernetes and running your own bridge.</p><div class=\"scope-table\">",
+        "<p class=\"eyebrow\">GUIDES</p><h1>Guides</h1><p class=\"guide-lede\">Turn any machine into a scoped MCP server, with only the files, exact commands and local tools you list. Start with pairing a container or VPS agent to your laptop, or debugging a failing CI runner. The others cover headless hosts, sharing with a teammate, GitHub issue triage, Kubernetes and running your own bridge.</p><div class=\"scope-table\">",
     );
     for guide in GUIDES {
         body.push_str(&format!(
