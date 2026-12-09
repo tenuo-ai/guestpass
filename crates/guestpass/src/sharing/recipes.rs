@@ -85,7 +85,7 @@ pub const RECIPES: [Recipe; 3] = [
                 "token-file",
                 "file holding a read-only service-account token",
             ),
-            ("ca-file", "cluster CA file (empty to use the system roots)"),
+            ("ca-file", "cluster CA file (PEM)"),
             ("logs", "offer bounded pod logs too? yes or no (default no)"),
         ],
     },
@@ -439,8 +439,11 @@ fn make(
     review: impl FnOnce(&[String]) -> Result<bool>,
 ) -> Result<Option<String>> {
     let recipe = find(&args.from).with_context(|| unknown(&args.from))?;
+    // The name is checked whether or not it may replace a preset: it also
+    // names the files a recipe writes.
+    let exists = presets::named_exists(home, &args.name)?;
     ensure!(
-        args.replace || !presets::named_exists(home, &args.name)?,
+        args.replace || !exists,
         "a preset named \"{}\" exists; choose another name or add --replace",
         args.name
     );
@@ -546,6 +549,10 @@ fn write_private(
     replace: bool,
 ) -> Result<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    ensure!(
+        !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\']),
+        "\"{name}\" cannot name a file"
+    );
     let dir = base.join(folder);
     match std::fs::symlink_metadata(&dir) {
         Ok(meta) => ensure!(
@@ -819,13 +826,21 @@ fn servers_plan(home: &Path, answers: &mut Answers) -> Result<Plan> {
 }
 
 /// A file that exists and only its owner can read.
+/// `path` made absolute, without following links: a link such as a
+/// rotated token's is kept, so each read finds what it points to then.
+fn absolute(path: &str) -> Result<PathBuf> {
+    let path = PathBuf::from(path);
+    Ok(match path.is_absolute() {
+        true => path,
+        false => std::env::current_dir()?.join(path),
+    })
+}
+
 fn private_file(path: &str, what: &str) -> Result<PathBuf> {
     use std::os::unix::fs::MetadataExt;
-    let path = PathBuf::from(path);
-    let path = path
-        .canonicalize()
+    let path = absolute(path)?;
+    let meta = std::fs::metadata(&path)
         .with_context(|| format!("{what} {} does not exist", path.display()))?;
-    let meta = std::fs::metadata(&path)?;
     ensure!(
         meta.is_file() && meta.mode() & 0o077 == 0,
         "{what} {} must be a file only you can read (chmod 600)",
@@ -892,11 +907,11 @@ fn postgres(answers: &mut Answers) -> Result<Plan> {
 
 fn kubernetes(answers: &mut Answers) -> Result<Plan> {
     let namespace = answers.get("namespace", "Namespace", None)?;
-    super::kubernetes::name(&namespace)?;
+    super::kubernetes::namespace(&namespace)?;
     let deployment = answers.get("deployment", "Deployment", None)?;
     super::kubernetes::name(&deployment)?;
     let api = answers.get("api-server", "API server URL", None)?;
-    let url = reqwest::Url::parse(&api).context("the API server must be a URL")?;
+    let url = super::kubernetes::api_origin(&api)?;
     ensure!(url.scheme() == "https", "the API server must use https");
     let token = private_file(
         &answers.get(
@@ -906,11 +921,7 @@ fn kubernetes(answers: &mut Answers) -> Result<Plan> {
         )?,
         "token file",
     )?;
-    let ca = answers.get(
-        "ca-file",
-        "Cluster CA file (empty to use the system roots)",
-        Some(""),
-    )?;
+    let ca = answers.get("ca-file", "Cluster CA file (PEM)", None)?;
     let logs = match answers
         .get("logs", "Offer bounded pod logs too? (yes/no)", Some("no"))?
         .to_ascii_lowercase()
@@ -931,13 +942,10 @@ fn kubernetes(answers: &mut Answers) -> Result<Plan> {
         "--token-file".into(),
         token.to_string_lossy().into_owned(),
     ];
-    if !ca.is_empty() {
-        let ca = PathBuf::from(&ca)
-            .canonicalize()
-            .with_context(|| format!("CA file {ca} does not exist"))?;
-        args.push("--ca-file".into());
-        args.push(ca.to_string_lossy().into_owned());
-    }
+    let ca = absolute(&ca)?;
+    ensure!(ca.is_file(), "CA file {} does not exist", ca.display());
+    args.push("--ca-file".into());
+    args.push(ca.to_string_lossy().into_owned());
     let mut tools = vec!["k8s_list", "k8s_get", "k8s_events"];
     if logs {
         args.push("--allow-logs".into());
@@ -1224,13 +1232,20 @@ mod tests {
         let token = dir.path().join("token");
         std::fs::write(&token, "t").unwrap();
         std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let file = format!("token-file={}", token.display());
+        // The token is a link, as a projected token is: the link is kept.
+        let link = dir.path().join("token-link");
+        std::os::unix::fs::symlink(&token, &link).unwrap();
+        let file = format!("token-file={}", link.display());
+        let ca = dir.path().join("ca.crt");
+        std::fs::write(&ca, "pem").unwrap();
+        let ca = format!("ca-file={}", ca.display());
         let good = [
             "namespace=staging",
             "deployment=api",
             "api-server=https://k8s.example.com:6443",
             file.as_str(),
             "logs=yes",
+            ca.as_str(),
         ];
         make(
             &home,
@@ -1249,6 +1264,54 @@ mod tests {
             upstreams["mcpServers"]["k8s"]["tools"],
             json!(["k8s_list", "k8s_get", "k8s_events", "k8s_pod_logs"])
         );
+        let args = upstreams["mcpServers"]["k8s"]["args"].to_string();
+        assert!(args.contains("token-link"), "{args}");
+        // Each of these is refused before anything is written.
+        for (index, value) in [
+            (0, "namespace=staging.api"),
+            (
+                0,
+                "namespace=a234567890123456789012345678901234567890123456789012345678901234",
+            ),
+            (2, "api-server=https://k8s.example.com/api"),
+            (2, "api-server=https://user:pw@k8s.example.com"),
+            (2, "api-server=https://k8s.example.com/?x=1"),
+        ] {
+            let mut bad = good;
+            bad[index] = value;
+            assert!(
+                make(
+                    &home,
+                    &cwd,
+                    &from("kb", "k8s-readonly", &bad),
+                    None,
+                    None,
+                    |_| Ok(true)
+                )
+                .is_err(),
+                "{value}"
+            );
+        }
+        let mut no_ca = good.to_vec();
+        no_ca.pop();
+        assert!(
+            make(
+                &home,
+                &cwd,
+                &from("kc", "k8s-readonly", &no_ca),
+                None,
+                None,
+                |_| Ok(true)
+            )
+            .is_err()
+        );
+        // A name that is not a preset name writes nothing, even with
+        // --replace.
+        let mut traversal = from("./../presets", "k8s-readonly", &good);
+        traversal.replace = true;
+        assert!(make(&home, &cwd, &traversal, None, None, |_| Ok(true)).is_err());
+        let presets = std::fs::read_to_string(home.join(".guestpass/presets.json"));
+        assert!(presets.is_ok_and(|text| !text.contains("mcpServers")));
         let mut http = good;
         http[2] = "api-server=http://k8s.example.com";
         assert!(
