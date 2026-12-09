@@ -464,10 +464,14 @@ fn resolve_for_cli(home: &Path, cwd: &Path, arg: Option<&str>) -> Result<(String
 }
 
 fn remove_for_cli(home: &Path, cwd: &Path, arg: Option<&str>) -> Result<bool> {
-    change_store(home, |store| {
+    let mut written = None;
+    let removed = change_store(home, |store| {
         let removed = if let Some(raw) = arg {
             let trimmed = raw.trim().strip_prefix('@').unwrap_or(raw.trim());
-            if store.named.remove(trimmed).is_some() || store.projects.remove(raw).is_some() {
+            if let Some(spec) = store.named.remove(trimmed) {
+                written = recipe_file(home, trimmed, &spec);
+                true
+            } else if store.projects.remove(raw).is_some() {
                 true
             } else if let Ok(key) = project_key(Path::new(raw)) {
                 store.projects.remove(&key).is_some()
@@ -479,13 +483,58 @@ fn remove_for_cli(home: &Path, cwd: &Path, arg: Option<&str>) -> Result<bool> {
             store.projects.remove(&key).is_some()
         };
         Ok((removed, removed))
-    })
+    })?;
+    // The file a recipe wrote for this preset goes with it, so the same
+    // recipe can make the preset again.
+    if let Some(path) = written {
+        let _ = std::fs::remove_file(path);
+    }
+    Ok(removed)
+}
+
+/// The upstreams file a recipe wrote for the preset `name`, if `spec` is
+/// one a recipe made and still names it.
+fn recipe_file(home: &Path, name: &str, spec: &PresetSpec) -> Option<PathBuf> {
+    let own = home
+        .join(".guestpass")
+        .join("upstreams")
+        .join(format!("{name}.json"));
+    (spec.from.is_some() && spec.upstreams.as_deref() == Some(own.as_path())).then_some(own)
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_a_recipe_preset_removes_the_file_it_wrote() {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".guestpass").join("upstreams");
+        std::fs::create_dir_all(&dir).unwrap();
+        let own = dir.join("db.json");
+        let other = home.path().join("mine.json");
+        std::fs::write(&own, "{}").unwrap();
+        std::fs::write(&other, "{}").unwrap();
+        let recipe = Some(RecipeRef {
+            recipe: "postgres-readonly".into(),
+            version: 1,
+        });
+        for (name, upstreams) in [("db", &own), ("hand", &other)] {
+            let spec = PresetSpec {
+                upstreams: Some(upstreams.clone()),
+                from: recipe.clone(),
+                ..Default::default()
+            };
+            save_preset(home.path(), project.path(), Some(name), spec).unwrap();
+        }
+        assert!(remove_for_cli(home.path(), project.path(), Some("db")).unwrap());
+        assert!(!own.exists());
+        // A file the preset only names, not one a recipe wrote for it, stays.
+        assert!(remove_for_cli(home.path(), project.path(), Some("hand")).unwrap());
+        assert!(other.exists());
+    }
 
     #[test]
     fn deleted_project_can_be_shown_and_removed_by_stored_key() {

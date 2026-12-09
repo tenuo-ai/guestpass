@@ -582,7 +582,20 @@ fn write_private(
     file.write_all(text.as_bytes())?;
     file.sync_all()?;
     drop(file);
-    std::fs::rename(&tmp, &path)?;
+    if replace {
+        std::fs::rename(&tmp, &path)?;
+    } else {
+        // A link fails if the name is taken, even by a file written a
+        // moment ago by another command: nothing is overwritten.
+        let linked = std::fs::hard_link(&tmp, &path);
+        let _ = std::fs::remove_file(&tmp);
+        match linked {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                bail!("{} exists; add --replace to overwrite it", path.display())
+            }
+            other => other?,
+        }
+    }
     Ok(path)
 }
 
@@ -871,14 +884,15 @@ fn postgres(answers: &mut Answers) -> Result<Plan> {
         &answers.get("user", "Role made for reading (not a superuser)", None)?,
         "role",
     )?;
-    let password = private_file(
-        &answers.get(
-            "password-file",
-            "File only you can read, holding the role's password",
-            None,
-        )?,
-        "password file",
-    )?;
+    super::postgres::settings(&host, port, &database, &user)?;
+    // Checked as the connector will read it: no link, no other name for
+    // the file, and private.
+    let password = absolute(&answers.get(
+        "password-file",
+        "File only you can read, holding the role's password",
+        None,
+    )?)?;
+    super::postgres::password_file(&password)?;
     let review = vec![
         "The agent gets these tools:".to_string(),
         format!("  postgres_schema              columns of the tables {user} can see in {database}"),
@@ -1223,6 +1237,60 @@ mod tests {
         assert_eq!(entry["ask"], json!(["postgres_query"]));
         assert_eq!(entry["args"][2], "db.internal");
         assert!(!upstreams.to_string().contains("secret"));
+        // The connector's own checks: a link to the file, a port of 0, a
+        // socket path or several hosts are refused before saving.
+        let link = dir.path().join("pw-link");
+        std::os::unix::fs::symlink(&password, &link).unwrap();
+        let linked = format!("password-file={}", link.display());
+        for (index, value) in [
+            (4, linked.as_str()),
+            (1, "host=/tmp/socket"),
+            (1, "host=a,b"),
+        ] {
+            let mut bad = set;
+            bad[index] = value;
+            assert!(
+                make(
+                    &home,
+                    &cwd,
+                    &from("db2", "postgres-readonly", &bad),
+                    None,
+                    None,
+                    |_| Ok(true)
+                )
+                .is_err(),
+                "{value}"
+            );
+        }
+        let mut port = set.to_vec();
+        port.push("port=0");
+        assert!(
+            make(
+                &home,
+                &cwd,
+                &from("db3", "postgres-readonly", &port),
+                None,
+                None,
+                |_| Ok(true)
+            )
+            .is_err()
+        );
+        // A file a recipe wrote is never overwritten without --replace.
+        assert!(
+            write_private(
+                &home.join(".guestpass"),
+                "upstreams",
+                "db",
+                &json!({}),
+                false
+            )
+            .is_err()
+        );
+        assert!(
+            std::fs::read_to_string(home.join(".guestpass/upstreams/db.json"))
+                .unwrap()
+                .contains("postgres")
+        );
     }
 
     #[test]
