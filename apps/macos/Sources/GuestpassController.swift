@@ -1291,7 +1291,7 @@ final class GuestpassController: ObservableObject {
             sessionError = nil
             sharedWebLink = nil
             receiptVerificationOutput = nil
-        receiptVerificationDetails = nil
+            receiptVerificationDetails = nil
             externalSessionMisses = 0
             notifiedRequestHolder = nil
             notifiedPendingIds.removeAll()

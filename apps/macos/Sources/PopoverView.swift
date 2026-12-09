@@ -153,12 +153,6 @@ struct PopoverView: View {
                     .padding(.top, 10)
             }
 
-            if controller.pendingApprovalCount > 0 {
-                approvalsSection
-                    .padding(.horizontal, 14)
-                    .padding(.top, 10)
-            }
-
             tabBar
                 .padding(.horizontal, 14)
                 .padding(.top, 10)
@@ -166,6 +160,11 @@ struct PopoverView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
+                    // Keep every approval reachable, including long labels and
+                    // multiple requests, within the window's bounded scroll area.
+                    if controller.pendingApprovalCount > 0 {
+                        approvalsSection
+                    }
                     switch selectedTab {
                     case .passes:
                         passesTab
@@ -1498,17 +1497,12 @@ struct PopoverView: View {
                                 // Approve gives every item, so the rest stay one click away.
                                 if offered.count > 6 {
                                     DisclosureGroup("\(offered.count - 6) more") {
-                                        // Scrolls in place, so a long list never pushes
-                                        // Approve and Deny out of the window.
-                                        ScrollView {
-                                            VStack(alignment: .leading, spacing: 3) {
-                                                ForEach(Array(offered.dropFirst(6).enumerated()), id: \.offset) { _, label in
-                                                    offeredRow(label)
-                                                }
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            ForEach(Array(offered.dropFirst(6).enumerated()), id: \.offset) { _, label in
+                                                offeredRow(label)
                                             }
-                                            .frame(maxWidth: .infinity, alignment: .leading)
                                         }
-                                        .frame(maxHeight: 150)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
                                     }
                                     .font(.system(size: 12))
                                 }

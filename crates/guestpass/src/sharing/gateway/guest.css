@@ -137,12 +137,20 @@ footer p { margin: 0; font-size: 12px; color: var(--muted); }
 
 /* Landing: the command to start with. */
 .quickstart { max-width: 690px; margin: 34px 0 44px; }
+.install-tabs { display: inline-flex; align-items: center; gap: 0; margin-bottom: -1px; position: relative; z-index: 1; }
+.install-tab { background: transparent; color: var(--muted); border: 1px solid transparent; border-bottom: 0; padding: 6px 14px; gap: 0; font: 11px/1.5 var(--mono); letter-spacing: .2px; }
+.install-tab:hover { background: transparent; border-color: transparent; color: var(--ink); }
+.install-tab[aria-selected="true"] { background: #fff; color: var(--ink); border-color: var(--ink); font-weight: 600; }
 .quickstart-row { display: flex; align-items: stretch; border: 1px solid var(--ink); background: #fff; }
+.quickstart-app { display: flex; align-items: center; justify-content: space-between; gap: 20px; border: 1px solid var(--ink); background: #fff; padding: 16px 18px; }
+.quickstart-app-main { min-width: 0; }
+.quickstart-app-main strong { display: block; font-size: 15px; font-weight: 600; margin-bottom: 4px; }
+.quickstart-app-main .small { margin: 0; }
 .quickstart pre { flex: 1; min-width: 0; margin: 0; padding: 15px 18px; background: none; font-size: 14px; line-height: 1.7; white-space: pre; overflow-x: auto; }
-.quickstart button { flex: none; border: 0; border-left: 1px solid var(--ink); background: transparent; color: var(--ink); padding: 0 20px; gap: 0; min-width: 84px; justify-content: center; }
-.quickstart button:hover { background: var(--ink); color: #fff; }
-.quickstart .small { margin: 10px 0 0; }
-@media(max-width:650px) { .quickstart pre { padding: 12px; font-size: 12px; } .quickstart button { min-width: 64px; padding: 0 12px; } }
+.quickstart-row button { flex: none; border: 0; border-left: 1px solid var(--ink); background: transparent; color: var(--ink); padding: 0 20px; gap: 0; min-width: 84px; justify-content: center; }
+.quickstart-row button:hover { background: var(--ink); color: #fff; }
+#install-panel > .small { margin: 10px 0 0; }
+@media(max-width:650px) { .quickstart pre { padding: 12px; font-size: 12px; } .quickstart-row button { min-width: 64px; padding: 0 12px; } .quickstart-app { flex-direction: column; align-items: flex-start; padding: 14px 14px; gap: 14px; } }
 .invited-note { font-size: 14px; margin: 22px 0 0; }
 .section-text { max-width: 650px; font-size: 15px; color: var(--muted); margin: 22px 0 0; }
 .ended .return-link { display: inline-block; margin-top: 6px; }
@@ -156,10 +164,15 @@ footer p { margin: 0; font-size: 12px; color: var(--muted); }
 /* The example, drawn as the pass it is: a body and a tear-off stub. */
 .pass { position: relative; display: grid; grid-template-columns: minmax(0,1fr) 270px; background: #192b43; color: #f9f7f0; border-radius: 14px; }
 .pass-main { padding: 30px 34px 32px; }
-.pass-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 26px; }
+.pass-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin-bottom: 26px; }
 .pass-brand { display: inline-flex; align-items: center; gap: 8px; font-size: 20px; font-weight: 650; letter-spacing: -.8px; }
 .pass-brand .brand-mark { width: 17px; height: 22px; font-size: 17px; }
 .pass-kind { font: 11px/1.5 var(--mono); letter-spacing: .3px; color: #b7c2cf; border: 1px solid #55657a; border-radius: 99px; padding: 3px 11px; }
+.pass-tabs { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.pass-tab { background: transparent; color: #c3cdd8; border: 1px solid #55657a; border-radius: 99px; padding: 4px 12px; gap: 0; font: 11px/1.5 var(--mono); letter-spacing: .2px; }
+.pass-tab:hover { background: rgba(249,247,240,.12); border-color: #9fadbd; color: #f9f7f0; }
+.pass-tab[aria-selected="true"] { background: #f9f7f0; border-color: #f9f7f0; color: #192b43; font-weight: 600; }
+.pass-tab:focus-visible { outline: 2px solid #e5a18d; outline-offset: 3px; }
 .pass h2 { font-size: 30px; letter-spacing: -.8px; margin: 0 0 12px; }
 .pass-story { max-width: 600px; font-size: 15px; color: #d2dae3; margin: 0 0 28px; }
 .pass-lists { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; }
