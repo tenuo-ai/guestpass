@@ -8,6 +8,12 @@
 //! Resolving selectors into items is a separate step; this crate only
 //! models the result.
 
+pub mod params;
+pub use params::{
+    ParamError, ParamSpec, format_run_command, parse_command_template, resolve_run_argv,
+    run_input_schema, validate_template, verify_resolved_run_argv,
+};
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -93,6 +99,11 @@ pub enum Target {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host_grants: Option<HostGrants>,
         argv: Vec<String>,
+        /// Bounded template parameters substituted into `argv` placeholders
+        /// (`{name}`) at call time. Omitted when empty so exact-argv manifests
+        /// keep their exact canonical JSON and hash.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        params: BTreeMap<String, ParamSpec>,
         binary_sha256: String,
         cwd: String,
         timeout_s: u32,

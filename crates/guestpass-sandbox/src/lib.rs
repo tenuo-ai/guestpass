@@ -22,7 +22,9 @@
 mod destination;
 pub use destination::Destination;
 mod deny;
+mod input;
 mod keeper;
+pub use input::open_command_input;
 mod launcher;
 #[cfg(target_os = "linux")]
 mod linux;
@@ -217,6 +219,28 @@ pub struct Wrapped {
     dir: tempfile::TempDir,
 }
 
+impl Wrapped {
+    /// Bind argv positions (including argv[0]) to project-relative file inputs.
+    /// Call only on a wrapper prefix, before appending the command.
+    pub fn bind_read_paths(&mut self, paths: &[(usize, PathBuf)]) -> Result<(), SandboxError> {
+        if self.args.last().is_none_or(|a| a != "--") {
+            return Err(SandboxError::BadPolicy(
+                "file bindings require a wrapper prefix".into(),
+            ));
+        }
+        self.args.pop();
+        for (index, path) in paths {
+            self.args.extend([
+                "--read-path".into(),
+                index.to_string().into(),
+                path.clone().into_os_string(),
+            ]);
+        }
+        self.args.push("--".into());
+        Ok(())
+    }
+}
+
 const STATUS_FILE: &str = "status";
 const READY: &str = "ready";
 
@@ -386,6 +410,7 @@ fn wrap_inner(
         landlock: launcher::LandlockReq::for_isolation(isolation, probe),
         probe,
         hidden: hidden.clone(),
+        path_args: Vec::new(),
         argv0: argv0.map(OsStr::to_os_string),
         argv: argv.to_vec(),
     };

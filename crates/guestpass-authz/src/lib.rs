@@ -411,6 +411,23 @@ pub fn call_args_with(
         let canonical =
             serde_jcs::to_string(arguments).map_err(|_| Denial::TargetMismatch(item.id))?;
         args.insert("arguments".into(), ConstraintValue::String(canonical));
+    } else if let Target::Run {
+        argv,
+        params,
+        host_grants,
+        ..
+    } = &item.target
+        && !params.is_empty()
+    {
+        if host_grants.is_some() {
+            return Err(Denial::TargetMismatch(item.id));
+        }
+        let resolved = guestpass_manifest::resolve_run_argv(argv, params, arguments)
+            .map_err(|_| Denial::TargetMismatch(item.id))?;
+        args.insert(
+            ARGV_ARG.into(),
+            ConstraintValue::List(resolved.into_iter().map(ConstraintValue::String).collect()),
+        );
     } else if matches!(item.target, Target::Read { .. }) {
         read_offset(arguments).ok_or(Denial::TargetMismatch(item.id))?;
     } else if arguments.as_object().is_none_or(|args| !args.is_empty()) {
@@ -554,6 +571,41 @@ impl Session {
             let arguments =
                 serde_json::from_str(encoded).map_err(|_| Denial::TargetMismatch(id))?;
             call_args_with(item, &arguments)?
+        } else if let Target::Run {
+            argv,
+            params,
+            host_grants,
+            ..
+        } = &item.target
+            && !params.is_empty()
+        {
+            if host_grants.is_some() {
+                return Err(Denial::TargetMismatch(id));
+            }
+            let Some(ConstraintValue::List(values)) = args.get(ARGV_ARG) else {
+                return Err(Denial::TargetMismatch(id));
+            };
+            let resolved: Vec<String> = values
+                .iter()
+                .map(|v| match v {
+                    ConstraintValue::String(s) => Ok(s.clone()),
+                    _ => Err(Denial::TargetMismatch(id)),
+                })
+                .collect::<Result<_, _>>()?;
+            guestpass_manifest::verify_resolved_run_argv(argv, params, &resolved)
+                .map_err(|_| Denial::TargetMismatch(id))?;
+            HashMap::from([
+                (
+                    ITEM_ARG.to_string(),
+                    ConstraintValue::Integer(item.id.into()),
+                ),
+                (
+                    ARGV_ARG.to_string(),
+                    ConstraintValue::List(
+                        resolved.into_iter().map(ConstraintValue::String).collect(),
+                    ),
+                ),
+            ])
         } else {
             call_args(item)
         };
@@ -606,6 +658,7 @@ mod tests {
                             "--debug".into(),
                             "hmr".into(),
                         ],
+                        params: BTreeMap::new(),
                         host_grants: None,
                         binary_sha256: "9f2c".into(),
                         cwd: ".".into(),
@@ -1193,5 +1246,160 @@ mod tests {
         ] {
             assert!(!Denial::is_kind(reason), "{reason}");
         }
+    }
+
+    #[test]
+    fn parameterized_run_binds_resolved_argv_to_pop_and_enforces_constraints() {
+        let (argv, params) = guestpass_manifest::parse_command_template(&[
+            "pytest".into(),
+            "{file:path:tests/**}".into(),
+            "-n".into(),
+            "{n:int:1..4}".into(),
+        ])
+        .unwrap();
+        let m = Manifest::from_groups(
+            PolicyRef {
+                source: "owner-selected".into(),
+                commit: "sharing-v2".into(),
+            },
+            vec![(
+                "tests".into(),
+                vec![Target::Run {
+                    host_grants: None,
+                    argv,
+                    params,
+                    binary_sha256: "9f2c".into(),
+                    cwd: ".".into(),
+                    timeout_s: 30,
+                    network: Network::Offline,
+                    env: Default::default(),
+                }],
+            )],
+        )
+        .unwrap();
+        let item = m.get(1).unwrap();
+        let root = SigningKey::generate();
+        let holder = SigningKey::generate();
+        let session = Session::new(root.public_key(), m.clone()).unwrap();
+        let approved = BTreeSet::from([1]);
+        let warrant = mint_guest(&root, holder.public_key(), &m, &approved, TTL, 0).unwrap();
+
+        // Valid parameters succeed.
+        let valid_args = serde_json::json!({"file": "tests/auth.py", "n": 2});
+        let call = call_args_with(item, &valid_args).unwrap();
+        assert_eq!(
+            call[ARGV_ARG],
+            ConstraintValue::List(vec![
+                ConstraintValue::String("pytest".into()),
+                ConstraintValue::String("tests/auth.py".into()),
+                ConstraintValue::String("-n".into()),
+                ConstraintValue::String("2".into()),
+            ])
+        );
+        let pop = warrant.sign(&holder, Tool::Run.name(), &call).unwrap();
+        assert_eq!(
+            session
+                .authorize(
+                    std::slice::from_ref(&warrant),
+                    &holder.public_key(),
+                    Tool::Run.name(),
+                    &call,
+                    &pop,
+                )
+                .unwrap()
+                .id,
+            1
+        );
+
+        // Out-of-bounds parameter rejected at call_args_with.
+        assert_eq!(
+            call_args_with(item, &serde_json::json!({"file": "tests/auth.py", "n": 99})),
+            Err(Denial::TargetMismatch(1))
+        );
+        assert_eq!(
+            call_args_with(item, &serde_json::json!({"file": "src/main.py", "n": 2})),
+            Err(Denial::TargetMismatch(1))
+        );
+
+        // Forged PoP signed directly over out-of-policy argv is rejected by Session::authorize.
+        let forged = HashMap::from([
+            (ITEM_ARG.to_string(), ConstraintValue::Integer(1)),
+            (
+                ARGV_ARG.to_string(),
+                ConstraintValue::List(vec![
+                    ConstraintValue::String("pytest".into()),
+                    ConstraintValue::String("src/secret.py".into()),
+                    ConstraintValue::String("-n".into()),
+                    ConstraintValue::String("2".into()),
+                ]),
+            ),
+        ]);
+        let forged_pop = warrant.sign(&holder, Tool::Run.name(), &forged).unwrap();
+        assert_eq!(
+            session.authorize(
+                std::slice::from_ref(&warrant),
+                &holder.public_key(),
+                Tool::Run.name(),
+                &forged,
+                &forged_pop,
+            ),
+            Err(Denial::TargetMismatch(1))
+        );
+
+        // Per-call owner approval is bound to the exact parameter arguments.
+        let ask_warrant =
+            mint_guest_asking(&root, holder.public_key(), &m, &approved, &approved, TTL, 0)
+                .unwrap();
+        let pop_a = ask_warrant.sign(&holder, Tool::Run.name(), &call).unwrap();
+        let Denial::ApprovalNeeded(hash_a) = session
+            .authorize_approved(
+                std::slice::from_ref(&ask_warrant),
+                &holder.public_key(),
+                Tool::Run.name(),
+                &call,
+                &pop_a,
+                &[],
+            )
+            .unwrap_err()
+        else {
+            panic!("expected ApprovalNeeded");
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let approval_a = approve(&root, hash_a, now, &valid_args).unwrap();
+        assert!(approval_is_for(&approval_a, &valid_args));
+        assert!(
+            session
+                .authorize_approved(
+                    std::slice::from_ref(&ask_warrant),
+                    &holder.public_key(),
+                    Tool::Run.name(),
+                    &call,
+                    &pop_a,
+                    std::slice::from_ref(&approval_a),
+                )
+                .is_ok()
+        );
+        // Replaying approval_a for different arguments fails both approval_is_for and authorize_approved.
+        let other_args = serde_json::json!({"file": "tests/other.py", "n": 2});
+        assert!(!approval_is_for(&approval_a, &other_args));
+        let call_b = call_args_with(item, &other_args).unwrap();
+        let pop_b = ask_warrant
+            .sign(&holder, Tool::Run.name(), &call_b)
+            .unwrap();
+        assert!(
+            session
+                .authorize_approved(
+                    std::slice::from_ref(&ask_warrant),
+                    &holder.public_key(),
+                    Tool::Run.name(),
+                    &call_b,
+                    &pop_b,
+                    std::slice::from_ref(&approval_a),
+                )
+                .is_err()
+        );
     }
 }

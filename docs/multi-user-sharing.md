@@ -198,7 +198,7 @@ Prefer the address for an agent nobody watches. A request link can be answered b
 | With a guestpass | Not with a guestpass |
 | --- | --- |
 | Read the exact files you listed, up to 16 MiB each and 32,000 characters a call | Read any other file through the file tools |
-| Run the exact commands you listed, with those arguments | Run another command, or the same one with other arguments |
+| Run the commands you listed, with those arguments, or with values inside the [bounds you set](#bounded-command-parameters) | Run another command, or the same one with arguments outside those bounds |
 | Use it until the deadline, or until you revoke it | Use it afterwards, or pass it on unless you allowed that |
 
 **Files** are paths inside the project. Guestpass refuses to offer a file it recognizes as a secret, such as a `.env` file or a private key, under any name that leads to it.
@@ -206,6 +206,29 @@ Prefer the address for an agent nobody watches. A request link can be answered b
 A long file, such as a build log, is read a part at a time. Each answer says where the next part starts, and an agent can ask for the end of the file first, where errors usually are. Secrets are taken out of the whole file before any part is sent, so none is split between two parts. A file that grows past 16 MiB while it is shared can no longer be read.
 
 **Commands** are written as JSON arrays, one program and its arguments: `--run-json '["npm","run","build"]'`. A command runs offline, for at most 60 seconds, in a sandbox that hides credential files and limits where it can write. It can use `localhost` for a server it starts itself, and cannot reach what was already running on your machine, such as a database or a proxy. It cannot change what acts later on its own: Git hooks, editor and coding-agent settings, or CI pipelines. Where a machine cannot provide that sandbox, guestpass refuses to share commands. Four commands can run at the same time.
+
+### Bounded command parameters
+
+When an agent needs to pass a bounded value (such as a log file, a commit SHA, or a line count), put typed placeholders in `argv[1..]` of `-- <command>` or `--run-json`:
+
+```sh
+guestpass expose . -- tail -n '{n:int:1..50}' '{file:path:logs/**}'
+guestpass expose . -- git log -n '{n:int:1..50}' --oneline
+guestpass expose . -- git show --stat '{sha:hex:7..40}'
+guestpass expose . -- cargo test -p '{pkg:enum:guestpass,guestpass-authz}' '{filter:ident}'
+```
+
+Supported parameter kinds:
+
+- `path` or `path:GLOB`: an existing regular file relative to the command’s working directory, inside the project. No `..`, leading `-`, symlinks (including parent directories), hard links, secret files, or never-shared files. The optional glob constrains the supplied relative path.
+- `int:MIN..MAX`: signed 64-bit integer within `MIN..=MAX`.
+- `enum:a,b,c`: one of the listed literal strings.
+- `hex` or `hex:MIN..MAX`: ASCII hex string (`4..64` by default).
+- `ident`: safe identifier starting with a letter or digit (no leading `-`, no `..`).
+
+`argv[0]` (the executable) cannot be parameterized and stays pinned by SHA-256. Each argument in `argv[1..]` may contain at most one placeholder (either the full argument or `prefix{name}suffix`, such as `--filter={filter:ident}`). Path parameters must occupy a whole argument; affixes such as `tests/{file:path}.txt` are rejected. The MCP tool schema exposes each parameter directly to the agent, the guest's Ed25519 proof of possession signs the concrete resolved `argv`, and the host re-validates every constraint before running inside the sandbox. Bounded command parameters cannot be combined with `--reach`, `--secret-env` or `--public-demo`.
+
+File inputs are opened inside the sandbox through directory handles and passed to the command as inherited `/dev/fd/N` operands. Replacing a file or its parent with a symlink after opening cannot redirect that operand. The signed record retains the requested logical path. These are file inputs, not directory selectors, output filenames, or test-runner selectors that require a filename extension; use a command that accepts descriptor paths, such as `cat` or `tail`. The contents of an already-open file can still change. An `ident` value containing `/` uses the same file-input rules; other identifiers are bounded strings, not a filesystem confinement guarantee.
 
 On macOS, `--reach` and `--secret-env` attach additional capabilities to exactly one offered command:
 

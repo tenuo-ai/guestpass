@@ -77,6 +77,7 @@ fn hash(path: &Path) -> String {
 fn item(argv: &[&str], sha: &str, cwd: &str, timeout_s: u32) -> Target {
     Target::Run {
         argv: argv.iter().map(|s| s.to_string()).collect(),
+        params: Default::default(),
         host_grants: None,
         binary_sha256: sha.into(),
         cwd: cwd.into(),
@@ -838,4 +839,260 @@ echo safe"#,
         assert_eq!(output.exit_code, Some(0));
         assert!(!String::from_utf8_lossy(&output.stdout).contains("PrivateComponent2749"));
     }
+}
+
+#[tokio::test]
+async fn parameterized_run_resolves_arguments_and_blocks_secret_and_escaped_paths() {
+    use guestpass_manifest::parse_command_template;
+    use guestpass_tools::{pin_run_with_params, run_with_args};
+    use serde_json::json;
+
+    let fx = fixture();
+    std::fs::create_dir_all(fx.project.join("tests")).unwrap();
+    std::fs::write(fx.project.join("tests/unit.txt"), "hello-from-unit").unwrap();
+    std::fs::write(fx.project.join(".env"), "API_KEY=secret123").unwrap();
+    std::fs::write(fx.project.join("private.csv"), "customer,email").unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("../.env", fx.project.join("tests/link-env.txt")).unwrap();
+        std::os::unix::fs::symlink("../private.csv", fx.project.join("tests/link-never.txt"))
+            .unwrap();
+        std::os::unix::fs::symlink("/etc/hosts", fx.project.join("tests/link-outside.txt"))
+            .unwrap();
+    }
+    fx.script(
+        "tools/echo-args.sh",
+        r#"printf '%s|%s|%s\n' "$1" "$2" "$(cat "$3")""#,
+    );
+    let raw = vec![
+        "tools/echo-args.sh".into(),
+        "{n:int:1..5}".into(),
+        "{mode:enum:fast,full}".into(),
+        "{file:path:tests/**}".into(),
+    ];
+    let (argv, params) = parse_command_template(&raw).unwrap();
+    let target = pin_run_with_params(
+        argv,
+        params,
+        &fx.project,
+        None,
+        10,
+        Network::Offline,
+        Default::default(),
+    )
+    .unwrap();
+
+    let mut ctx = fx.ctx();
+    let never =
+        guestpass_sandbox::NeverShare::parse("private.csv\n", fx.project.join("never")).unwrap();
+    ctx.never = Some(std::sync::Arc::new(never));
+
+    // Unresolved template cannot be passed directly to `run`.
+    assert!(matches!(
+        run(&target, &ctx).await,
+        Err(RunError::UnresolvedTemplate)
+    ));
+
+    // Valid parameterized invocation executes in the sandbox.
+    let out = run_with_args(
+        &target,
+        &json!({"n": 3, "mode": "fast", "file": "tests/unit.txt"}),
+        &ctx,
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.exit_code, Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "3|fast|hello-from-unit"
+    );
+
+    // Out-of-range int and invalid enum are rejected.
+    assert!(
+        run_with_args(
+            &target,
+            &json!({"n": 9, "mode": "fast", "file": "tests/unit.txt"}),
+            &ctx,
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        run_with_args(
+            &target,
+            &json!({"n": 2, "mode": "other", "file": "tests/unit.txt"}),
+            &ctx,
+        )
+        .await
+        .is_err()
+    );
+
+    // Symlink to secret file, never-share file, or outside project are all blocked.
+    #[cfg(unix)]
+    {
+        assert!(matches!(
+            run_with_args(
+                &target,
+                &json!({"n": 2, "mode": "fast", "file": "tests/link-env.txt"}),
+                &ctx,
+            )
+            .await,
+            Err(RunError::SecretParam(_))
+        ));
+        assert!(matches!(
+            run_with_args(
+                &target,
+                &json!({"n": 2, "mode": "fast", "file": "tests/link-never.txt"}),
+                &ctx,
+            )
+            .await,
+            Err(RunError::SecretParam(_))
+        ));
+        assert!(matches!(
+            run_with_args(
+                &target,
+                &json!({"n": 2, "mode": "fast", "file": "tests/link-outside.txt"}),
+                &ctx,
+            )
+            .await,
+            Err(RunError::OutsideProject(_))
+        ));
+    }
+
+    // An `ident` holding a `/` is checked like a path: a program can take it as one.
+    let (argv, params) = parse_command_template(&[
+        "tools/echo-args.sh".into(),
+        "1".into(),
+        "x".into(),
+        "{name:ident}".into(),
+    ])
+    .unwrap();
+    let ident_target = pin_run_with_params(
+        argv,
+        params,
+        &fx.project,
+        None,
+        10,
+        Network::Offline,
+        Default::default(),
+    )
+    .unwrap();
+    let out = run_with_args(&ident_target, &json!({"name": "tests/unit.txt"}), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "1|x|hello-from-unit"
+    );
+    #[cfg(unix)]
+    {
+        assert!(matches!(
+            run_with_args(&ident_target, &json!({"name": "tests/link-env.txt"}), &ctx).await,
+            Err(RunError::SecretParam(_))
+        ));
+        assert!(matches!(
+            run_with_args(
+                &ident_target,
+                &json!({"name": "tests/link-never.txt"}),
+                &ctx
+            )
+            .await,
+            Err(RunError::SecretParam(_))
+        ));
+    }
+    // A slash-free ident is not a path, and is not checked as one.
+    assert!(!matches!(
+        run_with_args(&ident_target, &json!({"name": "unit"}), &ctx).await,
+        Err(RunError::SecretParam(_) | RunError::OutsideProject(_))
+    ));
+}
+
+#[tokio::test]
+async fn parameterized_run_binds_files_across_parent_and_leaf_replacement() {
+    use guestpass_manifest::parse_command_template;
+    use guestpass_tools::{pin_run_with_params, run_with_args};
+    let fx = fixture();
+    std::fs::create_dir(fx.project.join("inputs")).unwrap();
+    std::fs::write(fx.project.join("inputs/file"), "checked-input").unwrap();
+    fx.script(
+        "tools/swap.sh",
+        r#"
+mv inputs moved
+ln -s /etc inputs
+rm moved/file
+ln -s /etc/hosts moved/file
+cat "$1"
+"#,
+    );
+    let (argv, params) =
+        parse_command_template(&["tools/swap.sh".into(), "{file:path}".into()]).unwrap();
+    let target = pin_run_with_params(
+        argv,
+        params,
+        &fx.project,
+        None,
+        10,
+        Network::Offline,
+        Default::default(),
+    )
+    .unwrap();
+    let out = run_with_args(
+        &target,
+        &serde_json::json!({"file":"inputs/file"}),
+        &fx.ctx(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        out.exit_code,
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, b"checked-input");
+}
+
+#[tokio::test]
+async fn parameterized_run_checks_files_relative_to_the_command_cwd() {
+    use guestpass_manifest::parse_command_template;
+    use guestpass_tools::{pin_run_with_params, run_with_args};
+    let fx = fixture();
+    std::fs::create_dir(fx.project.join("inputs")).unwrap();
+    std::fs::write(fx.project.join("file"), "wrong-root-file").unwrap();
+    std::fs::write(fx.project.join("inputs/file"), "cwd-file").unwrap();
+    fx.script("tools/read.sh", "cat \"$1\"");
+    let (argv, params) =
+        parse_command_template(&["tools/read.sh".into(), "{file:path}".into()]).unwrap();
+    let mut target = pin_run_with_params(
+        argv,
+        params,
+        &fx.project,
+        None,
+        10,
+        Network::Offline,
+        Default::default(),
+    )
+    .unwrap();
+    if let Target::Run { cwd, .. } = &mut target {
+        *cwd = "inputs".into();
+    }
+    let out = run_with_args(&target, &serde_json::json!({"file":"file"}), &fx.ctx())
+        .await
+        .unwrap();
+    assert_eq!(out.stdout, b"cwd-file");
+    let mut ctx = fx.ctx();
+    ctx.never = Some(std::sync::Arc::new(
+        guestpass_sandbox::NeverShare::parse("inputs/file\n", fx.project.join("never")).unwrap(),
+    ));
+    assert!(matches!(
+        run_with_args(&target, &serde_json::json!({"file":"file"}), &ctx).await,
+        Err(RunError::SecretParam(_))
+    ));
+    std::fs::remove_file(fx.project.join("inputs/file")).unwrap();
+    std::os::unix::fs::symlink("/etc/hosts", fx.project.join("inputs/file")).unwrap();
+    assert!(
+        run_with_args(&target, &serde_json::json!({"file":"file"}), &fx.ctx())
+            .await
+            .is_err()
+    );
 }

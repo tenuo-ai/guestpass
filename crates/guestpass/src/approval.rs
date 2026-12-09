@@ -669,6 +669,7 @@ mod tests {
     fn run(argv: &[&str]) -> Target {
         Target::Run {
             argv: argv.iter().map(|a| a.to_string()).collect(),
+            params: Default::default(),
             cwd: ".".into(),
             host_grants: None,
             binary_sha256: String::new(),

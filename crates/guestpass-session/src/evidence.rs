@@ -311,6 +311,7 @@ mod tests {
         Used {
             target: Target::Run {
                 argv: argv.iter().map(|s| s.to_string()).collect(),
+                params: Default::default(),
                 host_grants: None,
                 binary_sha256: "00".into(),
                 cwd: ".".into(),

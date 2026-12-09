@@ -165,6 +165,9 @@ jobs:
         run: cargo test -p guestpass --test shared_command
         env:
           GUESTPASS_EXPECT_COMMANDS: "1"
+      - name: Descriptor-bound command inputs under Linux namespaces
+        if: matrix.allow_userns == true
+        run: cargo test -p guestpass-tools --test run parameterized_run
       - name: Hold runner on failure
         if: >-
           failure() && github.event_name == 'workflow_dispatch' &&

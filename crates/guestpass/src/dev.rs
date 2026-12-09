@@ -4460,6 +4460,7 @@ mod preview_tests {
                 "commands".into(),
                 vec![Target::Run {
                     argv: vec!["npm".into(), "test".into()],
+                    params: Default::default(),
                     host_grants: None,
                     binary_sha256: "9f2c".into(),
                     cwd: ".".into(),

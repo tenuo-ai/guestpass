@@ -569,10 +569,11 @@ impl Room {
         // listed, as any guest would. They never reach an upstream server,
         // which acts with the owner's credentials on arguments they choose.
         ensure!(
-            self.manifest().items.iter().all(|i| matches!(
-                i.target,
-                guestpass_manifest::Target::Read { .. } | guestpass_manifest::Target::Run { .. }
-            )),
+            self.manifest().items.iter().all(|i| match &i.target {
+                guestpass_manifest::Target::Read { .. } => true,
+                guestpass_manifest::Target::Run { params, .. } => params.is_empty(),
+                _ => false,
+            }),
             "a public demo shares files and exact commands only"
         );
         self.demo = true;
@@ -3090,6 +3091,7 @@ mod tests {
                         },
                         Target::Run {
                             argv: vec!["node".into(), "--version".into()],
+                            params: Default::default(),
                             host_grants: None,
                             binary_sha256: "9f2c".into(),
                             cwd: ".".into(),
@@ -3586,5 +3588,75 @@ mod tests {
         let mut demo = room();
         demo.public_demo().unwrap();
         assert!(demo.add_item("dashboard", target).is_err());
+    }
+
+    #[test]
+    fn parameterized_run_verifies_in_room_and_offline_evidence_and_is_refused_in_public_demo() {
+        let (argv, params) = guestpass_manifest::parse_command_template(&[
+            "git".into(),
+            "log".into(),
+            "-n".into(),
+            "{n:int:1..20}".into(),
+            "--oneline".into(),
+        ])
+        .unwrap();
+        let manifest = Manifest::from_groups(
+            PolicyRef {
+                source: "owner-selected".into(),
+                commit: "sharing-v2".into(),
+            },
+            vec![(
+                "commands".into(),
+                vec![Target::Run {
+                    host_grants: None,
+                    argv,
+                    params,
+                    binary_sha256: "9f2c".into(),
+                    cwd: ".".into(),
+                    timeout_s: 15,
+                    network: guestpass_manifest::Network::Offline,
+                    env: Default::default(),
+                }],
+            )],
+        )
+        .unwrap();
+
+        // Public demo refuses parameterized commands.
+        let mut demo_room = Room::new(manifest.clone(), 600).unwrap();
+        assert!(demo_room.public_demo().is_err());
+
+        // Room authorization + offline evidence verification round-trip.
+        let mut room = Room::new(manifest, 600).unwrap();
+        let guest_key = SigningKey::generate();
+        let grant_id = guest(&mut room, &guest_key, &[1], 0);
+        let warrant = decode_warrant(room.grants[&grant_id].chain.last().unwrap()).unwrap();
+        let item = room.manifest().get(1).unwrap().clone();
+        let holder = public(&guest_key.public_key());
+
+        let arguments = json!({"n": 5});
+        let call_args = guestpass_authz::call_args_with(&item, &arguments).unwrap();
+        let pop = B64::encode(
+            &warrant
+                .sign(&guest_key, item.target.tool().name(), &call_args)
+                .unwrap()
+                .to_bytes(),
+        );
+        // Out-of-range or altered argument fails even with the valid PoP.
+        assert!(
+            room.authorize_with(&grant_id, &holder, 1, &pop, &json!({"n": 99}))
+                .is_err()
+        );
+        assert!(
+            room.authorize_with(&grant_id, &holder, 1, &pop, &json!({"n": 6}))
+                .is_err()
+        );
+        assert!(
+            room.authorize_with(&grant_id, &holder, 1, &pop, &arguments)
+                .is_ok()
+        );
+        room.close().unwrap();
+
+        let closed = room.evidence().verify(&room.root()).unwrap();
+        assert!(closed);
     }
 }

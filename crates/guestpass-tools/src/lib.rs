@@ -19,7 +19,7 @@ pub use files::{
 };
 pub use run::{
     DEFAULT_MAX_OUTPUT, FIXED_RUN_ENV, MAX_TIMEOUT_SECS, RunContext, RunError, RunOutput, pin_run,
-    run, run_env,
+    pin_run_with_params, run, run_env, run_with_args,
 };
 
 use guestpass_manifest::Target;
@@ -340,29 +340,43 @@ pub async fn execute(target: &Target, ctx: &RunContext) -> Result<ToolOutput, To
         Target::Stat { path } => files::stat(ctx, path),
         Target::Run { .. } => {
             let out = run(target, ctx).await?;
-            // A stopped run may have been cut off mid-value.
-            let cut = out.stopped.is_some();
-            let stdout = sendable(
-                &String::from_utf8_lossy(&out.stdout),
-                ctx,
-                cut,
-                RUN_STDOUT_CHARS,
-            );
-            let stderr = sendable(
-                &String::from_utf8_lossy(&out.stderr),
-                ctx,
-                cut,
-                RUN_STDERR_CHARS,
-            );
-            Ok(ToolOutput::Run {
-                exit_code: out.exit_code,
-                stdout: stdout.text,
-                stderr: stderr.text,
-                redactions: stdout.count + stderr.count,
-                isolation: out.isolation.describe().into(),
-                stopped: out.stopped,
-            })
+            Ok(format_run_output(out, ctx))
         }
+    }
+}
+
+/// Executes an approved `run` item (exact or parameterized) with guest arguments.
+pub async fn execute_run_with_args(
+    target: &Target,
+    arguments: &serde_json::Value,
+    ctx: &RunContext,
+) -> Result<ToolOutput, ToolError> {
+    let out = run_with_args(target, arguments, ctx).await?;
+    Ok(format_run_output(out, ctx))
+}
+
+fn format_run_output(out: RunOutput, ctx: &RunContext) -> ToolOutput {
+    // A stopped run may have been cut off mid-value.
+    let cut = out.stopped.is_some();
+    let stdout = sendable(
+        &String::from_utf8_lossy(&out.stdout),
+        ctx,
+        cut,
+        RUN_STDOUT_CHARS,
+    );
+    let stderr = sendable(
+        &String::from_utf8_lossy(&out.stderr),
+        ctx,
+        cut,
+        RUN_STDERR_CHARS,
+    );
+    ToolOutput::Run {
+        exit_code: out.exit_code,
+        stdout: stdout.text,
+        stderr: stderr.text,
+        redactions: stdout.count + stderr.count,
+        isolation: out.isolation.describe().into(),
+        stopped: out.stopped,
     }
 }
 

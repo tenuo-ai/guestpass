@@ -314,6 +314,9 @@ struct ManifestItem: Decodable, Identifiable {
                 if case .array(let values)? = target["host_grants"]?[key] { return values.compactMap(\.stringValue) }
                 return []
             }
+            if let params = target["params"], case .object(let entries) = params, !entries.isEmpty {
+                text += ", parameters: " + params.prettyJSON
+            }
             let reach = names("destinations"), secrets = names("secret_env")
             if !reach.isEmpty { text += ", reaching " + reach.joined(separator: ", ") }
             if !secrets.isEmpty { text += ", with secret " + secrets.joined(separator: ", ") }

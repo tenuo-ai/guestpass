@@ -269,12 +269,14 @@ fn selectors(
         let target = match target {
             Target::Run {
                 argv,
+                params,
                 binary_sha256,
                 cwd,
                 network,
                 ..
             } => Target::Run {
                 argv: argv.clone(),
+                params: params.clone(),
                 host_grants: None,
                 binary_sha256: binary_sha256.clone(),
                 cwd: cwd.clone(),
