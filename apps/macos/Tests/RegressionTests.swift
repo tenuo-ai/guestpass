@@ -44,6 +44,19 @@ struct RegressionTests {
         check(truncatedState.activityLines.count == 2, "a truncated window keeps uncorrelated events visible")
         let template: ManifestItem = try decode(#"{"id":8,"target":{"kind":"run","argv":["tail","-n","{n}","{file}"],"params":{"n":{"kind":"int","min":1,"max":5},"file":{"kind":"path","glob":"logs/**"}}}}"#)
         check(template.label.contains("parameters:") && template.label.contains("\"max\" : 5") && template.label.contains("logs"), "approval labels include all template constraints")
+        // The shield line names only what holds the items this session shares.
+        func manifestState(_ items: String) throws -> SessionState {
+            try decode(#"{"session":"s","root":"r","deadline":100,"closed":false,"manifest":{"items":\#(items)},"pending":[],"asking":[],"grants":[],"events":[]}"#)
+        }
+        let offlineRun = #"{"id":1,"target":{"kind":"run","argv":["make"]}}"#
+        let reachingRun = #"{"id":2,"target":{"kind":"run","argv":["psql"],"host_grants":{"destinations":["localhost:5432"]}}}"#
+        let upstreamTool = #"{"id":3,"target":{"kind":"mcp","server":"db","tool":"query","definition":{}}}"#
+        let readFile = #"{"id":4,"target":{"kind":"read","path":"a.txt"}}"#
+        check(try manifestState("[\(offlineRun)]").protectionSummary == "Commands run offline in a sandbox.", "offline commands")
+        check(!(try manifestState("[\(offlineRun),\(reachingRun)]").protectionSummary.contains("offline in")), "a command with --reach is not called offline")
+        let mcpOnly = try manifestState("[\(upstreamTool)]").protectionSummary
+        check(mcpOnly.contains("outside the sandbox") && !mcpOnly.contains("Commands"), "MCP tools are not described as sandboxed")
+        check(try manifestState("[\(readFile)]").protectionSummary == "Agents get only what you approve.", "no sandbox claim without commands")
         let items = [UInt32(3): run]
         let names = ["g1": "my-box"]
         let admitted: AuditEvent = try decode(#"{"sequence":1,"time":0,"kind":"admitted","details":{"id":"g1","name":"someone-else"}}"#)
