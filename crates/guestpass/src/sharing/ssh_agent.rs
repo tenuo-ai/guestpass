@@ -118,6 +118,11 @@ pub async fn run(args: SshAgent) -> Result<()> {
 
     let (socket, folder) = match args.socket {
         Some(path) => {
+            // Absolute, so that a command that changes folder finds it.
+            let path = match path.is_absolute() {
+                true => path,
+                false => std::env::current_dir()?.join(path),
+            };
             ensure!(
                 !path.exists(),
                 "{} already exists: remove it, or name another path",
@@ -172,8 +177,13 @@ pub async fn run(args: SshAgent) -> Result<()> {
             "SSH_AUTH_SOCK={}; export SSH_AUTH_SOCK;",
             shell_word(&socket)
         );
-        eprintln!("Serving until you stop it (Ctrl-C).");
-        let _ = tokio::signal::ctrl_c().await;
+        eprintln!("Serving until you stop it (Ctrl-C or kill).");
+        let mut stopped =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = stopped.recv() => {}
+        }
         None
     };
     serving.abort();
@@ -202,9 +212,10 @@ fn shell_word(path: &Path) -> String {
 }
 
 /// The sign-in keys this guestpass offers now, each with the item that
-/// offers it and what it is for.
-async fn sign_in_items(guest: &Guest) -> Result<(Value, Vec<Item>)> {
-    let status = match guest.recent.get() {
+/// offers it and what it is for. `fresh` asks the host even when a
+/// status was had a short while ago.
+async fn sign_in_items(guest: &Guest, fresh: bool) -> Result<(Value, Vec<Item>)> {
+    let status = match guest.recent.get().filter(|_| !fresh) {
         Some(kept) => kept,
         None => {
             remote::status_fresh(&guest.endpoint, &guest.ticket, &guest.key, &guest.recent).await?
@@ -215,8 +226,9 @@ async fn sign_in_items(guest: &Guest) -> Result<(Value, Vec<Item>)> {
 }
 
 /// Each key on offer, as its bytes, with a few words on what it is for.
+/// Asked fresh each time: a key is not listed after access has ended.
 async fn sign_in_keys(guest: &Guest) -> Result<Vec<(Vec<u8>, String)>> {
-    let (_, items) = sign_in_items(guest).await?;
+    let (_, items) = sign_in_items(guest, true).await?;
     let mut keys: Vec<(Vec<u8>, String)> = vec![];
     for item in &items {
         let Target::SignIn { key, .. } = &item.target else {
@@ -320,7 +332,7 @@ async fn sign(
     let (Some(key), Some(data), Some(flags)) = (r.string(), r.string(), r.u32()) else {
         anyhow::bail!("a malformed sign request");
     };
-    let (status, items) = sign_in_items(guest).await?;
+    let (status, items) = sign_in_items(guest, false).await?;
     let item = items
         .iter()
         .find(|item| {

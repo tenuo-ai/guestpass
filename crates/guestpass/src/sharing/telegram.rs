@@ -894,7 +894,11 @@ impl Phone {
                         .filter(|e| e.event.kind == kind)
                         .count()
                 };
-                (count("allowed"), count("denied"), count("admitted"))
+                (
+                    count("allowed"),
+                    count("denied") + count("sign_in_refused"),
+                    count("admitted"),
+                )
             };
             let mut text = Text::default();
             text.say("Session ended: ").quote(&self.session.0, 64);

@@ -2862,7 +2862,7 @@ fn format_session_summary(evidence: &Evidence, header: String) -> String {
                 }
             }
             "allowed" => allowed += 1,
-            "denied" => denied += 1,
+            "denied" | "sign_in_refused" => denied += 1,
             "approval_answered" => match ev.details["approved"].as_bool() {
                 Some(true) => approvals_approved += 1,
                 Some(false) => approvals_denied += 1,
