@@ -91,6 +91,11 @@ jobs:
           node-version: "22"
           registry-url: "https://registry.npmjs.org"
       - if: steps.v.outputs.on_npm == 'true'
+        name: Check MCP manifest before publishing
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: node scripts/published-smoke.mjs --check manifest --version "$VERSION"
+      - if: steps.v.outputs.on_npm == 'true'
         name: npm preflight
         env:
           GH_TOKEN: ${{ github.token }}
@@ -357,14 +362,15 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [version, build, ci, npm-smoke, npm-publish, macos-app]
+    needs: [version, build, ci, npm-smoke, npm-publish, published-npm-smoke, mcp-publish, macos-app]
     # npm-publish and macos-app are skipped when their switches are off.
     # Not after a cancel.
     if: >-
       ${{ !cancelled() && !inputs.dry_run &&
       needs.version.result == 'success' && needs.build.result == 'success' &&
       needs.ci.result == 'success' && needs.npm-smoke.result == 'success' &&
-      (needs.npm-publish.result == 'success' ||
+      ((needs.npm-publish.result == 'success' &&
+      needs.published-npm-smoke.result == 'success' && needs.mcp-publish.result == 'success') ||
       (needs.npm-publish.result == 'skipped' && needs.version.outputs.on_npm != 'true')) &&
       (needs.macos-app.result == 'success' ||
       (needs.macos-app.result == 'skipped' && needs.version.outputs.macos_dmg != 'true')) }}
@@ -497,3 +503,43 @@ jobs:
             publish "@tenuo/guestpass-$p" "./npm-dist/tenuo-guestpass-$p-$VERSION.tgz"
           done
           publish @tenuo/guestpass "./npm-dist/tenuo-guestpass-$VERSION.tgz"
+
+  published-npm-smoke:
+    needs: [version, npm-publish]
+    if: ${{ !inputs.dry_run && needs.version.outputs.on_npm == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            os: ubuntu-22.04
+          - platform: linux-arm64
+            os: ubuntu-22.04-arm
+          - platform: darwin-x64
+            os: macos-15-intel
+          - platform: darwin-arm64
+            os: macos-15
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - name: Install and run the public npm release
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          PLATFORM: ${{ matrix.platform }}
+        run: node scripts/published-smoke.mjs --check npm --version "$VERSION" --platform "$PLATFORM"
+
+  mcp-publish:
+    needs: [version, published-npm-smoke]
+    if: ${{ !inputs.dry_run && needs.version.outputs.on_npm == 'true' }}
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/mcp-publish.yml
+    with:
+      expected_version: ${{ needs.version.outputs.version }}
