@@ -36,6 +36,13 @@ Install Guestpass on the target machine:
 - **With Homebrew on Linux:** `brew install tenuo-ai/tap/guestpass`
 - **Standalone Linux binary (`x64` or `arm64`, glibc 2.34+):** download `guestpass-linux-x64` (or `guestpass-linux-arm64`) and `SHA256SUMS` from [GitHub Releases](https://github.com/tenuo-ai/guestpass/releases) and verify with `sha256sum --check --ignore-missing SHA256SUMS`.
 
+After verifying a standalone download, install it on your PATH (use `guestpass-linux-arm64` instead on ARM64):
+
+```sh
+sudo install -m 755 guestpass-linux-x64 /usr/local/bin/guestpass
+guestpass --version
+```
+
 Then expose only what you want your agent to inspect, naming your public key with `--admit`:
 
 ```sh
@@ -73,7 +80,7 @@ guestpass connect guestpass2:... --identity ~/.guestpass/remote.key --claude
 
 Use `--print-config` instead of `--claude` for Cursor or any other stdio MCP client.
 
-Note the `Host evidence key:` printed on stderr. When your agent finishes and calls `guestpass_done`, the remote host ends the session immediately and writes the signed record to `--evidence`.
+Save the `Host evidence key:` printed on stderr when Guestpass connects. With `--claude`, it appears in your terminal. With `--print-config`, the command only prints configuration; after adding that configuration and starting Guestpass in your MCP client, retrieve the key from that client’s MCP server stderr logs. When your agent finishes and calls `guestpass_done`, the remote host ends the session immediately and writes the signed record to `--evidence`.
 
 ### 4. Verify the session record offline
 
@@ -96,7 +103,7 @@ See [Run on a server](multi-user-sharing.md#run-on-a-server) for the full comman
 
 ## Container and Ubuntu notes
 
-- **Inside a Docker container:** shared commands run in a Linux user namespace + Landlock sandbox. Standard unprivileged Docker containers may block nested `unshare(CLONE_NEWUSER)` under the default seccomp profile; if you only need read-only file/log inspection (`--read`, `--read-dir`, `--list`, `--env-info`), no command sandbox is needed. To run sandboxed commands inside a container, pass `--security-opt seccomp=unconfined` or a seccomp profile that permits user namespaces.
+- **Inside a Docker container:** shared commands run in a Linux user namespace + Landlock sandbox. Standard unprivileged Docker containers may block nested `unshare(CLONE_NEWUSER)` under the default seccomp profile; if you only need read-only file/log inspection (`--read`, `--read-dir`, `--list`, `--env-info`), no command sandbox is needed. Command sharing needs a seccomp profile that permits the required namespace and mount operations (`--security-opt seccomp=unconfined` removes the seccomp restriction). On AppArmor-enabled hosts, Docker’s `docker-default` profile also denies mounts used to hide secret files; a compatible AppArmor profile is required as well. Disabling seccomp alone is not sufficient. See [Docker AppArmor profiles](https://docs.docker.com/engine/security/apparmor/) for loading and selecting a custom profile.
 - **Ubuntu 23.10+ VMs:** Ubuntu restricts unprivileged user namespaces by default. Install the standalone binary at a fixed path and load the Guestpass AppArmor profile as described in [Commands on Ubuntu](multi-user-sharing.md#commands-on-ubuntu).
 - **Transport:** key-based sessions (`--admit`, `--listen`) travel end-to-end encrypted over iroh QUIC through the iroh relay with no Guestpass bridge in the path. The host needs outbound HTTPS/QUIC access to the relay and zero open inbound ports.
 
