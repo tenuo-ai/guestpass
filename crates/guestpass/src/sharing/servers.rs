@@ -179,7 +179,11 @@ pub fn known_host_keys(home: &Path, host: &str) -> Result<Vec<String>> {
             }
         }
     }
-    found.retain(|key| guestpass_manifest::host_key_ok(key) && !revoked.contains(key));
+    // Each key once, in the order first found; the sort below is stable.
+    let mut seen = std::collections::BTreeSet::new();
+    found.retain(|key| {
+        guestpass_manifest::host_key_ok(key) && !revoked.contains(key) && seen.insert(key.clone())
+    });
     found.sort_by_key(|key| {
         let kind = key.split(' ').next().unwrap_or_default();
         KEY_ORDER
@@ -187,7 +191,6 @@ pub fn known_host_keys(home: &Path, host: &str) -> Result<Vec<String>> {
             .position(|k| *k == kind)
             .unwrap_or(KEY_ORDER.len())
     });
-    found.dedup();
     ensure!(
         !found.is_empty(),
         "{host}'s key is not in your known_hosts: connect once with `ssh {host}`, check the fingerprint it shows, then run this again"
@@ -347,5 +350,27 @@ mod tests {
         .unwrap();
         assert!(known_host_key(home, "web1").is_err());
         assert_eq!(known_host_key(home, "prod").unwrap(), KEY);
+    }
+
+    #[test]
+    fn each_key_is_listed_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        let (a, b) = (home.join("a"), home.join("b"));
+        let other =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL1NlzSxF9toiP7yjEnfz/LDN5jaP+30ESS6WG781dqm";
+        std::fs::write(&a, format!("10.0.0.5 {KEY}\n10.0.0.5 {other}\n")).unwrap();
+        std::fs::write(&b, format!("10.0.0.5 {KEY}\n")).unwrap();
+        std::fs::write(
+            home.join(".ssh/config"),
+            format!(
+                "Host web1\n  HostName 10.0.0.5\n  UserKnownHostsFile {} {}\n",
+                a.display(),
+                b.display()
+            ),
+        )
+        .unwrap();
+        assert_eq!(known_host_keys(home, "web1").unwrap(), [KEY, other]);
     }
 }
