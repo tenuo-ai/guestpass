@@ -1,10 +1,10 @@
 {
-  "/apis/apps/v1/namespaces/pilot/deployments/acme": {
+  "/apis/apps/v1/namespaces/shop/deployments/acme": {
     "apiVersion": "v1",
     "kind": "Deployment",
     "metadata": {
       "name": "acme",
-      "namespace": "pilot",
+      "namespace": "shop",
       "uid": "deployment-1"
     },
     "spec": {
@@ -21,14 +21,14 @@
       ]
     }
   },
-  "/apis/apps/v1/namespaces/pilot/replicasets": {
+  "/apis/apps/v1/namespaces/shop/replicasets": {
     "items": [
       {
         "apiVersion": "v1",
         "kind": "ReplicaSet",
         "metadata": {
           "name": "acme-rs",
-          "namespace": "pilot",
+          "namespace": "shop",
           "uid": "rs-1",
           "ownerReferences": [
             {
@@ -48,7 +48,7 @@
         "kind": "ReplicaSet",
         "metadata": {
           "name": "acme-spoof-rs",
-          "namespace": "pilot",
+          "namespace": "shop",
           "uid": "rs-other",
           "ownerReferences": [
             {
@@ -68,14 +68,14 @@
       "continue": ""
     }
   },
-  "/api/v1/namespaces/pilot/pods": {
+  "/api/v1/namespaces/shop/pods": {
     "items": [
       {
         "apiVersion": "v1",
         "kind": "Pod",
         "metadata": {
           "name": "acme-pod",
-          "namespace": "pilot",
+          "namespace": "shop",
           "uid": "pod-1",
           "ownerReferences": [
             {
@@ -107,7 +107,7 @@
         "kind": "Pod",
         "metadata": {
           "name": "neighbor-pod",
-          "namespace": "pilot",
+          "namespace": "shop",
           "uid": "pod-other",
           "ownerReferences": [
             {
@@ -130,7 +130,7 @@
         "kind": "Pod",
         "metadata": {
           "name": "acme-spoof",
-          "namespace": "pilot",
+          "namespace": "shop",
           "uid": "pod-spoof",
           "ownerReferences": [
             {
@@ -153,12 +153,12 @@
       "continue": ""
     }
   },
-  "/api/v1/namespaces/pilot/pods/acme-pod": {
+  "/api/v1/namespaces/shop/pods/acme-pod": {
     "apiVersion": "v1",
     "kind": "Pod",
     "metadata": {
       "name": "acme-pod",
-      "namespace": "pilot",
+      "namespace": "shop",
       "uid": "pod-1",
       "ownerReferences": [
         {
@@ -185,14 +185,14 @@
       ]
     }
   },
-  "/api/v1/namespaces/pilot/events": {
+  "/api/v1/namespaces/shop/events": {
     "items": [
       {
         "apiVersion": "v1",
         "kind": "Event",
         "metadata": {
           "name": "acme-event",
-          "namespace": "pilot",
+          "namespace": "shop",
           "uid": "e-1"
         },
         "spec": {
@@ -203,7 +203,7 @@
         "reason": "Unhealthy",
         "message": "Readiness probe failed",
         "involvedObject": {
-          "namespace": "pilot",
+          "namespace": "shop",
           "kind": "Pod",
           "name": "acme-pod",
           "uid": "pod-1"
@@ -214,7 +214,7 @@
         "kind": "Event",
         "metadata": {
           "name": "neighbor-event",
-          "namespace": "pilot",
+          "namespace": "shop",
           "uid": "e-2"
         },
         "spec": {
@@ -225,7 +225,7 @@
         "reason": "Unhealthy",
         "message": "Readiness probe failed",
         "involvedObject": {
-          "namespace": "pilot",
+          "namespace": "shop",
           "kind": "Pod",
           "name": "neighbor-pod",
           "uid": "pod-other"
@@ -236,7 +236,7 @@
         "kind": "Event",
         "metadata": {
           "name": "old-same-name",
-          "namespace": "pilot",
+          "namespace": "shop",
           "uid": "e-3"
         },
         "spec": {
@@ -247,7 +247,7 @@
         "reason": "Unhealthy",
         "message": "Readiness probe failed",
         "involvedObject": {
-          "namespace": "pilot",
+          "namespace": "shop",
           "kind": "Pod",
           "name": "acme-pod",
           "uid": "old-pod"
@@ -258,5 +258,5 @@
       "continue": ""
     }
   },
-  "/api/v1/namespaces/pilot/pods/acme-pod/log": "application started; readiness endpoint returned 503\n"
+  "/api/v1/namespaces/shop/pods/acme-pod/log": "application started; readiness endpoint returned 503\n"
 }

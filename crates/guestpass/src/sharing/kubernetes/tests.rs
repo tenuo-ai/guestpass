@@ -173,10 +173,10 @@ async fn application_ownership_filters_neighbors_events_logs_and_replacements() 
     connector.origin =
         reqwest::Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
     let config = Arc::make_mut(&mut connector.config);
-    config.namespace = "pilot".into();
+    config.namespace = "shop".into();
     config.deployment = Some("acme".into());
     let routes: Value = serde_json::from_str(include_str!(
-        "../../../../../scripts/fixtures/pilot-kubernetes.json"
+        "../../../../../scripts/fixtures/support-kubernetes.json"
     ))
     .unwrap();
     let routes = Arc::new(Mutex::new(routes));
@@ -264,7 +264,7 @@ async fn application_ownership_filters_neighbors_events_logs_and_replacements() 
         .unwrap();
     assert!(logs["logs"].as_str().unwrap().contains("503"));
     // Pod replacement between membership check and log response withholds output.
-    routes.lock().unwrap()["/api/v1/namespaces/pilot/pods/acme-pod"]["metadata"]["uid"] =
+    routes.lock().unwrap()["/api/v1/namespaces/shop/pods/acme-pod"]["metadata"]["uid"] =
         json!("replacement-pod");
     assert!(
         connector
@@ -284,7 +284,7 @@ async fn application_ownership_filters_neighbors_events_logs_and_replacements() 
             .is_err()
     );
     // Recreating the same named deployment must not inherit approved authority.
-    routes.lock().unwrap()["/apis/apps/v1/namespaces/pilot/deployments/acme"]["metadata"]["uid"] =
+    routes.lock().unwrap()["/apis/apps/v1/namespaces/shop/deployments/acme"]["metadata"]["uid"] =
         json!("replacement");
     assert!(
         connector
@@ -308,7 +308,7 @@ async fn a_busy_namespace_is_still_readable_and_an_oversized_one_fails_closed() 
     connector.origin =
         reqwest::Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
     let config = Arc::make_mut(&mut connector.config);
-    config.namespace = "pilot".into();
+    config.namespace = "shop".into();
     config.deployment = Some("acme".into());
     let neighbors = Arc::new(AtomicUsize::new(300));
     let heavy = Arc::new(AtomicUsize::new(0));
@@ -343,7 +343,7 @@ async fn a_busy_namespace_is_still_readable_and_an_oversized_one_fails_closed() 
                             .chain((0..3).map(|i| json!({"metadata":{"name":format!("acme-pod-{i}"),"uid":format!("p{i}"),"ownerReferences":owner("ReplicaSet","r1")},"status":{"phase":"Running"}})))
                             .collect()
                     } else if path.ends_with("/events") {
-                        let event = |name: String, kind: &str, object: String, uid: String| json!({"metadata":{"name":name},"involvedObject":{"namespace":"pilot","kind":kind,"name":object,"uid":uid},"reason":"BackOff","type":"Warning"});
+                        let event = |name: String, kind: &str, object: String, uid: String| json!({"metadata":{"name":name},"involvedObject":{"namespace":"shop","kind":kind,"name":object,"uid":uid},"reason":"BackOff","type":"Warning"});
                         let mut events: Vec<Value> = (0..1500)
                             .map(|i| {
                                 event(

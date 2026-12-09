@@ -4,17 +4,6 @@ Turn a running Docker container, staging VM or headless Linux server into a temp
 
 File tools read only the files you list. Your agent can also run the exact commands you allow, offline and without a shell. Those commands can read or change other non-secret project files inside the sandbox. There is no SSH daemon to expose, no inbound port to open, and every session produces an offline-verifiable signed record.
 
-## Why this instead of `ssh-mcp` or `docker exec`
-
-| | Guestpass | `ssh-mcp`, raw SSH, `docker exec` |
-| --- | --- | --- |
-| What your agent gets | Listed files, folder listings and exact offline commands | An interactive shell |
-| Secrets on the host | Secret files skipped by `--read-dir`; commands run in an OS sandbox without credential files | Accessible to any shell command |
-| Network from commands | Offline (Landlock + network namespaces on Linux; Seatbelt on macOS) | Full container or host network |
-| Inbound ports or SSH daemon | None needed (E2E-encrypted over iroh QUIC) | Requires SSH/Docker daemon access or VPN |
-| Runtime expansion | Optional `--allow-requests`: agent asks for one more item in your window | Unbounded shell |
-| Afterwards | Hash-chained Ed25519 `record.json` verified offline | None, or raw terminal logs |
-
 ## Quickstart
 
 ### 1. Create a key on your machine (once)

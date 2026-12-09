@@ -560,7 +560,7 @@ impl Room {
         )?;
         Ok(room)
     }
-    /// Pilot policy: one invitation over the session lifetime, no delegation.
+    /// Single-guest policy: one invitation over the session lifetime, no delegation.
     /// Makes this a public demo: every visitor is admitted without the
     /// owner, for [`DEMO_SECONDS`], with no delegation. The record says so
     /// first, so no admission in it reads as a person's approval.
@@ -3096,11 +3096,11 @@ mod tests {
                 .is_err()
         );
         // The policy is set once, before anyone is invited, and never
-        // together with the single-guest pilot policy.
+        // together with the single-guest policy.
         guest(&mut room, &key, &[1], 0);
         assert!(room.public_demo().is_err());
-        let mut pilot = room_with_pilot();
-        assert!(pilot.public_demo().is_err());
+        let mut single = room_with_single_guest();
+        assert!(single.public_demo().is_err());
         // A demo offers files and exact commands, nothing else.
         assert!(two_tool_room().public_demo().is_err());
         let mut with_command = Room::new(
@@ -3136,7 +3136,7 @@ mod tests {
         .unwrap();
         assert!(with_command.public_demo().is_ok());
     }
-    fn room_with_pilot() -> Room {
+    fn room_with_single_guest() -> Room {
         let mut room = room();
         room.single_guest().unwrap();
         room
@@ -3421,7 +3421,7 @@ mod tests {
         assert!(changed.verify(&room.root()).is_err());
     }
     #[test]
-    fn pilot_allows_one_recipient_and_no_delegation() {
+    fn single_guest_allows_one_recipient_and_no_delegation() {
         let mut room = room();
         room.single_guest().unwrap();
         assert!(room.invite("Vendor".into(), [1].into(), 60, 60, 1).is_err());

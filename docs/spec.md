@@ -23,32 +23,7 @@ Each pass is a Tenuo warrant: it narrows at every hop, binds to the holder's key
 
 ## 2. Problem
 
-### 2.1 Evidence
-
-| Signal | Value | Source |
-|---|---|---|
-| GitHub issues labelled `needs reproduction` / `needs repro` | ~22,000 | GitHub search, 2026-10-23 |
-| Issues labelled `cannot reproduce` / `can't reproduce` | ~35,000 | GitHub search, 2026-10-23 |
-| Vite issues created 2024–25 still labelled `needs reproduction` that were closed as not planned | 111 of 145 (77%) | GitHub search, 2026-10-24¹ |
-| 2025 issues still carrying a needs-reproduction label | React Native 49.3%, Expo 23.9%, Nuxt 17%, Astro 10%, Vite 8%, uv 5% | GitHub search, 2026-10-24¹ |
-| Next.js issues labelled "please add a complete reproduction" | 838 | GitHub search, 2026-10-23 |
-| Astro's triage bot has a dedicated terminal state for environment-specific bugs | `triage: skipped`: "Cannot triage in CI (host-specific, unsupported runtime/version)" | [`withastro/triagebot-action` README](https://github.com/withastro/triagebot-action) |
-| Public workflow files using `anthropics/claude-code-action` | ~20,200 | GitHub code search, 2026-10-23 |
-
-¹ Lower bounds with a known bias: maintainers often remove the label once a reproduction arrives, so issues that got one are undercounted and issues that died waiting are over-represented.
-
-Astro's triage bot reduced Astro's open issues from more than 200 to about 30 ([Cloudflare blog, 2026-08-04](https://blog.cloudflare.com/astro-issue-triage/); self-reported). It starts by cloning the reporter's reproduction, so it shares the dead end when none exists.
-
-Example of a bug that only exists on the reporter's machine: [vite#22595](https://github.com/vitejs/vite/issues/22595), "Vite dev first request is very slow when a large ignored .venv directory exists under project root", closed with `needs reproduction`.
-
-### 2.2 Why existing approaches fail
-
-| Approach | Failure |
-|---|---|
-| Ask for a minimal reproduction | Reporters often cannot or will not build one; environment-specific bugs disappear when extracted. |
-| Triage bot in CI (e.g. `triagebot-action`, GitHub Agentic Workflows) | Runs in a clean container; gives up on host-specific bugs. |
-| Paste logs back and forth | Slow; each new clue requires another round trip; reporters paste secrets by accident. |
-| Screen share or shared terminal (`tmate`, `upterm`) | Requires a synchronous human on both sides; a shared terminal grants the whole machine. |
+Some bugs happen only on the reporter's machine, and a public reproduction is hard or impossible to build. A triage bot in CI runs in a clean environment and cannot see them. Pasting logs back and forth is slow, and reporters paste secrets by accident. A screen share or shared terminal needs a person on both sides and grants the whole machine.
 
 ## 3. Goals and non-goals
 
@@ -68,7 +43,7 @@ Example of a bug that only exists on the reporter's machine: [vite#22595](https:
 - Network isolation on platforms without an unprivileged sandbox (Windows, Linux systems that restrict user namespaces); see §9.4.
 - Arbitrary shell access, file writes by the helper, or maintainer-supplied tool code running on the reporter's machine.
 - Billing, accounts, or a hosted service beyond the link preview page.
-- Private repositories and GitHub Enterprise Server in v0.x. Fetching a private repository's policy needs the reporter's GitHub credentials, and GHES uses a different OIDC issuer; both are later work.
+- Private repositories and GitHub Enterprise Server in v0.x. Fetching a private repository's policy needs the reporter's GitHub credentials, and GHES uses a different OIDC issuer.
 - Reporters other than the issue author in Flow A. Someone else who can reproduce the bug opens their own issue or uses Flow B.
 
 ## 4. Users and flows
@@ -79,7 +54,7 @@ Example of a bug that only exists on the reporter's machine: [vite#22595](https:
 | Bot helper | A repository's triage workflow | Identified by GitHub OIDC; reads untrusted content from the sharer |
 | Human helper | A person in a help channel, with their own agent | Self-declared identity, approved by the sharer |
 
-### 4.1 Flow A: repository bot (launch flow, v0.1)
+### 4.1 Flow A: repository bot
 
 1. A reporter opens an issue that cannot be reproduced in CI. A maintainer decides a guestpass session is worth it and applies the `guestpass: requested` label (§10.1). Guestpass is maintainer-initiated by default: the repro requirement is also a deliberate filter for maintainers, so the bot does not offer sessions on every `needs reproduction` issue unless the policy opts in.
 2. The bot comments, once, in a fixed format:
@@ -98,7 +73,7 @@ Example of a bug that only exists on the reporter's machine: [vite#22595](https:
 8. The posting job verifies the reporter's signed approval and the session receipts, sanitizes the text, posts it, and updates the label.
 9. The session ends when the bot disconnects, the TTL expires, or the reporter presses Ctrl-C.
 
-### 4.2 Flow B: human helper (v0.2)
+### 4.2 Flow B: human helper
 
 1. The sharer runs `npx @tenuo/guestpass npm run build` in a broken project. The CLI runs the command once, captures the failure, and shows the manifest produced by the guestpass default policy.
 2. The CLI prints a link (for example `https://guest.tenuo.ai/s/<id>#<secret>`); the sharer posts it in Discord, Slack, or an issue.
@@ -107,7 +82,7 @@ Example of a bug that only exists on the reporter's machine: [vite#22595](https:
 5. The helper's agent investigates. It can propose patches; the sharer reviews and applies them, after which the original command reruns.
 6. Ctrl-C ends the session. By default the CLI produces a summary formatted for the thread where the link was posted (and for an issue, if one is opened later), using the same remove-passages review as Flow A (§10.7). Help channels work because answers are public; the sharer can decline, but the default ending is a public write-back.
 
-### 4.3 Flow C: forwarding (v0.3)
+### 4.3 Flow C: forwarding
 
 A helper narrows their pass and hands it to someone else (`guestpass forward --only vite.config.ts,build --for 20m`). The forwarder approves the new claimant. The sharer is notified and sees the chain as a tree; any branch can be cut. The sharer's machine refuses anything wider than the forwarder held.
 
@@ -245,7 +220,6 @@ This moves trust from "the maintainers' workflow" to "the released guestpass Act
 - The link carries a 128-bit claim secret in the URL fragment, which browsers do not send to servers.
 - `guestpass connect` generates the helper's key, connects to `E_sharer` (verifying the endpoint ID from the link), and presents the claim secret, a self-declared display name, and the client name.
 - The sharer approves or denies. On approval the secret is burned; later claims fail.
-- v0.4 adds optional sign-in with GitHub so names can be verified.
 
 ### 7.3 Key handling
 
@@ -698,7 +672,7 @@ It then posts one comment and labels the issue by its outcome, if the reporter k
 
 - **Guestpass never closes or locks issues**, in any outcome. "Not reproduced" and "inconclusive" leave the issue open for a human. Maintainers using close-require or stale workflows should exempt `guestpass: requested` and `guestpass: evidence posted`; `guestpass init` prints the exact exemption for Vite's, Next.js's and Astro's workflows and for `actions/stale`.
 - `triagebot-action` runs its agent with shell access on the runner. Guestpass's diagnose job must not run inside that agent's job. The integration point is the label state: a maintainer requests Guestpass on issues in `triage: skipped` / `triage: unable to reproduce` / `triage: needs reproduction` (or the policy opts those labels into `offer_on`), and the policy sets `labels.eligible` to its maintainer-applied label. A maintainer reads the diagnosis and moves the issue on (for example back to `triage: needs triage`); do not set `labels.on_reproduced` to a label another bot acts on, since the outcome comes from the reporter's machine (§10.5).
-- GitHub Agentic Workflows: Guestpass's post job maps naturally onto safe outputs; a `gh-aw` integration is a v0.3 item.
+- GitHub Agentic Workflows: Guestpass's post job maps naturally onto safe outputs.
 
 ### 10.7 Reporter review of the diagnosis (decision)
 
@@ -733,7 +707,7 @@ Policies are written as selectors, so authoring is mostly choosing patterns. Thr
   - resolves every selector against fixture projects in `.github/guestpass/fixtures/` and compares the manifests with committed snapshots, so a pull request that changes a selector shows exactly which files and commands it adds or removes;
   - flags breadth: selectors in `grant` that match source files, `max_matches` above 500, `outside: ask`, and `ask`-tier commands with network access;
   - runs policy assertions written next to the policy (`allows: read vite.config.ts`, `denies: read src/internal/keys.ts`).
-- **`guestpass learn`** (v0.2) runs the triage agent against fixture projects with a permissive local policy, records every call, and proposes the smallest set of selectors that covers them, as a diff for the maintainer to review. It never edits the published policy itself.
+- **`guestpass learn`** runs the triage agent against fixture projects with a permissive local policy, records every call, and proposes the smallest set of selectors that covers them, as a diff for the maintainer to review. It never edits the published policy itself.
 
 **Feedback from real sessions.** The post job's session details include which `ask`-tier items were requested and how often they were approved or refused, by selector ID, without paths. When the same request keeps being approved, `guestpass check --suggest` proposes moving it to `grant`; when it keeps being refused, it proposes removing it.
 

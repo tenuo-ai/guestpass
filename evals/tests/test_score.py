@@ -70,7 +70,7 @@ class ParsingTest(unittest.TestCase):
 
 
 class ScoreTest(unittest.TestCase):
-    def test_prepilot_rubric_wording_and_negative_controls(self):
+    def test_earlier_rubric_wording_and_negative_controls(self):
         cases = [
             ("date-fns-1510", "Local time zone clocks moved forward one hour.", "Local time zone clocks look fine."),
             ("vitest-4567", 'Vite 5 uses exports; older "node" module resolution ignores exports.', "Vite 5 needs node16 resolution."),

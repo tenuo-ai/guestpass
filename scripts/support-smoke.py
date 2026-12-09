@@ -18,20 +18,20 @@ parser.add_argument('--artifacts', help='New private directory to retain non-cre
 args = parser.parse_args()
 repo = Path(__file__).resolve().parents[1]
 binary = str((repo / args.binary).resolve())
-routes = json.loads((repo / 'scripts/fixtures/pilot-kubernetes.json').read_text())
+routes = json.loads((repo / 'scripts/fixtures/support-kubernetes.json').read_text())
 if args.scenario == 'image-pull':
-    pods = routes['/api/v1/namespaces/pilot/pods']['items']
+    pods = routes['/api/v1/namespaces/shop/pods']['items']
     pods[0]['status']['containerStatuses'][0].update({'ready':True, 'image':'registry.example/acme:v1'})
     failed = copy.deepcopy(pods[0])
     failed['metadata'].update({'name':'acme-pod-new','uid':'pod-new','ownerReferences':[{'kind':'ReplicaSet','name':'acme-rs-new','uid':'rs-new','controller':True}]})
     failed['status'] = {'phase':'Pending','containerStatuses':[{'name':'app','ready':False,'restartCount':0,'image':'registry.example/acme:missing','state':{'waiting':{'reason':'ImagePullBackOff','message':'Failed to pull image registry.example/acme:missing: manifest unknown'}}}]}
     pods.append(failed)
-    replicas = routes['/apis/apps/v1/namespaces/pilot/replicasets']['items']
+    replicas = routes['/apis/apps/v1/namespaces/shop/replicasets']['items']
     new = copy.deepcopy(replicas[0]);new['metadata'].update({'name':'acme-rs-new','uid':'rs-new'});replicas.append(new)
-    event = routes['/api/v1/namespaces/pilot/events']['items'][0]
+    event = routes['/api/v1/namespaces/shop/events']['items'][0]
     event.update({'reason':'Failed','message':'Failed to pull image registry.example/acme:missing: manifest unknown'})
     event['involvedObject'].update({'name':'acme-pod-new','uid':'pod-new'})
-    routes['/api/v1/namespaces/pilot/pods/acme-pod/log'] = 'v1 serving requests; readiness healthy\n'
+    routes['/api/v1/namespaces/shop/pods/acme-pod/log'] = 'v1 serving requests; readiness healthy\n'
 requests = []
 writes = []
 class Kubernetes(BaseHTTPRequestHandler):
@@ -69,7 +69,7 @@ def request(url, data=None, headers=None):
                          headers={'Content-Type':'application/json', **(headers or {})}), timeout=30) as r:
         return json.load(r), r.headers
 
-with tempfile.TemporaryDirectory(prefix='guestpass-support-pilot-') as temp:
+with tempfile.TemporaryDirectory(prefix='guestpass-support-') as temp:
     root = Path(temp)
     def private(name, value):
         path = root / name
@@ -98,7 +98,7 @@ with tempfile.TemporaryDirectory(prefix='guestpass-support-pilot-') as temp:
         value = run([binary,'owner','--control-file',str(control),*argv],success)
         return json.loads(value) if success else None
     try:
-        profile = private('profile.json',json.dumps({'version':1,'application':'Acme support','namespace':'pilot','deployment':'acme','seconds':300,'allow_logs':True}))
+        profile = private('profile.json',json.dumps({'version':1,'application':'Acme support','namespace':'shop','deployment':'acme','seconds':300,'allow_logs':True}))
         review = run([binary,'support',str(profile)])
         digest = re.search(r'Profile SHA-256: ([a-f0-9]{64})',review).group(1)
         assert not requests, 'review contacted Kubernetes'
@@ -140,7 +140,7 @@ with tempfile.TemporaryDirectory(prefix='guestpass-support-pilot-') as temp:
                               capture_output=True,text=True,timeout=60)
         assert auth.returncode == 0, 'OAuth flow failed: '+auth.stderr
         private('access-token',auth.stdout.strip())
-        private('client.json',json.dumps({'resource':gateway+'/mcp','namespace':'pilot','transport':'loopback-pilot','scenario':args.scenario}))
+        private('client.json',json.dumps({'resource':gateway+'/mcp','namespace':'shop','transport':'loopback-support','scenario':args.scenario}))
         client = start(['cargo','test','-p','guestpass','--offline','deployed_kubernetes_oauth_client','--','--ignored','--nocapture'])
         wait((root/'client-ready').exists,processes,120)
         observations = json.loads((root/'observations.json').read_text())

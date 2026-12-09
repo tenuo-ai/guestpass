@@ -86,15 +86,6 @@ When a Linux or macOS job fails, the hold step keeps the runner up for your agen
 
 To try it first, fork [tenuo-ai/guestpass-hold-demo](https://github.com/tenuo-ai/guestpass-hold-demo): its test passes on your machine and fails on the runner, and the job log does not say why.
 
-## Compared with
-
-| Tool | What your agent gets |
-| --- | --- |
-| [action-tmate](https://github.com/mxschmitt/action-tmate), [Upterm](https://github.com/owenthereal/action-upterm) | A shell on the CI runner |
-| [OneCLI](https://github.com/onecli/onecli) | API keys added to its HTTP requests |
-| Copilot Fix | A fix from GitHub's agent, made in GitHub's cloud |
-| Guestpass | Listed files, exact commands and local MCP tools on the machine where the problem is, the original failed runner included, with the credentials staying there |
-
 ## Limits and where your data goes
 
 - **Commands:** Exact argv, or a template whose values you bound by type (a path matching a glob, a number in a range, one of a list; [bounded parameters](docs/multi-user-sharing.md#bounded-command-parameters)), offline (no outbound network; `actions/hold` cannot reach GitHub Actions service containers), 60-second timeout, in an OS sandbox (Landlock + network namespaces on Linux; Seatbelt on macOS) that hides credential files and blocks writes to Git hooks, CI workflows, and agent configs. A command can still read other non-secret files in the project while running, so offer only commands you would run yourself.
@@ -113,7 +104,7 @@ To try it first, fork [tenuo-ai/guestpass-hold-demo](https://github.com/tenuo-ai
 
 - **Share a local repro with a teammate:** Send a browser and remote-MCP link with zero install on their side (`npx @tenuo/guestpass expose . --via https://guest.tenuo.ai --open -- npm run build`). [Sharing guide](docs/multi-user-sharing.md)
 - **GitHub issue triage bot:** Label an issue and a GitHub Action asks the reporter for a guestpass, investigates what they approve, and posts a diagnosis they review (`npx @tenuo/guestpass init`). [GitHub guide](docs/github-triage.md)
-- **Container or remote VM as host (vs. `ssh-mcp` / `docker exec`):** Expose files, logs and exact diagnostic commands inside a running container, staging VM or headless server without SSH. [Container and VM host guide](docs/remote-host.md)
+- **Container or remote VM as host:** Expose files, logs and exact diagnostic commands inside a running container, staging VM or headless server without SSH. [Container and VM host guide](docs/remote-host.md)
 - **Kubernetes and MCP upstreams:** [Kubernetes (`k8s-tools`)](docs/kubernetes-support.md) · [MCP servers (`--upstreams`)](docs/multi-user-sharing.md#share-tools-from-an-mcp-server)
 - **macOS menu-bar app:** Pairing, saved projects, local MCP tool selection and approvals, with each request showing who asks, why and what it gets. Install via `brew install --cask tenuo-ai/tap/guestpass-app`, download the signed universal `.dmg` from [GitHub Releases](https://github.com/tenuo-ai/guestpass/releases) (macOS 14 or later), or [build it from source](apps/macos/README.md).
 - **Agent skill & MCP Registry:** [`skills/guestpass/SKILL.md`](skills/guestpass/SKILL.md) · [`server.json`](server.json) (`io.github.tenuo-ai/guestpass`)
