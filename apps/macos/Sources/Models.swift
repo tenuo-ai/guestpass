@@ -216,6 +216,27 @@ extension SessionState {
         Dictionary((manifest?.items ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
     }
 
+    /// The protection line above a running pass: what holds each kind of
+    /// item this session shares, and nothing it does not share.
+    var protectionSummary: String {
+        let items = manifest?.items ?? []
+        let runs = items.filter { $0.target["kind"]?.stringValue == "run" }
+        let reaches = runs.contains { item in
+            if case .array(let destinations)? = item.target["host_grants"]?["destinations"] { return !destinations.isEmpty }
+            return false
+        }
+        var lines: [String] = []
+        if !runs.isEmpty {
+            lines.append(reaches
+                ? "Commands run in a sandbox, offline except for the local addresses listed with them."
+                : "Commands run offline in a sandbox.")
+        }
+        if items.contains(where: { $0.target["kind"]?.stringValue == "mcp" }) {
+            lines.append("MCP tools run outside the sandbox, with your own access.")
+        }
+        return lines.isEmpty ? "Agents get only what you approve." : lines.joined(separator: " ")
+    }
+
     /// `ask_noting_new` records asked, invited, and claim_requested consecutively.
     /// Only hide the automatic pair when the sequence, invitation ID, name and
     /// holder agree. A truncated event window leaves entries visible.

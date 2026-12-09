@@ -482,7 +482,7 @@ struct PopoverView: View {
             Image(systemName: "checkmark.shield.fill")
                 .foregroundColor(.green)
                 .font(.system(size: 12))
-            Text("Commands run offline in a sandbox. MCP tools run with your own access.")
+            Text(controller.sessionState?.protectionSummary ?? "Agents get only what you approve.")
                 .font(.system(size: 11))
                 .foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

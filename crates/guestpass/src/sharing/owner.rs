@@ -153,6 +153,31 @@ impl RiskCache {
     }
 }
 
+/// Adds each command's parameter bounds as text made here (`params_text`):
+/// the page reads JSON numbers as doubles, which past 2^53 would show the
+/// owner a different bound from the one they approve.
+fn add_params_text(items: &mut Value) {
+    let Some(items) = items.as_array_mut() else {
+        return;
+    };
+    for item in items {
+        let target = &mut item["target"];
+        let Some(params) = target.get("params").cloned() else {
+            continue;
+        };
+        if let Ok(specs) = serde_json::from_value::<
+            std::collections::BTreeMap<String, guestpass_manifest::ParamSpec>,
+        >(params)
+        {
+            let text: std::collections::BTreeMap<String, String> = specs
+                .iter()
+                .map(|(name, spec)| (name.clone(), spec.display_spec()))
+                .collect();
+            target["params_text"] = json!(text);
+        }
+    }
+}
+
 pub(super) async fn serve(listener: tokio::net::TcpListener, host: Arc<Host>) {
     let slots = Arc::new(tokio::sync::Semaphore::new(16));
     let risks = Arc::new(Mutex::new(RiskCache::default()));
@@ -320,6 +345,7 @@ async fn handle(
         state["session_id"] = json!(session_id);
         state["evidence_path"] = json!(shown(&host.evidence));
         state["gateway"] = json!(host.gateway);
+        add_params_text(&mut state["manifest"]["items"]);
         // Read items whose recorded file identity no longer matches disk.
         let stale = super::picker::stale_read_items(root, &state["manifest"]["items"]);
         let to_scan: Vec<(u32, guestpass_manifest::Target)> = read_items
@@ -1605,6 +1631,24 @@ mod tests {
         }
 
         server.abort();
+    }
+
+    #[test]
+    fn parameter_bounds_reach_the_page_as_exact_text() {
+        let mut items = json!([{
+            "id": 1,
+            "target": {
+                "kind": "run",
+                "argv": ["tool", "{n}"],
+                "params": {"n": {"kind": "int", "min": 9007199254740992i64, "max": 9007199254740993i64}}
+            }
+        }, {"id": 2, "target": {"kind": "read", "path": "a.txt"}}]);
+        super::add_params_text(&mut items);
+        assert_eq!(
+            items[0]["target"]["params_text"]["n"],
+            "int:9007199254740992..9007199254740993"
+        );
+        assert!(items[1]["target"].get("params_text").is_none());
     }
 
     #[tokio::test]

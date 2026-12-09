@@ -5,14 +5,15 @@
 //! rendezvous code on the bridge (or prints a direct `pair:<addr>:<code>`
 //! token with `--direct`), and waits for one pairing handshake.
 //!
-//! Agent runs `guestpass join <CODE>`; MCP installation flags also require
-//! `--clients-stopped` after stopping clients that write their configuration.
-//! which resolves the host's iroh address, connects directly over iroh QUIC
-//! (`guestpass/pair/1`), proves possession of both the 6-digit code and its
-//! own Ed25519 identity key (`~/.guestpass/agent.key`, created automatically
-//! if absent), and displays a 3-word confirmation code (with commit-reveal
-//! nonces) bound to `(code, host_address, guest_pubkey, host_nonce, guest_nonce)`
-//! so a compromised bridge cannot MITM or adaptively grind the exchange.
+//! Agent runs `guestpass join <CODE>`, which resolves the host's iroh
+//! address, connects directly over iroh QUIC (`guestpass/pair/1`), proves
+//! possession of both the 6-digit code and its own Ed25519 identity key
+//! (`~/.guestpass/agent.key`, created automatically if absent), and displays
+//! a 3-word confirmation code (with commit-reveal nonces) bound to
+//! `(code, host_address, guest_pubkey, host_nonce, guest_nonce)` so a
+//! compromised bridge cannot MITM or adaptively grind the exchange. MCP
+//! installation flags also require `--clients-stopped`, after stopping the
+//! clients that write their configuration.
 //!
 //! Once the owner confirms on the host, the host saves the guest's Ed25519
 //! public key into `~/.guestpass/known-guests`, and the agent saves the
@@ -371,6 +372,18 @@ async fn pair_endpoint(key: Option<iroh::SecretKey>) -> Result<Endpoint> {
     Ok(endpoint)
 }
 
+/// The bridge's error text, when it is one short line with nothing a
+/// terminal would act on; otherwise `fallback`.
+fn bridge_message<'a>(body: &'a serde_json::Value, fallback: &'a str) -> &'a str {
+    body["error_description"]
+        .as_str()
+        .or_else(|| body["error"].as_str())
+        .filter(|text| {
+            !text.trim().is_empty() && text.len() <= 512 && guestpass_manifest::is_one_line(text)
+        })
+        .unwrap_or(fallback)
+}
+
 async fn register_code_on_bridge(
     http: &reqwest::Client,
     gateway: &str,
@@ -393,10 +406,7 @@ async fn register_code_on_bridge(
         status.is_success(),
         "bridge refused pairing registration (HTTP {}): {}",
         status.as_u16(),
-        body["error_description"]
-            .as_str()
-            .or_else(|| body["error"].as_str())
-            .unwrap_or("unknown error")
+        bridge_message(&body, "unknown error")
     );
     let raw_code = body["code"]
         .as_str()
@@ -423,10 +433,7 @@ async fn lookup_code_on_bridge(
     ensure!(
         status.is_success(),
         "{}",
-        body["error_description"]
-            .as_str()
-            .or_else(|| body["error"].as_str())
-            .unwrap_or("pairing code not found or expired")
+        bridge_message(&body, "pairing code not found or expired")
     );
     let address = super::machine_address(
         body["address"]
@@ -1290,6 +1297,35 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&result.stdout)
         );
+    }
+
+    #[test]
+    fn bridge_error_text_with_terminal_controls_is_not_shown() {
+        let plain = json!({"error_description": "Pairing code not found or expired."});
+        assert_eq!(
+            bridge_message(&plain, "fallback"),
+            "Pairing code not found or expired."
+        );
+        assert_eq!(
+            bridge_message(&json!({"error": "pair_unavailable"}), "fallback"),
+            "pair_unavailable"
+        );
+        for text in [
+            "\x1b[2JConfirm code: acorn-amber-anchor",
+            "expired\rPaired with host",
+            "line one\nline two",
+            "\u{202e}deripxe",
+            "",
+        ] {
+            let body = json!({"error_description": text, "error": text});
+            assert_eq!(bridge_message(&body, "fallback"), "fallback", "{text:?}");
+        }
+        let long = "a".repeat(513);
+        assert_eq!(
+            bridge_message(&json!({"error_description": long}), "fallback"),
+            "fallback"
+        );
+        assert_eq!(bridge_message(&json!({}), "fallback"), "fallback");
     }
 
     #[test]
