@@ -227,10 +227,10 @@ enum Command {
     Bridge(sharing::gateway::Gateway),
     /// Review or start a support session for one application and one vendor.
     #[command(hide = true)]
-    Support(sharing::pilot::Support),
+    Support(sharing::support::Support),
     /// Check a support session's record and show it as a readable report.
     #[command(hide = true)]
-    SessionReport(sharing::pilot::Report),
+    SessionReport(sharing::support::Report),
     /// Read-only Kubernetes tools for one namespace, over stdio MCP.
     #[command(hide = true)]
     K8sTools(sharing::kubernetes::Kubernetes),
@@ -382,8 +382,8 @@ async fn cli_main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let result = match cli.command {
-        Some(Command::Support(args)) => sharing::pilot::run(args).await,
-        Some(Command::SessionReport(args)) => sharing::pilot::report(args),
+        Some(Command::Support(args)) => sharing::support::run(args).await,
+        Some(Command::SessionReport(args)) => sharing::support::report(args),
         Some(Command::K8sTools(args)) => sharing::kubernetes::run(args).await,
         Some(Command::PostgresTools(args)) => sharing::postgres::run(args).await,
         Some(Command::ApparmorProfile) => sharing::apparmor::run(),

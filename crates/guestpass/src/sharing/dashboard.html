@@ -41,7 +41,7 @@ button.text:hover { background: none; color: var(--accent); }
 .sheet .live::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #6fcf97; margin-right: 9px; vertical-align: 2px; }
 .sheet .over::before { background: #e5a18d; }
 #message:not(:empty), #offline:not(:empty) { background: #f9edda; color: #674619; border-left: 3px solid #ad7323; padding: 14px 18px; margin: 20px 0 0; white-space: pre-wrap; }
-#pilot:not(:empty) { margin: 20px 0 0; color: var(--muted); font-size: 14px; }
+#single-guest:not(:empty) { margin: 20px 0 0; color: var(--muted); font-size: 14px; }
 .layout { display: grid; grid-template-columns: minmax(0,1.15fr) minmax(0,1fr); gap: 28px; align-items: start; margin-top: 28px; }
 .layout.solo { grid-template-columns: minmax(0,760px); }
 .layout.solo > .col:last-child { display: none; }
@@ -261,7 +261,7 @@ footer { border-top: 1px solid var(--ink); margin-top: 48px; padding-top: 18px; 
 <div id="trust-slot"></div>
 
 <p id="clock" hidden></p>
-<p id="pilot"></p>
+<p id="single-guest"></p>
 <p id="offline" role="status"></p>
 <p id="message" role="status"></p>
 <div id="invite-only">
@@ -703,7 +703,7 @@ const gwKey=String(primaryGw||'');
 const gwCached=primaryGw?gatewayInfoCache.get(primaryGw):null;
 if(gwKey!==gatewayInfoKey||(primaryGw&&(!gwCached||Date.now()>=gwCached.expiresAt))){gatewayInfoKey=gwKey;ensureGatewayInfo(primaryGw,true)}
 if(!historyLoaded)loadHistory();
-el('pilot').textContent=state.single_guest?'Support session for one application. One guest, and their guestpass cannot be passed on. After a restart, start a new session.':'';
+el('single-guest').textContent=state.single_guest?'Support session for one application. One guest, and their guestpass cannot be passed on. After a restart, start a new session.':'';
 if(state.single_guest){el('depth').value='0';el('depth').disabled=true;el('invite').disabled=state.invitation_used;const field=el('minutes'),most=Math.max(1,minutes(state.deadline));field.max=most;if(Number(field.value)>most)field.value=most;syncPresets('duration-presets','minutes');goNote();const cfield=el('change-minutes');cfield.max=most;if(el('change').open&&Number(cfield.value)>most)cfield.value=most;syncPresets('change-duration-presets','change-minutes')}
 if(state.request){const q=state.request;el('share-step').textContent=q.trusted_label?'REQUEST · KNOWN KEY ('+q.trusted_label+')':'REQUEST';el('share-title').textContent=q.name+' asked for a guestpass';const custodyInfo=q.self_held?'Self-held key: direct P2P session (the bridge never holds this key or sees tool calls).':'Bridge-custodied request through '+q.gateway+'.';const trustInfo=q.trusted_label?' Key matches your trusted entry "'+q.trusted_label+'".':' The name is self-reported and unverified: continue only if you expect this request.';const wantInfo=q.want?' Requested hint: '+q.want+'.':'';el('share-lede').textContent=q.grant?'Approved. '+(q.self_held?'Their CLI received the direct P2P ticket.':'Their page now shows the guestpass.')+' You can end it under Who has access at any time.':custodyInfo+trustInfo+wantInfo+' Tick what they may use, set how long, and approve. Nothing is shared before that.';for(const id of ['name-row','more-options','invite-only','invite','go-note'])el(id).hidden=true;el('fulfil').hidden=false;el('fulfil').disabled=!!q.grant||approving;el('fulfil').textContent=q.grant?'Approved':q.undelivered?'Send the approval again':'Approve this request'}
 const canAdd=!!state.can_add_items&&!ended;

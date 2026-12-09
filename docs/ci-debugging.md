@@ -192,18 +192,6 @@ guestpass verify-session record.json --root SESSION_ROOT_KEY
 
 The verifier checks the Ed25519 signature chain, confirms that the admitted key matches the key named in `admit`, and covers every allowed call, every denied out-of-scope attempt (such as an ungranted file or altered argument), output hashes, and the `revoked` (`by: "guest"`) closing checkpoint.
 
-## Comparison with `action-tmate` and `action-upterm`
-
-| | `guestpass/actions/hold` | `mxschmitt/action-tmate` | `owenthereal/action-upterm` |
-| --- | --- | --- | --- |
-| **Access model** | Pre-declared files and exact offline commands over MCP (`guestpass connect`) | Interactive SSH / web shell | Interactive SSH shell |
-| **Hosted server status** | End-to-end encrypted iroh QUIC over the iroh relay (no Guestpass bridge; relay sees only encrypted packets) | Public `ssh.tmate.io` shut down in July 2025 (rewrite tracked in `tmate-io/tmate#336`) | Active (`lhotari/action-upterm` is archived; `owenthereal/action-upterm` is maintained) |
-| **Runner secrets & env** | Hidden from shared commands; secret filenames blocked by file tools | Exposed in the shell environment | Exposed in the shell environment |
-| **Key restriction** | Only keys listed in `admit` can connect (safe in public job logs) | Anyone with the session URL unless SSH keys are restricted | Restricted to configured GitHub users / keys |
-| **Step shutdown** | Ends immediately when agent calls `guestpass_done` (or at `minutes`) | Waits for user exit / `touch continue` / timeout | Waits for user exit / `touch continue` / timeout |
-| **Audit trail** | Readable job summary + signed `record.json` artifact (allowed calls, denied attempts, output hashes) | None | None |
-| **Runners supported** | Linux (`x64`, `arm64`) and macOS (`arm64`, `x64`) | Linux, macOS, Windows (self-hosted server) | Linux, macOS |
-
 ## Built on Tenuo
 
 Under the hood, the runner mints a [Tenuo](https://github.com/tenuo-ai/tenuo) warrant bound to your `admit` public key, the listed files and exact commands, and the `minutes` deadline. Every tool call is authorized against that warrant on the runner and written into the hash-chained evidence record. If you want the same warrant-scoped enforcement inside your own Python, TypeScript, or Rust agents, start with the [Tenuo quickstart](https://tenuo.ai/quickstart/) or the [Tenuo repository](https://github.com/tenuo-ai/tenuo).

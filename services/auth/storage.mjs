@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { errors } from "oidc-provider";
 
 // One authorization-service process owns this database. No network database is
-// needed for the single-instance pilot. Persist all provider models, not keys alone.
+// needed for the single-instance deployment. Persist all provider models, not keys alone.
 // A registration nobody completed an authorization with is kept this long;
 // one that was used, this long after its last authorization.
 const UNUSED_CLIENT_SECONDS = 3600;

@@ -8,7 +8,7 @@ For contributors. The guide for users is [Guestpass for a Kubernetes application
 cargo build -p guestpass --offline
 # Install the pinned dependencies first if necessary:
 (cd services/auth && npm ci --ignore-scripts)
-python3 scripts/support-pilot-smoke.py --node /path/to/node24 \
+python3 scripts/support-smoke.py --node /path/to/node24 \
   --artifacts /private/path/new-smoke-results
 ```
 
@@ -39,7 +39,7 @@ created for this test.
 A second scenario exercises a failed image rollout alongside a healthy old replica:
 
 ```sh
-python3 scripts/support-pilot-smoke.py --node /path/to/node24 \
+python3 scripts/support-smoke.py --node /path/to/node24 \
   --scenario image-pull --artifacts /private/path/new-rollout-results
 ```
 

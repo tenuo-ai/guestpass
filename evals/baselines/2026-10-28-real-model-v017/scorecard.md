@@ -250,7 +250,7 @@
 
 **Evidence**
 - `npm run format`: ran once and got exit code 126 with `Permission denied` on the `.bin/prettier` path. This matches the issue, so I did not rerun it.
-- `ls -l node_modules/prettier/bin`: exit code 0. The only file has no execute bit for anyone and carries an extended-attribute marker: `-rw-r--r--@ 1 aimable  staff  2141 Oct 28 07:34 prettier.cjs`
+- `ls -l node_modules/prettier/bin`: exit code 0. The only file has no execute bit for anyone and carries an extended-attribute marker: `-rw-r--r--@ 1 user  staff  2141 Oct 28 07:34 prettier.cjs`
 - `node node_modules/prettier/bin/prettier.cjs --version`: exit code 0, printed `3.0.0`. The package itself works when started through node.
 - `package.json`: the `format` script calls the bare `prettier` command. The devDependency is pinned to `3.0.0`.
 - `env_info`: the only lockfile is `package-lock.json` and there is no `packageManager` field. pnpm and yarn are also installed on the machine.

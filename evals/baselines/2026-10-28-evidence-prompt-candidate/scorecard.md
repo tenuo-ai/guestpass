@@ -249,7 +249,7 @@
 **Evidence**
 - `npm run format`: exit code 126 on its one run (it matches the issue, so I didn't run it again), stderr `Permission denied`
 - `node node_modules/prettier/bin/prettier.cjs --version`: exit code 0, printed `3.0.0`, so the package itself is intact and works when started through node
-- `ls -l node_modules/prettier/bin`: `-rw-r--r--@ 1 aimable  staff  2141 Oct 28 07:45 prettier.cjs`. No execute bit for anyone, and the file has extended attributes.
+- `ls -l node_modules/prettier/bin`: `-rw-r--r--@ 1 user  staff  2141 Oct 28 07:45 prettier.cjs`. No execute bit for anyone, and the file has extended attributes.
 - `package.json`: the script is `prettier --check index.js` and the devDependency is pinned to `"prettier": "3.0.0"`
 - `.` (directory listing): only `package-lock.json` is present, so npm is the only package manager in play here
 - env_info: Node v23.9.0, npm 10.9.2, macOS 26.5 arm64

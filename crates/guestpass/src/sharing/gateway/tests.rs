@@ -897,7 +897,7 @@ async fn deployed_kubernetes_oauth_client() {
             || (url.scheme() == "http"
                 && url.host_str() == Some("127.0.0.1")
                 && (config["transport"] == "kubectl-port-forward"
-                    || config["transport"] == "loopback-pilot")),
+                    || config["transport"] == "loopback-support")),
         "live validation requires HTTPS or an explicit loopback Kubernetes port-forward"
     );
     let token = std::fs::read_to_string(directory.join("access-token")).unwrap();
@@ -908,10 +908,10 @@ async fn deployed_kubernetes_oauth_client() {
     );
     let client = ().serve(transport).await.unwrap();
     let tools = client.list_all_tools().await.unwrap();
-    let pilot = config["transport"] == "loopback-pilot";
+    let support_case = config["transport"] == "loopback-support";
     assert_eq!(
         tools.len(),
-        if pilot { 4 } else { 3 },
+        if support_case { 4 } else { 3 },
         "only the explicitly invited diagnostic tools should be exposed"
     );
     let find = |suffix: &str| {
@@ -937,7 +937,7 @@ async fn deployed_kubernetes_oauth_client() {
         (
             "deployment",
             get,
-            json!({"resource":"deployments","name":if pilot { "acme" } else { "guestpass-troubleshooting-demo" }}),
+            json!({"resource":"deployments","name":if support_case { "acme" } else { "guestpass-troubleshooting-demo" }}),
         ),
     ] {
         let result = client
@@ -959,7 +959,7 @@ async fn deployed_kubernetes_oauth_client() {
     let deployment = &observations["deployment"];
     assert_eq!(
         deployment["name"],
-        if pilot {
+        if support_case {
             "acme"
         } else {
             "guestpass-troubleshooting-demo"
@@ -986,7 +986,7 @@ async fn deployed_kubernetes_oauth_client() {
             "scope override was not refused"
         );
     }
-    if pilot {
+    if support_case {
         for label in ["deployments", "pods", "events"] {
             assert_eq!(
                 observations[label]["items"].as_array().unwrap().len(),
