@@ -498,6 +498,15 @@ fn render(settings: &[(String, String)]) -> String {
 mod tests {
     use super::*;
 
+    fn system_git() -> &'static Path {
+        static GIT: std::sync::LazyLock<PathBuf> = std::sync::LazyLock::new(|| {
+            crate::run::resolve_binary("git", Path::new("/"), Some(&"/usr/bin:/bin".to_string()))
+                .unwrap()
+                .canonical
+        });
+        GIT.as_path()
+    }
+
     #[test]
     fn only_settings_without_secrets_are_kept() {
         for key in [
@@ -568,7 +577,7 @@ mod tests {
         .unwrap();
         std::fs::write(real.join("HEAD"), "ref: refs/heads/main\n").unwrap();
         std::fs::write(real.join(".env.HEAD"), "secret-head").unwrap();
-        let git = Path::new("/usr/bin/git");
+        let git = system_git();
         let view = GitView::prepare(&root, Some(git), &root, None, &[]).unwrap();
         let config = std::fs::read_to_string(view.dir.join("config")).unwrap();
         assert!(
@@ -627,14 +636,7 @@ mod tests {
             root.join("never"),
         )
         .unwrap();
-        let view = GitView::prepare(
-            &root,
-            Some(Path::new("/usr/bin/git")),
-            &root,
-            Some(&never),
-            &[],
-        )
-        .unwrap();
+        let view = GitView::prepare(&root, Some(system_git()), &root, Some(&never), &[]).unwrap();
         assert!(!view.dir.join("HEAD").exists());
         assert!(
             !std::fs::read_to_string(view.dir.join("config"))
@@ -650,8 +652,7 @@ mod tests {
             )
             .unwrap()
         });
-        let view =
-            GitView::prepare(&root, Some(Path::new("/usr/bin/git")), &root, None, &hidden).unwrap();
+        let view = GitView::prepare(&root, Some(system_git()), &root, None, &hidden).unwrap();
         assert!(!view.dir.join("HEAD").exists());
         assert!(
             !std::fs::read_to_string(view.dir.join("config"))
@@ -732,7 +733,7 @@ mod tests {
         assert!(config.len() < 1024 * 1024);
         assert!(
             config_output(
-                Path::new("/usr/bin/git"),
+                system_git(),
                 config.as_bytes(),
                 std::time::Duration::from_secs(2)
             )
