@@ -153,6 +153,14 @@ pub enum RunError {
 
 /// Runs an approved `run` item.
 pub async fn run(target: &Target, ctx: &RunContext) -> Result<RunOutput, RunError> {
+    run_bound(target, ctx, &[]).await
+}
+
+async fn run_bound(
+    target: &Target,
+    ctx: &RunContext,
+    path_args: &[(usize, PathBuf)],
+) -> Result<RunOutput, RunError> {
     let Target::Run {
         host_grants,
         argv,
@@ -214,6 +222,7 @@ pub async fn run(target: &Target, ctx: &RunContext) -> Result<RunOutput, RunErro
         *network,
         env,
         ctx.host_grant.as_deref().filter(|g| &g.target == target),
+        path_args,
         ctx,
     )
     .await
@@ -254,6 +263,7 @@ pub async fn run_with_args(
     // owner's never-share list, symlink escapes outside `project_root`, and
     // symlinks/hardlinks pointing to secret files on disk.
     let supplied = arguments.as_object().ok_or(ParamError::NotAnObject)?;
+    let mut path_args = Vec::new();
     for (name, spec) in params {
         // An `ident` may hold a `/` (`@scope/pkg`, `tests/unit`), so a
         // program can take it as a path: it gets the same checks.
@@ -267,13 +277,36 @@ pub async fn run_with_args(
                 .get(name)
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(|| ParamError::MissingArg(name.clone()))?;
-            let rel = Path::new(rel_str);
+            // A descriptor substitutes the whole operand. Reject forms whose
+            // filesystem meaning cannot be determined safely.
+            let placeholder = format!("{{{name}}}");
+            let indices: Vec<_> = argv
+                .iter()
+                .enumerate()
+                .skip(1)
+                .filter(|(_, arg)| arg.contains(&placeholder))
+                .map(|(i, arg)| {
+                    if arg != &placeholder {
+                        return Err(RunError::BadParam(ParamError::InvalidValue {
+                            name: name.clone(),
+                            reason: "file inputs must occupy a whole argument".into(),
+                        }));
+                    }
+                    Ok(i)
+                })
+                .collect::<Result<_, _>>()?;
+            let relative: PathBuf = Path::new(cwd)
+                .join(rel_str)
+                .components()
+                .filter(|part| !matches!(part, std::path::Component::CurDir))
+                .collect();
+            let rel = relative.as_path();
             if crate::files::is_secret_path(rel)
                 || ctx.never.as_deref().is_some_and(|n| n.covers(rel))
             {
                 return Err(RunError::SecretParam(name.clone()));
             }
-            let joined = path_jail::join(&ctx.project_root, rel_str)
+            let joined = path_jail::join(&ctx.project_root, rel)
                 .map_err(|_| RunError::OutsideProject(rel_str.to_string()))?;
             if let Ok(canonical_rel) = joined.strip_prefix(&ctx.project_root)
                 && (crate::files::is_secret_path(canonical_rel)
@@ -284,11 +317,16 @@ pub async fn run_with_args(
             {
                 return Err(RunError::SecretParam(name.clone()));
             }
-            if let Ok(meta) = std::fs::metadata(&joined)
-                && crate::files::is_secret_file(&ctx.project_root, &meta)
-            {
-                return Err(RunError::SecretParam(name.clone()));
-            }
+            // Inspect an anchored handle, not metadata from a pathname. A
+            // hard link is refused outright, avoiding one full secret scan
+            // per parameter. run_binary still scans project secrets once.
+            guestpass_sandbox::open_command_input(&ctx.project_root, rel).map_err(|reason| {
+                RunError::BadParam(ParamError::InvalidValue {
+                    name: name.clone(),
+                    reason,
+                })
+            })?;
+            path_args.extend(indices.into_iter().map(|index| (index, relative.clone())));
         }
     }
     let concrete = Target::Run {
@@ -301,7 +339,7 @@ pub async fn run_with_args(
         network: *network,
         env: env.clone(),
     };
-    run(&concrete, ctx).await
+    run_bound(&concrete, ctx, &path_args).await
 }
 
 /// A `run` item for `argv` in `project`, its binary pinned by its current
@@ -366,6 +404,7 @@ pub(crate) async fn run_binary(
     network: Network,
     extra_env: &std::collections::BTreeMap<String, String>,
     grant: Option<&crate::host_grant::HostGrant>,
+    path_args: &[(usize, PathBuf)],
     ctx: &RunContext,
 ) -> Result<RunOutput, RunError> {
     if let Some(grant) = &ctx.host_grant {
@@ -462,7 +501,8 @@ pub(crate) async fn run_binary(
         home: ctx.home.clone(),
         never: ctx.never.clone(),
     };
-    let wrapped = wrap_prefix_with_argv0(&sandbox_policy, ctx.isolation, &ctx.launcher, argv0)?;
+    let mut wrapped = wrap_prefix_with_argv0(&sandbox_policy, ctx.isolation, &ctx.launcher, argv0)?;
+    wrapped.bind_read_paths(path_args)?;
     let mut prepared = prepared.wrap_with(&wrapped.program, wrapped.args.iter().cloned());
     for (key, value) in &wrapped.env {
         prepared = prepared.with_launch_env(

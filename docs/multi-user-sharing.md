@@ -209,10 +209,10 @@ A long file, such as a build log, is read a part at a time. Each answer says whe
 
 ### Bounded command parameters
 
-When an agent needs to pass a bounded value (such as a test file path, a commit SHA, or a line count), put typed placeholders in `argv[1..]` of `-- <command>` or `--run-json`:
+When an agent needs to pass a bounded value (such as a log file, a commit SHA, or a line count), put typed placeholders in `argv[1..]` of `-- <command>` or `--run-json`:
 
 ```sh
-guestpass expose . -- npm test -- '{file:path:tests/**}'
+guestpass expose . -- tail -n '{n:int:1..50}' '{file:path:logs/**}'
 guestpass expose . -- git log -n '{n:int:1..50}' --oneline
 guestpass expose . -- git show --stat '{sha:hex:7..40}'
 guestpass expose . -- cargo test -p '{pkg:enum:guestpass,guestpass-authz}' '{filter:ident}'
@@ -220,13 +220,15 @@ guestpass expose . -- cargo test -p '{pkg:enum:guestpass,guestpass-authz}' '{fil
 
 Supported parameter kinds:
 
-- `path` or `path:GLOB`: project-relative file path (no `..`, no leading `-`, no secret or never-shared files, checked against symlinks on the host).
+- `path` or `path:GLOB`: an existing regular file relative to the command’s working directory, inside the project. No `..`, leading `-`, symlinks (including parent directories), hard links, secret files, or never-shared files. The optional glob constrains the supplied relative path.
 - `int:MIN..MAX`: signed 64-bit integer within `MIN..=MAX`.
 - `enum:a,b,c`: one of the listed literal strings.
 - `hex` or `hex:MIN..MAX`: ASCII hex string (`4..64` by default).
 - `ident`: safe identifier starting with a letter or digit (no leading `-`, no `..`).
 
-`argv[0]` (the executable) cannot be parameterized and stays pinned by SHA-256. Each argument in `argv[1..]` may contain at most one placeholder (either the full argument or `prefix{name}suffix`, such as `--filter={filter:ident}`). The MCP tool schema exposes each parameter directly to the agent, the guest's Ed25519 proof of possession signs the concrete resolved `argv`, and the host re-validates every constraint before running inside the sandbox. Bounded command parameters cannot be combined with `--reach`, `--secret-env` or `--public-demo`.
+`argv[0]` (the executable) cannot be parameterized and stays pinned by SHA-256. Each argument in `argv[1..]` may contain at most one placeholder (either the full argument or `prefix{name}suffix`, such as `--filter={filter:ident}`). Path parameters must occupy a whole argument; affixes such as `tests/{file:path}.txt` are rejected. The MCP tool schema exposes each parameter directly to the agent, the guest's Ed25519 proof of possession signs the concrete resolved `argv`, and the host re-validates every constraint before running inside the sandbox. Bounded command parameters cannot be combined with `--reach`, `--secret-env` or `--public-demo`.
+
+File inputs are opened inside the sandbox through directory handles and passed to the command as inherited `/dev/fd/N` operands. Replacing a file or its parent with a symlink after opening cannot redirect that operand. The signed record retains the requested logical path. These are file inputs, not directory selectors, output filenames, or test-runner selectors that require a filename extension; use a command that accepts descriptor paths, such as `cat` or `tail`. The contents of an already-open file can still change. An `ident` value containing `/` uses the same file-input rules; other identifiers are bounded strings, not a filesystem confinement guarantee.
 
 On macOS, `--reach` and `--secret-env` attach additional capabilities to exactly one offered command:
 

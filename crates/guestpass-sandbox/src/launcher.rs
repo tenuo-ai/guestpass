@@ -81,6 +81,8 @@ pub(crate) struct Config {
     pub probe: bool,
     /// Covered by the sharer's never-share list: hidden like secrets.
     pub hidden: Vec<PathBuf>,
+    /// Whole argv positions to replace with handles opened beneath project.
+    pub path_args: Vec<(usize, PathBuf)>,
     /// Optional `argv[0]` to pass to `exec` (for symlinked multicall binaries
     /// such as `cargo` -> `rustup` or virtualenv Python).
     pub argv0: Option<OsString>,
@@ -119,6 +121,13 @@ impl Config {
         }
         if self.probe {
             args.push("--probe".into());
+        }
+        for (index, path) in &self.path_args {
+            args.extend([
+                "--read-path".into(),
+                index.to_string().into(),
+                path.clone().into_os_string(),
+            ]);
         }
         args.push("--".into());
         args.extend(self.argv.iter().cloned());
@@ -176,6 +185,22 @@ impl Config {
             probe = true;
             rest.remove(0);
         }
+        let mut path_args = Vec::new();
+        while rest.first().is_some_and(|a| a == "--read-path") {
+            if rest.len() < 3 || path_args.len() >= 256 {
+                return Err("invalid file bindings".into());
+            }
+            rest.remove(0);
+            let index = rest
+                .remove(0)
+                .to_str()
+                .and_then(|s| s.parse::<usize>().ok())
+                .ok_or("invalid file argument index")?;
+            if index == 0 || path_args.iter().any(|(i, _)| *i == index) {
+                return Err("invalid file argument index".into());
+            }
+            path_args.push((index, PathBuf::from(rest.remove(0))));
+        }
         if rest.first().is_none_or(|a| a != "--") {
             return Err("expected -- before the command".into());
         }
@@ -194,6 +219,7 @@ impl Config {
             probe,
             hidden,
             argv0,
+            path_args,
             argv: rest,
         })
     }
@@ -252,15 +278,30 @@ impl Config {
 
     /// The command, to start.
     #[cfg(unix)]
-    pub(crate) fn command(&self) -> Option<std::process::Command> {
+    pub(crate) fn command(&self) -> Result<(std::process::Command, Vec<std::fs::File>), String> {
+        use nix::fcntl::{FcntlArg, FdFlag, fcntl};
+        use std::os::fd::AsRawFd;
         use std::os::unix::process::CommandExt;
-        let (program, args) = self.argv.split_first()?;
+        let mut argv = self.argv.clone();
+        let mut inputs = Vec::new();
+        for (index, path) in &self.path_args {
+            let arg = argv
+                .get_mut(*index)
+                .ok_or("file argument index is out of range")?;
+            let file = crate::open_command_input(&self.project, path)?;
+            // Only this single-threaded, already sandboxed launcher inherits
+            // these handles. They never leak from the multithreaded host.
+            fcntl(&file, FcntlArg::F_SETFD(FdFlag::empty())).map_err(|e| e.to_string())?;
+            *arg = format!("/dev/fd/{}", file.as_raw_fd()).into();
+            inputs.push(file);
+        }
+        let (program, args) = argv.split_first().ok_or("missing command")?;
         let mut cmd = std::process::Command::new(program);
         if let Some(arg0) = &self.argv0 {
             cmd.arg0(arg0);
         }
         cmd.args(args);
-        Some(cmd)
+        Ok((cmd, inputs))
     }
 
     /// Said when the command could not be started.
@@ -313,6 +354,7 @@ mod tests {
             landlock: LandlockReq::Required,
             probe: false,
             hidden: vec!["/p/customers".into(), "/p/--hide".into()],
+            path_args: vec![(1, "data/file".into())],
             argv0: Some("/home/runner/.cargo/bin/cargo".into()),
             argv: vec!["/bin/echo".into(), "--hide".into(), "--".into()],
         };
@@ -321,6 +363,7 @@ mod tests {
         assert_eq!(parsed.landlock, LandlockReq::Required);
         assert_eq!(parsed.argv0, config.argv0);
         assert_eq!(parsed.argv, config.argv);
+        assert_eq!(parsed.path_args, config.path_args);
         assert_eq!(parsed.hidden, config.hidden);
         assert!(!parsed.probe);
     }

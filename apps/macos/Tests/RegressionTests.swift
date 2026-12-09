@@ -18,6 +18,43 @@ struct RegressionTests {
             }
         }
         check(try parseCommand("python3 -c \"print(1 + 1)\"") == ["python3", "-c", "print(1 + 1)"], "quoted argv")
+        // Approvals and activity, in the words the app shows.
+        func decode<T: Decodable>(_ json: String) throws -> T { try JSONDecoder().decode(T.self, from: Data(json.utf8)) }
+        let run: ManifestItem = try decode(#"{"id":3,"target":{"kind":"run","argv":["psql","-c","select 1"],"host_grants":{"destinations":["localhost:5432"],"secret_env":["PGPASSWORD"]}}}"#)
+        check(run.label == "Run psql -c \"select 1\", reaching localhost:5432, with secret PGPASSWORD", "a run's host access is in its label")
+        check(run.done == "ran psql -c \"select 1\"", "past tense keeps the command")
+        let printf: ManifestItem = try decode(#"{"id":4,"target":{"kind":"run","argv":["printf","%s","hello, reaching home"]}}"#)
+        check(printf.done == "ran printf %s \"hello, reaching home\"", "past tense comes from argv, not the label")
+        check(displayCommand(["printf", "%s", "a b"]) == #"printf %s "a b""#, "one spaced argument stays quoted")
+        check(displayCommand(["printf", "%s", "a", "b"]) == "printf %s a b", "separate arguments stay separate")
+        check(displayCommand(["cmd", "", "a\"b", "a\\b", "a\nb"]) == #"cmd "" "a\"b" "a\\b" "a\nb""#, "empty arguments, quotes, backslashes and newlines are escaped")
+        func activityState(_ events: String) throws -> SessionState {
+            try decode(#"{"session":"s","root":"r","deadline":100,"closed":false,"pending":[],"asking":[],"grants":[],"events":\#(events)}"#)
+        }
+        let automaticEvents = #"[{"event":{"sequence":3,"time":0,"kind":"claim_requested","details":{"id":"auto","name":"my-box","holder":"key"}}},{"event":{"sequence":2,"time":0,"kind":"invited","details":{"id":"auto","name":"my-box"}}},{"event":{"sequence":1,"time":0,"kind":"asked","details":{"name":"my-box","holder":"key"}}}]"#
+        let automaticState = try activityState(automaticEvents)
+        check(automaticState.automaticInvitationIds == ["auto"], "automatic invitation is correlated by sequence and ID")
+        check(automaticState.activityLines.map(\.id) == [1], "only automatic invitation and claim are hidden")
+        let manualEvents = #"[{"event":{"sequence":5,"time":0,"kind":"claim_requested","details":{"id":"manual","name":"my-box","holder":"other-key"}}},{"event":{"sequence":4,"time":0,"kind":"invited","details":{"id":"manual","name":"my-box"}}},"# + automaticEvents.dropFirst()
+        let mixedState = try activityState(manualEvents)
+        check(mixedState.activityLines.map(\.id) == [5, 4, 1], "manual invitation and claim with the same name remain visible")
+        let mismatchedState = try activityState(automaticEvents.replacingOccurrences(of: #""holder":"key""#, with: #""holder":"other""#, range: automaticEvents.range(of: #""holder":"key""#)))
+        check(mismatchedState.automaticInvitationIds.isEmpty, "a different claiming key is not hidden")
+        let truncatedState = try activityState(#"[{"event":{"sequence":3,"time":0,"kind":"claim_requested","details":{"id":"auto","name":"my-box","holder":"key"}}},{"event":{"sequence":2,"time":0,"kind":"invited","details":{"id":"auto","name":"my-box"}}}]"#)
+        check(truncatedState.activityLines.count == 2, "a truncated window keeps uncorrelated events visible")
+        let template: ManifestItem = try decode(#"{"id":8,"target":{"kind":"run","argv":["tail","-n","{n}","{file}"],"params":{"n":{"kind":"int","min":1,"max":5},"file":{"kind":"path","glob":"logs/**"}}}}"#)
+        check(template.label.contains("parameters:") && template.label.contains("\"max\" : 5") && template.label.contains("logs"), "approval labels include all template constraints")
+        let items = [UInt32(3): run]
+        let names = ["g1": "my-box"]
+        let admitted: AuditEvent = try decode(#"{"sequence":1,"time":0,"kind":"admitted","details":{"id":"g1","name":"someone-else"}}"#)
+        check(admitted.line(names: names, items: items, automaticInvitations: []) == "You approved my-box.", "approval names the paired agent")
+        let failed: AuditEvent = try decode(#"{"sequence":2,"time":0,"kind":"failed_or_cancelled","details":{"grant":"g1","item":3}}"#)
+        check(failed.line(names: names, items: items, automaticInvitations: []) == "my-box's call to run psql -c \"select 1\", reaching localhost:5432, with secret PGPASSWORD failed or was cancelled.", "a failed call is shown")
+        check(failed.isWarning, "a failed call is a warning")
+        let toolError: AuditEvent = try decode(#"{"sequence":3,"time":0,"kind":"completed","details":{"grant":"g1","item":3,"tool_error":true}}"#)
+        check(toolError.isWarning && toolError.line(names: names, items: items, automaticInvitations: []) != nil, "a tool error is shown")
+        let completed: AuditEvent = try decode(#"{"sequence":4,"time":0,"kind":"completed","details":{"grant":"g1","item":3,"tool_error":null}}"#)
+        check(completed.line(names: names, items: items, automaticInvitations: []) == nil, "a plain completion stays out")
         check(try parseCommand("cmd '' a\\ b") == ["cmd", "", "a b"], "empty/escaped argv")
         rejects { _ = try parseCommand("cmd '") }
         rejects { _ = try parseCommand("cmd | other") }

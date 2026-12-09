@@ -1006,3 +1006,93 @@ async fn parameterized_run_resolves_arguments_and_blocks_secret_and_escaped_path
         Err(RunError::SecretParam(_) | RunError::OutsideProject(_))
     ));
 }
+
+#[tokio::test]
+async fn parameterized_run_binds_files_across_parent_and_leaf_replacement() {
+    use guestpass_manifest::parse_command_template;
+    use guestpass_tools::{pin_run_with_params, run_with_args};
+    let fx = fixture();
+    std::fs::create_dir(fx.project.join("inputs")).unwrap();
+    std::fs::write(fx.project.join("inputs/file"), "checked-input").unwrap();
+    fx.script(
+        "tools/swap.sh",
+        r#"
+mv inputs moved
+ln -s /etc inputs
+rm moved/file
+ln -s /etc/hosts moved/file
+cat "$1"
+"#,
+    );
+    let (argv, params) =
+        parse_command_template(&["tools/swap.sh".into(), "{file:path}".into()]).unwrap();
+    let target = pin_run_with_params(
+        argv,
+        params,
+        &fx.project,
+        None,
+        10,
+        Network::Offline,
+        Default::default(),
+    )
+    .unwrap();
+    let out = run_with_args(
+        &target,
+        &serde_json::json!({"file":"inputs/file"}),
+        &fx.ctx(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        out.exit_code,
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, b"checked-input");
+}
+
+#[tokio::test]
+async fn parameterized_run_checks_files_relative_to_the_command_cwd() {
+    use guestpass_manifest::parse_command_template;
+    use guestpass_tools::{pin_run_with_params, run_with_args};
+    let fx = fixture();
+    std::fs::create_dir(fx.project.join("inputs")).unwrap();
+    std::fs::write(fx.project.join("file"), "wrong-root-file").unwrap();
+    std::fs::write(fx.project.join("inputs/file"), "cwd-file").unwrap();
+    fx.script("tools/read.sh", "cat \"$1\"");
+    let (argv, params) =
+        parse_command_template(&["tools/read.sh".into(), "{file:path}".into()]).unwrap();
+    let mut target = pin_run_with_params(
+        argv,
+        params,
+        &fx.project,
+        None,
+        10,
+        Network::Offline,
+        Default::default(),
+    )
+    .unwrap();
+    if let Target::Run { cwd, .. } = &mut target {
+        *cwd = "inputs".into();
+    }
+    let out = run_with_args(&target, &serde_json::json!({"file":"file"}), &fx.ctx())
+        .await
+        .unwrap();
+    assert_eq!(out.stdout, b"cwd-file");
+    let mut ctx = fx.ctx();
+    ctx.never = Some(std::sync::Arc::new(
+        guestpass_sandbox::NeverShare::parse("inputs/file\n", fx.project.join("never")).unwrap(),
+    ));
+    assert!(matches!(
+        run_with_args(&target, &serde_json::json!({"file":"file"}), &ctx).await,
+        Err(RunError::SecretParam(_))
+    ));
+    std::fs::remove_file(fx.project.join("inputs/file")).unwrap();
+    std::os::unix::fs::symlink("/etc/hosts", fx.project.join("inputs/file")).unwrap();
+    assert!(
+        run_with_args(&target, &serde_json::json!({"file":"file"}), &fx.ctx())
+            .await
+            .is_err()
+    );
+}

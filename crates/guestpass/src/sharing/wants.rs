@@ -48,10 +48,15 @@ fn describe(target: &Target) -> String {
     match target {
         Target::Read { path, .. } => format!("read {path}"),
         Target::List { path, .. } => format!("list {path}"),
-        Target::Run { argv, .. } => format!(
-            "run {}",
-            serde_json::to_string(argv).unwrap_or_else(|_| "[]".into())
-        ),
+        Target::Run { argv, params, .. } => {
+            let command = serde_json::to_string(argv).unwrap_or_else(|_| "[]".into());
+            if params.is_empty() {
+                format!("run {command}")
+            } else {
+                let constraints = serde_json::to_string(params).expect("parameter specs serialize");
+                format!("run {command} with parameters {constraints}")
+            }
+        }
         Target::Stat { path } => format!("stat {path}"),
         Target::EnvInfo => "tool versions".into(),
         Target::Mcp { server, tool, .. } => format!("tool {server}/{tool}"),
@@ -64,10 +69,7 @@ fn asks_to(target: &Target) -> String {
     match target {
         Target::Read { path, .. } => format!("read the file {path}"),
         Target::List { path, .. } => format!("list the file names under {path}"),
-        Target::Run { argv, .. } => format!(
-            "run {}",
-            serde_json::to_string(argv).unwrap_or_else(|_| "[]".into())
-        ),
+        target @ Target::Run { .. } => describe(target),
         other => describe(other),
     }
 }
@@ -565,6 +567,43 @@ mod tests {
         });
         assert_ne!(a, b);
         assert_eq!(a, r#"run ["sh","-c","echo a; rm -rf /"]"#);
+    }
+
+    #[test]
+    fn command_requests_show_bounds_choices_and_argument_boundaries() {
+        let target = |max| Target::Run {
+            argv: vec![
+                "echo".into(),
+                "one argument".into(),
+                "{n}".into(),
+                "{choice}".into(),
+            ],
+            params: std::collections::BTreeMap::from([
+                (
+                    "n".into(),
+                    guestpass_manifest::ParamSpec::Int { min: 1, max },
+                ),
+                (
+                    "choice".into(),
+                    guestpass_manifest::ParamSpec::Enum {
+                        values: vec!["a b".into(), "c".into()],
+                    },
+                ),
+            ]),
+            host_grants: None,
+            binary_sha256: "0".repeat(64),
+            cwd: ".".into(),
+            env: Default::default(),
+            network: guestpass_manifest::Network::Offline,
+            timeout_s: 60,
+        };
+        for render in [describe, asks_to] {
+            let bounded = render(&target(5));
+            assert!(bounded.contains(r#"["echo","one argument","{n}","{choice}"]"#));
+            assert!(bounded.contains(r#""max":5"#));
+            assert!(bounded.contains(r#""values":["a b","c"]"#));
+            assert_ne!(bounded, render(&target(5_000_000)));
+        }
     }
 
     #[test]

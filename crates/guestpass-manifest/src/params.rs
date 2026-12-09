@@ -41,7 +41,7 @@ pub const MAX_RENDERED_ARG: usize = 4096;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ParamSpec {
-    /// Project-relative file path (no leading `/`, no leading `-`, no `..`,
+    /// Existing file relative to the command cwd (no leading `/`, no leading `-`, no `..`,
     /// no backslashes or hidden characters), optionally constrained to a glob.
     Path {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -159,10 +159,10 @@ impl ParamSpec {
             ParamSpec::Path { glob } => {
                 let description = match glob {
                     Some(g) => format!(
-                        "Project-relative non-secret file path matching `{g}` (no `..`, no leading `-`)."
+                        "Existing non-secret regular file relative to the command cwd matching `{g}`; passed as /dev/fd/N (no links, `..`, or leading `-`)."
                     ),
                     None => {
-                        "Project-relative non-secret file path (no `..`, no leading `-`).".into()
+                        "Existing non-secret regular file relative to the command cwd; passed as /dev/fd/N (no links, `..`, or leading `-`).".into()
                     }
                 };
                 json!({
@@ -399,7 +399,7 @@ fn seg_matches(pattern: &str, text: &str) -> bool {
     let mut star: Option<usize> = None;
     let mut star_ti = 0usize;
     while ti < t.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+        if pi < p.len() && (p[pi] == '?' || (p[pi] != '*' && p[pi] == t[ti])) {
             pi += 1;
             ti += 1;
         } else if pi < p.len() && p[pi] == '*' {
@@ -641,7 +641,16 @@ pub fn validate_template(
     }
     let mut used = std::collections::BTreeSet::new();
     for (idx, arg) in argv.iter().enumerate().skip(1) {
-        if let Some((_, name, _)) = find_declared_placeholder(arg, params, idx)? {
+        if let Some((prefix, name, suffix)) = find_declared_placeholder(arg, params, idx)? {
+            if matches!(params[name], ParamSpec::Path { .. })
+                && (!prefix.is_empty() || !suffix.is_empty())
+            {
+                return Err(ParamError::InvalidSpec {
+                    name: name.into(),
+                    reason: "path parameters must occupy a whole argument (no prefix or suffix)"
+                        .into(),
+                });
+            }
             used.insert(name);
         }
     }
@@ -724,10 +733,10 @@ pub fn verify_resolved_run_argv(
     }
     let mut extracted: BTreeMap<String, Value> = BTreeMap::new();
     for (idx, (tmpl, actual)) in template_argv.iter().zip(resolved_argv).enumerate().skip(1) {
-        if actual.len() > MAX_RENDERED_ARG || actual.contains('\0') {
-            return Err(ParamError::ArgvMismatch);
-        }
         if let Some((prefix, name, suffix)) = find_declared_placeholder(tmpl, params, idx)? {
+            if actual.len() > MAX_RENDERED_ARG || actual.contains('\0') {
+                return Err(ParamError::ArgvMismatch);
+            }
             let rest = actual
                 .strip_prefix(prefix)
                 .and_then(|s| s.strip_suffix(suffix))
@@ -952,6 +961,51 @@ mod tests {
     }
 
     #[test]
+    fn fixed_long_arguments_round_trip_but_substitutions_stay_bounded() {
+        let literal = "x".repeat(MAX_RENDERED_ARG + 1);
+        let (argv, params) =
+            parse_command_template(&["printf".into(), literal.clone(), "{n:int:1..5}".into()])
+                .unwrap();
+        let resolved = resolve_run_argv(&argv, &params, &json!({"n": 2})).unwrap();
+        assert_eq!(resolved[1], literal);
+        assert_eq!(
+            verify_resolved_run_argv(&argv, &params, &resolved).unwrap()["n"],
+            json!(2)
+        );
+        let mut tampered = resolved.clone();
+        tampered[1].push('x');
+        assert!(verify_resolved_run_argv(&argv, &params, &tampered).is_err());
+        let (argv, params) = parse_command_template(&[
+            "echo".into(),
+            format!("{}{{n:int:1..5}}", "x".repeat(MAX_RENDERED_ARG)),
+        ])
+        .unwrap();
+        assert!(resolve_run_argv(&argv, &params, &json!({"n": 2})).is_err());
+        assert!(
+            verify_resolved_run_argv(
+                &argv,
+                &params,
+                &["echo".into(), format!("{}2", "x".repeat(MAX_RENDERED_ARG))]
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn path_parameters_must_be_whole_file_operands() {
+        for operand in [
+            "tests/{file:path}.txt",
+            "--file={file:path}",
+            "{file:path}/child",
+        ] {
+            assert!(parse_command_template(&["cat".into(), operand.into()]).is_err());
+        }
+        let params = BTreeMap::from([("file".into(), ParamSpec::Path { glob: None })]);
+        assert!(validate_template(&["cat".into(), "tests/{file}.txt".into()], &params).is_err());
+        assert!(validate_template(&["cat".into(), "{file}".into()], &params).is_ok());
+    }
+
+    #[test]
     fn program_name_cannot_be_parameterized() {
         let err = parse_command_template(&["{bin:ident}".into()]).unwrap_err();
         assert_eq!(err, ParamError::ProgramParameterized);
@@ -959,6 +1013,9 @@ mod tests {
 
     #[test]
     fn glob_matching_handles_recursive_and_single_segment_wildcards() {
+        assert!(glob_matches("*.rs", "*test.rs"));
+        assert!(glob_matches("tests/*.rs", "tests/*test.rs"));
+        assert!(!glob_matches("*.rs", "*test.txt"));
         assert!(glob_matches("tests/**", "tests/unit/auth.rs"));
         assert!(glob_matches("tests/**/*.rs", "tests/a.rs"));
         assert!(glob_matches("tests/**/*.rs", "tests/unit/a.rs"));
