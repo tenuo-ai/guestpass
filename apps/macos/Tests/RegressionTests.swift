@@ -23,6 +23,8 @@ struct RegressionTests {
         let run: ManifestItem = try decode(#"{"id":3,"target":{"kind":"run","argv":["psql","-c","select 1"],"host_grants":{"destinations":["localhost:5432"],"secret_env":["PGPASSWORD"]}}}"#)
         check(run.label == "Run psql -c select 1, reaching localhost:5432, with secret PGPASSWORD", "a run's host access is in its label")
         check(run.done == "ran psql -c select 1", "past tense keeps the command")
+        let printf: ManifestItem = try decode(#"{"id":4,"target":{"kind":"run","argv":["printf","%s","hello, reaching home"]}}"#)
+        check(printf.done == "ran printf %s hello, reaching home", "past tense comes from argv, not the label")
         let items = [UInt32(3): run]
         let names = ["g1": "my-box"]
         let admitted: AuditEvent = try decode(#"{"sequence":1,"time":0,"kind":"admitted","details":{"id":"g1","name":"someone-else"}}"#)

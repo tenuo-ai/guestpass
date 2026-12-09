@@ -272,10 +272,7 @@ struct ManifestItem: Decodable, Identifiable {
         case "stat": return "Check \(path)"
         case "env_info": return "See tool versions"
         case "run":
-            var text = "Run a command"
-            if case .array(let argv)? = target["argv"] {
-                text = "Run " + argv.compactMap(\.stringValue).joined(separator: " ")
-            }
+            var text = command.map { "Run " + $0 } ?? "Run a command"
             // What the run may reach or use on this machine besides the
             // project, named so an approval shows it.
             func names(_ key: String) -> [String] {
@@ -292,11 +289,17 @@ struct ManifestItem: Decodable, Identifiable {
         }
     }
 
+    /// A run item's command line, from its argv.
+    var command: String? {
+        guard target["kind"]?.stringValue == "run", case .array(let argv)? = target["argv"] else { return nil }
+        return argv.compactMap(\.stringValue).joined(separator: " ")
+    }
+
     /// The same, as a past action: "read package.json", "ran npm test".
     var done: String {
+        if let command { return "ran " + command }
         let text = label
         if text.hasPrefix("Read ") { return "read " + text.dropFirst(5) }
-        if text.hasPrefix("Run ") { return "ran " + (text.dropFirst(4).components(separatedBy: ", reaching").first ?? "").components(separatedBy: ", with secret").first! }
         if text.hasPrefix("List ") { return "listed " + text.dropFirst(5) }
         if text.hasPrefix("Check ") { return "checked " + text.dropFirst(6) }
         if text.hasPrefix("See ") { return "saw " + text.dropFirst(4) }

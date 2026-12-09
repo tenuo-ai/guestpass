@@ -261,6 +261,13 @@ struct PopoverView: View {
         }
     }
 
+    /// One thing an approval gives, as its card lists it.
+    private func offeredRow(_ label: String) -> some View {
+        Label(label, systemImage: label.hasPrefix("Run") ? "terminal" : "doc.text")
+            .font(.system(size: 12, design: .monospaced))
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
     /// "my-box asks to use orders-client", for an approval card.
     private func pendingTitle(_ guest: PendingGuest) -> String {
         let project = controller.presets.first(where: { $0.id == controller.activePresetId })?.displayName
@@ -1481,18 +1488,23 @@ struct PopoverView: View {
                                 .foregroundColor(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        let offered = (guest.items ?? []).compactMap { state.itemsById[$0]?.label }
+                        let byId = state.itemsById
+                        let offered = (guest.items ?? []).compactMap { byId[$0]?.label }
                         if !offered.isEmpty {
                             VStack(alignment: .leading, spacing: 3) {
                                 ForEach(Array(offered.prefix(6).enumerated()), id: \.offset) { _, label in
-                                    Label(label, systemImage: label.hasPrefix("Run") ? "terminal" : "doc.text")
-                                        .font(.system(size: 12, design: .monospaced))
-                                        .fixedSize(horizontal: false, vertical: true)
+                                    offeredRow(label)
                                 }
+                                // Approve gives every item, so the rest stay one click away.
                                 if offered.count > 6 {
-                                    Text("and \(offered.count - 6) more")
-                                        .font(.system(size: 11))
-                                        .foregroundColor(.secondary)
+                                    DisclosureGroup("\(offered.count - 6) more") {
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            ForEach(Array(offered.dropFirst(6).enumerated()), id: \.offset) { _, label in
+                                                offeredRow(label)
+                                            }
+                                        }
+                                    }
+                                    .font(.system(size: 12))
                                 }
                             }
                         }
