@@ -130,10 +130,7 @@ fn said_hostbound(log: &str) -> Option<bool> {
         line.starts_with("debug1: kex_ext_info_check_ver: publickey-hostbound@openssh.com=")
     }) {
         Some(true)
-    } else if after
-        .iter()
-        .any(|line| *line == "debug1: SSH2_MSG_EXT_INFO received")
-    {
+    } else if after.contains(&"debug1: SSH2_MSG_EXT_INFO received") {
         Some(false)
     } else {
         None
