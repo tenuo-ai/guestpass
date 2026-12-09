@@ -1829,6 +1829,11 @@ impl Room {
     pub fn stop(&mut self) {
         self.stopping = true;
     }
+    /// Whether this session was explicitly stopped or closed (as opposed to
+    /// reaching its natural deadline).
+    pub fn was_stopped(&self) -> bool {
+        self.closed || self.stopping
+    }
     pub fn last_sequence(&self) -> u64 {
         self.events.len().saturating_sub(1) as u64
     }

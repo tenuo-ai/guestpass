@@ -17,6 +17,7 @@ pub mod presets;
 mod qr;
 mod remote;
 pub mod standby;
+pub mod systemd;
 pub mod telegram;
 pub mod trust;
 mod upstream;
@@ -31,7 +32,7 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use tenuo::SigningKey;
 use tokio::sync::Mutex;
 
-#[derive(Args)]
+#[derive(Args, Clone)]
 #[command(group(clap::ArgGroup::new("github_source").multiple(true)))]
 pub struct Expose {
     #[command(flatten)]
@@ -109,8 +110,12 @@ pub struct Expose {
     seconds: Option<u64>,
     /// Where to write the session's record. An existing file is never
     /// overwritten.
-    #[arg(long, value_name = "FILE")]
+    #[arg(long, value_name = "FILE", conflicts_with = "evidence_dir")]
     evidence: Option<PathBuf>,
+    /// Directory where each session writes a new `sharing-<id>.json` record.
+    /// Safe for services that restart or rotate sessions with `--keep-listening`.
+    #[arg(long, value_name = "DIR", conflicts_with = "evidence")]
+    evidence_dir: Option<PathBuf>,
     /// For a server without a browser: write the private file that
     /// `guestpass owner` uses to run this session. Never overwritten.
     #[arg(long, value_name = "FILE")]
@@ -177,6 +182,16 @@ pub struct Expose {
     /// do not keep is refused without a word to you.
     #[arg(long, conflicts_with_all = ["request", "public_demo"])]
     listen: bool,
+    /// With --listen: when a session reaches its deadline (default 24 hours),
+    /// seal its signed record and immediately start a fresh session on the
+    /// same persistent address until stopped with Ctrl-C, SIGTERM or
+    /// `guestpass owner stop`.
+    #[arg(
+        long,
+        requires = "listen",
+        conflicts_with_all = ["evidence", "request", "public_demo"]
+    )]
+    keep_listening: bool,
     /// Answer from your Telegram: guests who wait to be let in, and calls
     /// that wait for your approval, each shown whole. Link a bot of your
     /// own first with `guestpass telegram link`. Tools wait for your
@@ -1067,8 +1082,12 @@ fn apply_preset(args: &mut Expose, spec: presets::PresetSpec) {
     args.env_info |= spec.env_info;
     args.no_auto |= spec.no_auto;
     args.listen |= spec.listen;
+    args.keep_listening |= spec.keep_listening;
     args.telegram |= spec.telegram;
     args.allow_comments |= spec.allow_comments;
+    if args.evidence_dir.is_none() && args.evidence.is_none() {
+        args.evidence_dir = spec.evidence_dir;
+    }
     if args.command.is_empty() {
         args.command = spec.command;
     }
@@ -1109,6 +1128,11 @@ fn capture_preset(args: &Expose) -> Result<presets::PresetSpec> {
         .as_deref()
         .map(resolve_preset_path)
         .transpose()?;
+    let evidence_dir = args
+        .evidence_dir
+        .as_deref()
+        .map(resolve_preset_path)
+        .transpose()?;
     Ok(presets::PresetSpec {
         project_path: Some(resolve_preset_path(&args.project)?),
         reads: args.reads.clone(),
@@ -1131,6 +1155,8 @@ fn capture_preset(args: &Expose) -> Result<presets::PresetSpec> {
         pr: args.pr,
         allow_comments: args.allow_comments,
         listen: args.listen,
+        keep_listening: args.keep_listening,
+        evidence_dir,
         telegram: args.telegram,
         seconds: args.seconds,
     })
@@ -1153,7 +1179,47 @@ fn validate_merged_expose(args: &Expose) -> Result<()> {
         !(args.listen && args.request.is_some()),
         "--listen cannot be combined with --for"
     );
+    ensure!(
+        !(args.evidence.is_some() && args.evidence_dir.is_some()),
+        "--evidence and --evidence-dir cannot both be set"
+    );
+    if args.keep_listening {
+        ensure!(args.listen, "--keep-listening requires --listen");
+        ensure!(
+            args.evidence.is_none(),
+            "--keep-listening rotates sessions and cannot write to a single --evidence file; use --evidence-dir DIR instead"
+        );
+        ensure!(
+            args.request.is_none() && args.public_demo.is_none() && !args.demo,
+            "--keep-listening cannot be combined with --for, --public-demo, or demo mode"
+        );
+    }
     Ok(())
+}
+
+fn prepare_evidence_in_dir(directory: &std::path::Path, room_id: &str) -> Result<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    match std::fs::symlink_metadata(directory) {
+        Ok(meta) => ensure!(meta.is_dir(), "evidence directory must not be a symlink"),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(directory)?;
+            ensure!(
+                std::fs::symlink_metadata(directory)?.is_dir(),
+                "evidence directory must not be a symlink"
+            );
+        }
+        Err(err) => return Err(err.into()),
+    }
+    Ok(directory.join(format!("sharing-{room_id}.json")))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionEnd {
+    Stop,
+    Rotate,
 }
 
 pub async fn expose(args: Expose) -> Result<()> {
@@ -1172,7 +1238,35 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
         args.grants.is_empty() || (args.save.is_none() && args.public_demo.is_none()),
         "command grants cannot be saved in presets or used in public demos"
     );
-    let session_seconds = args.seconds.unwrap_or(1800);
+    let keep_listening = args.keep_listening;
+    loop {
+        let mut run_args = args.clone();
+        // Save the preset at most once (on the initial session start).
+        args.save = None;
+        match expose_session_once(run_args.clone(), profile.clone()).await? {
+            SessionEnd::Stop => return Ok(()),
+            SessionEnd::Rotate if keep_listening => {
+                eprintln!(
+                    "Session window ended; starting a fresh listening session on the same address."
+                );
+                // Re-clear save on the rotated clone in case of any future refactor.
+                run_args.save = None;
+                let _ = run_args;
+            }
+            SessionEnd::Rotate => return Ok(()),
+        }
+    }
+}
+
+async fn expose_session_once(
+    args: Expose,
+    profile: Option<serde_json::Value>,
+) -> Result<SessionEnd> {
+    let session_seconds = args.seconds.unwrap_or(if args.keep_listening {
+        guestpass_session::room::MAX_TTL
+    } else {
+        1800
+    });
     let preset_to_save = match args.save.clone() {
         Some(save_arg) => {
             let name = (!save_arg.is_empty() && save_arg != ".").then_some(save_arg);
@@ -1479,21 +1573,15 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
         room.single_guest()?;
         room.record("support_profile", profile)?;
     }
-    let evidence = match args.evidence {
-        Some(path) => path,
-        None => {
-            use std::os::unix::fs::DirBuilderExt;
+    let evidence = match (&args.evidence, &args.evidence_dir) {
+        (Some(path), _) => path.clone(),
+        (None, Some(directory)) => prepare_evidence_in_dir(directory, &room.id)?,
+        (None, None) => {
             let directory = tools.project_root.join(".guestpass");
-            if !directory.exists() {
-                std::fs::DirBuilder::new().mode(0o700).create(&directory)?;
-            }
-            ensure!(
-                std::fs::symlink_metadata(&directory)?.is_dir(),
-                "evidence directory must not be a symlink"
-            );
+            let path = prepare_evidence_in_dir(&directory, &room.id)?;
             // The record stays in the project, out of its commits.
             crate::proof::exclude_from_git(&tools.project_root)?;
-            directory.join(format!("sharing-{}.json", room.id))
+            path
         }
     };
     // Reserve a private evidence destination before opening any network endpoint.
@@ -1975,7 +2063,14 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
             None => std::future::pending().await,
         }
     };
-    tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = terminate.recv() => {}, _ = end => {}, _ = played => {} }
+    let mut ended_by_signal = false;
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => { ended_by_signal = true; },
+        _ = terminate.recv() => { ended_by_signal = true; },
+        _ = end => {},
+        _ = played => { ended_by_signal = true; },
+    }
+    let was_stopped = host.room.lock().await.was_stopped();
     if let Some(answering) = answering {
         answering.abort();
     }
@@ -1989,7 +2084,7 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
         guest.abort();
         endpoint.close().await;
         demo::closing(&host).await;
-        return Ok(());
+        return Ok(SessionEnd::Stop);
     }
     endpoint.close().await;
     if let Some(path) = &args.control_file {
@@ -2003,7 +2098,11 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
     if let Some(error) = refused_later.lock().ok().and_then(|mut why| why.take()) {
         return Err(error);
     }
-    Ok(())
+    if !ended_by_signal && !was_stopped && args.keep_listening {
+        Ok(SessionEnd::Rotate)
+    } else {
+        Ok(SessionEnd::Stop)
+    }
 }
 /// Writes a demo host's public address, replacing the file whole: a
 /// gateway never reads half of one.
@@ -4526,5 +4625,61 @@ mod result_tests {
             .unwrap()
             .expose;
         assert_eq!(named.preset.as_deref(), Some("backend"));
+    }
+
+    #[test]
+    fn keep_listening_and_evidence_dir_presets_and_validation() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Wrapper {
+            #[command(flatten)]
+            expose: super::Expose,
+        }
+
+        let initial = Wrapper::try_parse_from([
+            "expose",
+            ".",
+            "--read",
+            "Cargo.toml",
+            "--listen",
+            "--keep-listening",
+            "--evidence-dir",
+            "/tmp/gp-records",
+        ])
+        .unwrap()
+        .expose;
+        super::validate_merged_expose(&initial).unwrap();
+        let captured = super::capture_preset(&initial).unwrap();
+        assert!(captured.keep_listening);
+        assert_eq!(
+            captured.evidence_dir,
+            Some(std::path::PathBuf::from("/tmp/gp-records"))
+        );
+
+        // Applying a keep-listening preset with a single --evidence file is refused.
+        let mut bad =
+            Wrapper::try_parse_from(["expose", ".", "--preset", "--evidence", "/tmp/single.json"])
+                .unwrap()
+                .expose;
+        super::apply_preset(&mut bad, captured);
+        assert!(super::validate_merged_expose(&bad).is_err());
+
+        // prepare_evidence_in_dir creates distinct paths and refuses symlinks (including dangling).
+        let temp = tempfile::tempdir().unwrap();
+        let records = temp.path().join("records/sub");
+        let first = super::prepare_evidence_in_dir(&records, "room1").unwrap();
+        let second = super::prepare_evidence_in_dir(&records, "room2").unwrap();
+        assert_ne!(first, second);
+        assert!(first.ends_with("sharing-room1.json"));
+        #[cfg(unix)]
+        {
+            let link = temp.path().join("link-records");
+            std::os::unix::fs::symlink(&records, &link).unwrap();
+            assert!(super::prepare_evidence_in_dir(&link, "room3").is_err());
+
+            let dangling = temp.path().join("dangling-records");
+            std::os::unix::fs::symlink(temp.path().join("missing"), &dangling).unwrap();
+            assert!(super::prepare_evidence_in_dir(&dangling, "room4").is_err());
+        }
     }
 }

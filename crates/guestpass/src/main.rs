@@ -243,6 +243,10 @@ enum Command {
     /// administrator installs it: see "Commands on Ubuntu" in the guide.
     #[command(hide = true)]
     ApparmorProfile,
+    /// Print a systemd service unit for running an always-on headless host
+    /// (`guestpass expose --listen --keep-listening`).
+    #[command(hide = true)]
+    SystemdUnit(sharing::systemd::SystemdUnit),
     /// Inside GitHub Actions: claim the pass in the triggering comment, run
     /// the agent, and have the reporter review its diagnosis.
     #[command(hide = true)]
@@ -383,6 +387,7 @@ async fn cli_main() -> ExitCode {
         Some(Command::K8sTools(args)) => sharing::kubernetes::run(args).await,
         Some(Command::PostgresTools(args)) => sharing::postgres::run(args).await,
         Some(Command::ApparmorProfile) => sharing::apparmor::run(),
+        Some(Command::SystemdUnit(args)) => sharing::systemd::run(args),
         Some(Command::Owner(args)) => sharing::control::run(args).await,
         Some(Command::Bridge(args)) => sharing::gateway::run(args).await,
         Some(Command::Expose(args)) => sharing::expose(*args).await,
