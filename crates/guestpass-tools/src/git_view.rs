@@ -282,10 +282,11 @@ impl GitView {
                 git.and_then(|git| read_settings(git, file, deadline))
             })
             .flatten();
-        let hash_len = if settings.as_ref().is_some_and(|s| {
-            s.iter()
-                .any(|(k, v)| k == "extensions.objectformat" && v == "sha256")
-        }) {
+        let hash_len = if settings
+            .as_ref()
+            .and_then(|s| s.iter().rev().find(|(k, _)| k == "extensions.objectformat"))
+            .is_some_and(|(_, v)| v == "sha256")
+        {
             32
         } else {
             20

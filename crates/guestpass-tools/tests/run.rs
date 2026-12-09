@@ -1456,6 +1456,18 @@ async fn git_split_indexes_work_in_filtered_views() {
         git(&["update-index", "--split-index"]);
         std::fs::write(fx.project.join("tracked-again"), "second").unwrap();
         git(&["add", "tracked-again"]);
+        // Git uses the last value. An earlier SHA-256 setting must not
+        // change the SHA-1 index parser's checksum width.
+        use std::io::Write;
+        std::fs::OpenOptions::new().append(true).open(fx.project.join(".git/config")).unwrap()
+            .write_all(b"\n[core]\nrepositoryformatversion = 1\n[extensions]\nobjectformat = sha256\nobjectformat = sha1\n").unwrap();
+        let actual = std::process::Command::new("/usr/bin/git")
+            .args(["rev-parse", "--show-object-format"])
+            .current_dir(&fx.project)
+            .output()
+            .unwrap();
+        assert!(actual.status.success());
+        assert_eq!(actual.stdout, b"sha1\n");
         let path = "/usr/bin:/bin".to_string();
         let ctx = fx.ctx();
         for args in [
