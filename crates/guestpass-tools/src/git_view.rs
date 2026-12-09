@@ -308,32 +308,18 @@ fn unique_dir() -> Option<PathBuf> {
 /// The real config's kept settings, as git itself reads them: no includes,
 /// no global or system files.
 fn read_settings(git: &Path, config: std::fs::File) -> Option<Vec<(String, String)>> {
-    use std::io::{Read, Write};
+    use std::io::Read;
     let mut bytes = Vec::new();
     config.take(1024 * 1024 + 1).read_to_end(&mut bytes).ok()?;
     if bytes.len() > 1024 * 1024 {
         return None;
     }
-    let mut child = std::process::Command::new(git)
-        .args(["config", "--no-includes", "--null", "--list", "--file"])
-        .arg("/dev/stdin")
-        .env_clear()
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut input = child.stdin.take()?;
-    // Drain output while feeding the bounded input: config --list may emit
-    // entries as it parses, so writing a full pipe first could deadlock.
-    let writer = std::thread::spawn(move || input.write_all(&bytes));
-    let out = child.wait_with_output().ok()?;
-    if writer.join().ok()?.is_err() || !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8(out.stdout).ok()?;
+    let text = String::from_utf8(config_output(
+        git,
+        &bytes,
+        std::time::Duration::from_secs(2),
+    )?)
+    .ok()?;
     Some(
         text.split('\0')
             .filter_map(|entry| {
@@ -342,6 +328,91 @@ fn read_settings(git: &Path, config: std::fs::File) -> Option<Vec<(String, Strin
             })
             .collect(),
     )
+}
+
+/// Git can repeat long subsection names for every entry. Bound the expanded
+/// output as well as the source, and keep both pipes nonblocking so neither
+/// a stalled reader nor a stalled writer can escape the preparation deadline.
+fn config_output(git: &Path, bytes: &[u8], timeout: std::time::Duration) -> Option<Vec<u8>> {
+    use nix::fcntl::{FcntlArg, OFlag, fcntl};
+    use std::io::{ErrorKind, Read, Write};
+    let deadline = std::time::Instant::now() + timeout;
+    let mut child = std::process::Command::new(git)
+        .args([
+            "config",
+            "--no-includes",
+            "--null",
+            "--list",
+            "--file",
+            "/dev/stdin",
+        ])
+        .env_clear()
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let result = (|| {
+        let mut input = child.stdin.take();
+        let mut output = child.stdout.take()?;
+        fcntl(input.as_ref()?, FcntlArg::F_SETFL(OFlag::O_NONBLOCK)).ok()?;
+        fcntl(&output, FcntlArg::F_SETFL(OFlag::O_NONBLOCK)).ok()?;
+        let mut sent = 0;
+        let mut collected = Vec::new();
+        let mut eof = false;
+        loop {
+            if std::time::Instant::now() >= deadline {
+                return None;
+            }
+            let mut progress = false;
+            if let Some(writer) = input.as_mut() {
+                match writer.write(&bytes[sent..]) {
+                    Ok(n) => {
+                        sent += n;
+                        progress = n > 0;
+                    }
+                    Err(e)
+                        if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
+                    Err(_) => return None,
+                }
+                if sent == bytes.len() {
+                    input.take();
+                }
+            }
+            let mut buffer = [0; 8192];
+            match output.read(&mut buffer) {
+                Ok(0) => eof = true,
+                Ok(n) => {
+                    if collected.len() + n > 2 * 1024 * 1024 {
+                        return None;
+                    }
+                    collected.extend_from_slice(&buffer[..n]);
+                    progress = true;
+                }
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
+                Err(_) => return None,
+            }
+            if let Some(status) = child.try_wait().ok()? {
+                if !status.success() {
+                    return None;
+                }
+                if eof {
+                    return (sent == bytes.len()).then_some(collected);
+                }
+            }
+            if !progress {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
+    })();
+    if result.is_none() {
+        let _ = child.kill();
+    }
+    // Always reap, including overflow, I/O failure, and deadline expiry.
+    let _ = child.wait();
+    result
 }
 
 /// Writes settings back in config syntax: `section.sub.name` becomes
@@ -552,6 +623,64 @@ mod tests {
             assert!(view.write_file(Path::new(name), b"truncated").is_none());
             assert_eq!(std::fs::read_to_string(&owner).unwrap(), "untouched");
         }
+    }
+
+    #[test]
+    fn parser_output_expansion_is_bounded() {
+        let config = format!(
+            "[remote \"{}\"]\n{}",
+            "x".repeat(16_384),
+            "url = x\n".repeat(1024)
+        );
+        assert!(config.len() < 1024 * 1024);
+        assert!(
+            config_output(
+                Path::new("/usr/bin/git"),
+                config.as_bytes(),
+                std::time::Duration::from_secs(2)
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn parser_deadline_kills_and_reaps_a_stalled_process() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let script = temp.path().join("parser");
+        let pidfile = temp.path().join("pid");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho $$ > '{}'\nexec /bin/sleep 30\n",
+                pidfile.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let started = std::time::Instant::now();
+        assert!(
+            config_output(
+                &script,
+                &vec![b'x'; 1024 * 1024],
+                std::time::Duration::from_secs(1)
+            )
+            .is_none()
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+        let pid: i32 = std::fs::read_to_string(pidfile)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // waitpid returns ECHILD only once our child has been reaped.
+        assert_eq!(
+            nix::sys::wait::waitpid(
+                nix::unistd::Pid::from_raw(pid),
+                Some(nix::sys::wait::WaitPidFlag::WNOHANG)
+            ),
+            Err(nix::errno::Errno::ECHILD)
+        );
     }
 
     #[test]
