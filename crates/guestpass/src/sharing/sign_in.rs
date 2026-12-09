@@ -67,9 +67,18 @@ pub(super) async fn target(home: &Path, hosts: &[String], key: Option<&str>) -> 
 
 /// Whether the server `host` offers host-bound sign-in, as ssh sees it
 /// before signing in: no key is offered, and the server must show a key
-/// `known_hosts` holds for it. `None` when it cannot be reached.
+/// `known_hosts` holds for it. `None` when that cannot be told.
+///
+/// ssh logs to a file of its own (`-E`), which holds only what it says
+/// about `host`: a jump host's ssh writes elsewhere.
 async fn offers_hostbound(home: &Path, host: &str) -> Option<bool> {
+    let dir = tempfile::Builder::new()
+        .prefix("guestpass-probe-")
+        .tempdir()
+        .ok()?;
+    let log = dir.path().join("ssh.log");
     let mut ssh = tokio::process::Command::new("ssh");
+    ssh.arg("-E").arg(&log);
     if super::servers::ssh_home().as_deref() != Some(home) {
         let config = home.join(".ssh").join("config");
         if config.is_file() {
@@ -100,19 +109,31 @@ async fn offers_hostbound(home: &Path, host: &str) -> Option<bool> {
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true)
         .output();
-    let out = tokio::time::timeout(std::time::Duration::from_secs(30), asked)
+    tokio::time::timeout(std::time::Duration::from_secs(30), asked)
         .await
         .ok()?
         .ok()?;
-    said_hostbound(&String::from_utf8_lossy(&out.stderr))
+    said_hostbound(&std::fs::read_to_string(&log).ok()?)
 }
 
-/// What `ssh -vv` said about host-bound sign-in, once it got as far as
-/// the server's list of extensions.
-fn said_hostbound(said: &str) -> Option<bool> {
-    if said.contains("publickey-hostbound@openssh.com") {
+/// What `ssh -vv` logged about host-bound sign-in. Only whole lines of
+/// ssh's own count, and only after it found the server's key in
+/// `known_hosts`: text a server sends before that, such as its banner,
+/// is logged after a prefix of ssh's and cannot pass for one of these.
+fn said_hostbound(log: &str) -> Option<bool> {
+    let lines: Vec<&str> = log.lines().map(str::trim_end).collect();
+    let verified = lines.iter().position(|line| {
+        line.starts_with("debug1: Host '") && line.contains("' is known and matches the ")
+    })?;
+    let after = &lines[verified + 1..];
+    if after.iter().any(|line| {
+        line.starts_with("debug1: kex_ext_info_check_ver: publickey-hostbound@openssh.com=")
+    }) {
         Some(true)
-    } else if said.contains("SSH2_MSG_EXT_INFO received") {
+    } else if after
+        .iter()
+        .any(|line| *line == "debug1: SSH2_MSG_EXT_INFO received")
+    {
         Some(false)
     } else {
         None
@@ -186,14 +207,26 @@ mod tests {
 
     #[test]
     fn host_bound_sign_in_is_read_from_what_ssh_says() {
-        let github = "debug1: SSH2_MSG_EXT_INFO received\ndebug1: kex_ext_info_check_ver: publickey-hostbound@openssh.com=<0>\n";
-        let gitlab = "debug1: SSH2_MSG_EXT_INFO received\ndebug1: kex_ext_info_check_ver: ping@openssh.com=<0>\n";
-        assert_eq!(said_hostbound(github), Some(true));
-        assert_eq!(said_hostbound(gitlab), Some(false));
+        let known = "debug1: Host 'github.com' is known and matches the ED25519 host key.\n";
+        let github = format!(
+            "{known}debug1: SSH2_MSG_EXT_INFO received\ndebug1: kex_ext_info_check_ver: publickey-hostbound@openssh.com=<0>\n"
+        );
+        let gitlab = format!(
+            "{known}debug1: SSH2_MSG_EXT_INFO received\ndebug1: kex_ext_info_check_ver: ping@openssh.com=<0>\n"
+        );
+        assert_eq!(said_hostbound(&github), Some(true));
+        assert_eq!(said_hostbound(&gitlab), Some(false));
         assert_eq!(
             said_hostbound("ssh: connect to host x port 22: Connection refused"),
             None
         );
+        // A server's banner can say anything; ssh logs it after a prefix of
+        // its own, before the key is checked. It tells nothing.
+        let banner = "debug1: kex_exchange_identification: banner line 0: debug1: SSH2_MSG_EXT_INFO received\ndebug1: kex_exchange_identification: banner line 1: debug1: Host 'x' is known and matches the ED25519 host key.\n";
+        assert_eq!(said_hostbound(banner), None);
+        // Nor does anything before the key was found in known_hosts.
+        let early = format!("debug1: SSH2_MSG_EXT_INFO received\n{known}");
+        assert_eq!(said_hostbound(&early), None);
     }
 
     #[test]

@@ -134,6 +134,10 @@ pub async fn run(args: SshAgent) -> Result<()> {
         recent: Default::default(),
     };
 
+    // A path that was named is held with the same lock standby takes, so
+    // that neither replaces the other's socket; the lock is kept until the
+    // socket is removed.
+    let mut named = None;
     let (socket, folder) = match args.socket {
         Some(path) => {
             // Absolute, so that a command that changes folder finds it.
@@ -141,11 +145,7 @@ pub async fn run(args: SshAgent) -> Result<()> {
                 true => path,
                 false => std::env::current_dir()?.join(path),
             };
-            ensure!(
-                !path.exists(),
-                "{} already exists: remove it, or name another path",
-                path.display()
-            );
+            named = Some(listen_at(&path)?);
             (path, None)
         }
         None => {
@@ -156,7 +156,10 @@ pub async fn run(args: SshAgent) -> Result<()> {
             (folder.path().join("agent.sock"), Some(folder))
         }
     };
-    let listener = bind(&socket)?;
+    let (listener, lock) = match named {
+        Some((listener, lock)) => (listener, Some(lock)),
+        None => (bind(&socket)?, None),
+    };
     match sign_in_keys(&guest).await {
         Ok(keys) if keys.is_empty() => eprintln!(
             "This guestpass offers no SSH sign-ins yet: ssh will find no key here until its owner offers some."
@@ -219,6 +222,7 @@ pub async fn run(args: SshAgent) -> Result<()> {
     if folder.is_none() {
         let _ = std::fs::remove_file(&socket);
     }
+    drop(lock);
     drop(folder);
     guest.endpoint.close().await;
     if let Some(code) = outcome {
