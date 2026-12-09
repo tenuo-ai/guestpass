@@ -8,6 +8,7 @@ use super::servers::{self, ServerCommand};
 use super::trust;
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Subcommand};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -24,31 +25,71 @@ pub struct Recipe {
     pub questions: &'static [(&'static str, &'static str)],
 }
 
-pub const RECIPES: [Recipe; 1] = [Recipe {
-    id: "servers",
-    version: 1,
-    title: "Check and fix my servers",
-    does: "Your agent can read logs and status on your servers and restart what you list. Restarts wait for your OK.",
-    never: "No shell. Your SSH key stays on this machine. Every call is in the record.",
-    questions: &[
-        (
-            "servers",
-            "SSH hosts, comma-separated (Host names from ~/.ssh/config, or host names)",
-        ),
-        (
-            "commands",
-            "commands to offer, comma-separated (default: status,processes,logs,service_status)",
-        ),
-        (
-            "units.HOST / containers.HOST",
-            "systemd units or Docker containers the commands may name, per server (asked with what is running there)",
-        ),
-        (
-            "approve",
-            "where calls that wait are answered: telegram or terminal (default: Telegram when linked)",
-        ),
-    ],
-}];
+pub const RECIPES: [Recipe; 3] = [
+    Recipe {
+        id: "servers",
+        version: 1,
+        title: "Check and fix my servers",
+        does: "Your agent can read logs and status on your servers and restart what you list. Restarts wait for your OK.",
+        never: "No shell. Your SSH key stays on this machine. Every call is in the record.",
+        questions: &[
+            (
+                "servers",
+                "SSH hosts, comma-separated (Host names from ~/.ssh/config, or host names)",
+            ),
+            (
+                "commands",
+                "commands to offer, comma-separated (default: status,processes,logs,service_status)",
+            ),
+            (
+                "units.HOST / containers.HOST",
+                "systemd units or Docker containers the commands may name, per server (asked with what is running there)",
+            ),
+            (
+                "approve",
+                "where calls that wait are answered: telegram or terminal (default: Telegram when linked)",
+            ),
+        ],
+    },
+    Recipe {
+        id: "postgres-readonly",
+        version: 1,
+        title: "Staging database, read-only",
+        does: "Your agent can look at the schema and run read-only queries you approve one at a time.",
+        never: "No writes through this tool. Every query waits for your OK. The password stays on this machine.",
+        questions: &[
+            ("host", "database host"),
+            ("port", "port (default 5432)"),
+            ("database", "database name"),
+            (
+                "user",
+                "a role made for reading (superusers and BYPASSRLS roles are refused)",
+            ),
+            (
+                "password-file",
+                "a file only you can read that holds the role's password",
+            ),
+        ],
+    },
+    Recipe {
+        id: "k8s-readonly",
+        version: 1,
+        title: "Kubernetes, read-only, one deployment",
+        does: "Your agent can see one deployment's status and events in one namespace.",
+        never: "No Secrets, no exec, no changes. The cluster token stays on this machine.",
+        questions: &[
+            ("namespace", "namespace"),
+            ("deployment", "deployment"),
+            ("api-server", "API server URL (https://...)"),
+            (
+                "token-file",
+                "file holding a read-only service-account token",
+            ),
+            ("ca-file", "cluster CA file (empty to use the system roots)"),
+            ("logs", "offer bounded pod logs too? yes or no (default no)"),
+        ],
+    },
+];
 
 /// What a command may name on a server.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -307,8 +348,12 @@ fn list(value: &str) -> Vec<String> {
 /// What a recipe produces before anything is written.
 pub(super) struct Plan {
     servers: Vec<ServerCommand>,
+    /// For a recipe over tool servers: the upstreams file's `mcpServers`.
+    upstreams: Option<Value>,
     /// Lines for the review screen.
     review: Vec<String>,
+    /// Whether some tool waits for the owner at each call.
+    asks: bool,
 }
 
 /// Where the owner answers calls that wait.
@@ -413,9 +458,11 @@ fn make(
     let mut answers = Answers { set, ask, look };
     let mut plan = match recipe.id {
         "servers" => servers_plan(home, &mut answers)?,
+        "postgres-readonly" => postgres(&mut answers)?,
+        "k8s-readonly" => kubernetes(&mut answers)?,
         _ => bail!(unknown(recipe.id)),
     };
-    let approve = match plan.servers.iter().any(|c| c.ask) {
+    let approve = match plan.asks {
         true => Some(approval(home, &args.name, &mut answers)?),
         false => {
             answers.given("approve");
@@ -446,6 +493,16 @@ fn make(
         return Ok(None);
     }
 
+    let upstreams = match &plan.upstreams {
+        Some(servers) => Some(write_private(
+            &trust::store_dir(home)?,
+            "upstreams",
+            &args.name,
+            &json!({ "mcpServers": servers }),
+            args.replace,
+        )?),
+        None => None,
+    };
     let telegram = matches!(approve, Some(Approve::Telegram));
     let control_file = match approve {
         Some(Approve::Terminal(path)) => {
@@ -463,6 +520,7 @@ fn make(
         project_path: Some(cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf())),
         no_auto: true,
         servers: plan.servers,
+        upstreams,
         telegram,
         control_file,
         from: Some(RecipeRef {
@@ -477,6 +535,62 @@ fn make(
         Some(&args.name),
         spec,
     )?))
+}
+
+/// Writes `~/.guestpass/FOLDER/NAME.json`, readable only by its owner.
+fn write_private(
+    base: &Path,
+    folder: &str,
+    name: &str,
+    content: &Value,
+    replace: bool,
+) -> Result<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let dir = base.join(folder);
+    match std::fs::symlink_metadata(&dir) {
+        Ok(meta) => ensure!(
+            meta.is_dir(),
+            "{} must be a folder, not a link",
+            dir.display()
+        ),
+        Err(_) => std::fs::DirBuilder::new().mode(0o700).create(&dir)?,
+    }
+    let path = dir.join(format!("{name}.json"));
+    ensure!(
+        replace || std::fs::symlink_metadata(&path).is_err(),
+        "{} exists; add --replace to overwrite it",
+        path.display()
+    );
+    let tmp = dir.join(format!(
+        ".{name}.{}.tmp",
+        guestpass_session::room::random_id()
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    let mut text = serde_json::to_string_pretty(content)?;
+    text.push('\n');
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&tmp, &path)?;
+    Ok(path)
+}
+
+/// The command upstream servers start: `guestpass` when it is on PATH, so
+/// an upgrade keeps working, else this program.
+fn program() -> String {
+    let on_path = std::env::var_os("PATH").is_some_and(|paths| {
+        std::env::split_paths(&paths).any(|dir| dir.join("guestpass").is_file())
+    });
+    if on_path {
+        return "guestpass".into();
+    }
+    std::env::current_exe()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "guestpass".into())
 }
 
 /// `Host` names in `~/.ssh/config` that name one machine (no patterns).
@@ -695,9 +809,153 @@ fn servers_plan(home: &Path, answers: &mut Answers) -> Result<Plan> {
             "restart and reboot use `sudo -n`: they work only where the server's sudoers allows that command without a password.".into(),
         );
     }
+    let asks = commands.iter().any(|c| c.ask);
     Ok(Plan {
         servers: commands,
+        upstreams: None,
         review,
+        asks,
+    })
+}
+
+/// A file that exists and only its owner can read.
+fn private_file(path: &str, what: &str) -> Result<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let path = PathBuf::from(path);
+    let path = path
+        .canonicalize()
+        .with_context(|| format!("{what} {} does not exist", path.display()))?;
+    let meta = std::fs::metadata(&path)?;
+    ensure!(
+        meta.is_file() && meta.mode() & 0o077 == 0,
+        "{what} {} must be a file only you can read (chmod 600)",
+        path.display()
+    );
+    Ok(path)
+}
+
+fn plain(value: &str, what: &str) -> Result<String> {
+    ensure!(
+        !value.is_empty()
+            && value.len() <= 255
+            && !value.starts_with('-')
+            && !value.chars().any(|c| c.is_whitespace() || c.is_control()),
+        "{what} must be 1..255 characters, without spaces, and not start with '-'"
+    );
+    Ok(value.to_string())
+}
+
+fn postgres(answers: &mut Answers) -> Result<Plan> {
+    let host = plain(&answers.get("host", "Database host", None)?, "host")?;
+    let port: u16 = answers
+        .get("port", "Port", Some("5432"))?
+        .parse()
+        .context("port must be a number")?;
+    let database = plain(&answers.get("database", "Database", None)?, "database")?;
+    let user = plain(
+        &answers.get("user", "Role made for reading (not a superuser)", None)?,
+        "role",
+    )?;
+    let password = private_file(
+        &answers.get(
+            "password-file",
+            "File only you can read, holding the role's password",
+            None,
+        )?,
+        "password file",
+    )?;
+    let review = vec![
+        "The agent gets these tools:".to_string(),
+        format!("  postgres_schema              columns of the tables {user} can see in {database}"),
+        "  postgres_query               one read-only query, bounded rows and time  waits for your OK".into(),
+        String::new(),
+        format!("Connects to {host}:{port} as {user}; what the role can read is set by its grants. See docs/postgres-support.md for a reader role."),
+    ];
+    Ok(Plan {
+        upstreams: Some(json!({"postgres": {
+            "command": program(),
+            "args": [
+                "postgres-tools",
+                "--host", host,
+                "--port", port.to_string(),
+                "--database", database,
+                "--user", user,
+                "--password-file", password.to_string_lossy(),
+            ],
+            "ask": ["postgres_query"],
+        }})),
+        servers: vec![],
+        review,
+        asks: true,
+    })
+}
+
+fn kubernetes(answers: &mut Answers) -> Result<Plan> {
+    let namespace = answers.get("namespace", "Namespace", None)?;
+    super::kubernetes::name(&namespace)?;
+    let deployment = answers.get("deployment", "Deployment", None)?;
+    super::kubernetes::name(&deployment)?;
+    let api = answers.get("api-server", "API server URL", None)?;
+    let url = reqwest::Url::parse(&api).context("the API server must be a URL")?;
+    ensure!(url.scheme() == "https", "the API server must use https");
+    let token = private_file(
+        &answers.get(
+            "token-file",
+            "File holding a read-only service-account token",
+            None,
+        )?,
+        "token file",
+    )?;
+    let ca = answers.get(
+        "ca-file",
+        "Cluster CA file (empty to use the system roots)",
+        Some(""),
+    )?;
+    let logs = match answers
+        .get("logs", "Offer bounded pod logs too? (yes/no)", Some("no"))?
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "yes" | "y" => true,
+        "no" | "n" => false,
+        other => bail!("logs takes yes or no, not \"{other}\""),
+    };
+    let mut args = vec![
+        "k8s-tools".to_string(),
+        "--namespace".into(),
+        namespace.clone(),
+        "--deployment".into(),
+        deployment.clone(),
+        "--api-server".into(),
+        api,
+        "--token-file".into(),
+        token.to_string_lossy().into_owned(),
+    ];
+    if !ca.is_empty() {
+        let ca = PathBuf::from(&ca)
+            .canonicalize()
+            .with_context(|| format!("CA file {ca} does not exist"))?;
+        args.push("--ca-file".into());
+        args.push(ca.to_string_lossy().into_owned());
+    }
+    let mut tools = vec!["k8s_list", "k8s_get", "k8s_events"];
+    if logs {
+        args.push("--allow-logs".into());
+        tools.push("k8s_pod_logs");
+    }
+    let review = vec![
+        "The agent gets these tools:".to_string(),
+        format!("  {}", tools.join(", ")),
+        String::new(),
+        format!(
+            "Deployment {deployment} in namespace {namespace}; what the token can read is set by its RBAC role."
+        ),
+    ];
+    Ok(Plan {
+        upstreams: Some(json!({"k8s": {"command": program(), "args": args, "tools": tools}})),
+        servers: vec![],
+        review,
+        asks: false,
     })
 }
 
@@ -904,6 +1162,119 @@ mod tests {
         );
         let (_, spec) = presets::load_preset(&home, &cwd, Some("ops")).unwrap();
         assert_eq!(spec.servers.len(), 1);
+    }
+
+    fn from(name: &str, recipe: &str, set: &[&str]) -> NewArgs {
+        NewArgs {
+            from: recipe.into(),
+            ..args(name, set)
+        }
+    }
+
+    #[test]
+    fn postgres_recipe_needs_a_private_password_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, home, cwd) = home();
+        let password = dir.path().join("pw");
+        std::fs::write(&password, "secret\n").unwrap();
+        std::fs::set_permissions(&password, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let file = format!("password-file={}", password.display());
+        let set = [
+            "approve=terminal",
+            "host=db.internal",
+            "database=app",
+            "user=reader",
+            file.as_str(),
+        ];
+        assert!(
+            make(
+                &home,
+                &cwd,
+                &from("db", "postgres-readonly", &set),
+                None,
+                None,
+                |_| Ok(true)
+            )
+            .is_err()
+        );
+        std::fs::set_permissions(&password, std::fs::Permissions::from_mode(0o600)).unwrap();
+        make(
+            &home,
+            &cwd,
+            &from("db", "postgres-readonly", &set),
+            None,
+            None,
+            |_| Ok(true),
+        )
+        .unwrap();
+        let upstreams: Value = serde_json::from_slice(
+            &std::fs::read(home.join(".guestpass/upstreams/db.json")).unwrap(),
+        )
+        .unwrap();
+        let entry = &upstreams["mcpServers"]["postgres"];
+        assert_eq!(entry["ask"], json!(["postgres_query"]));
+        assert_eq!(entry["args"][2], "db.internal");
+        assert!(!upstreams.to_string().contains("secret"));
+    }
+
+    #[test]
+    fn kubernetes_recipe_checks_names_and_scheme() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, home, cwd) = home();
+        let token = dir.path().join("token");
+        std::fs::write(&token, "t").unwrap();
+        std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let file = format!("token-file={}", token.display());
+        let good = [
+            "namespace=staging",
+            "deployment=api",
+            "api-server=https://k8s.example.com:6443",
+            file.as_str(),
+            "logs=yes",
+        ];
+        make(
+            &home,
+            &cwd,
+            &from("k", "k8s-readonly", &good),
+            None,
+            None,
+            |_| Ok(true),
+        )
+        .unwrap();
+        let upstreams: Value = serde_json::from_slice(
+            &std::fs::read(home.join(".guestpass/upstreams/k.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            upstreams["mcpServers"]["k8s"]["tools"],
+            json!(["k8s_list", "k8s_get", "k8s_events", "k8s_pod_logs"])
+        );
+        let mut http = good;
+        http[2] = "api-server=http://k8s.example.com";
+        assert!(
+            make(
+                &home,
+                &cwd,
+                &from("k2", "k8s-readonly", &http),
+                None,
+                None,
+                |_| Ok(true)
+            )
+            .is_err()
+        );
+        let mut bad_ns = good;
+        bad_ns[0] = "namespace=Staging;x";
+        assert!(
+            make(
+                &home,
+                &cwd,
+                &from("k3", "k8s-readonly", &bad_ns),
+                None,
+                None,
+                |_| Ok(true)
+            )
+            .is_err()
+        );
     }
 
     #[test]
