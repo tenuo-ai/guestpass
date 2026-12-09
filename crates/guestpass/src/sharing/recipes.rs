@@ -8,6 +8,7 @@ use super::servers::{self, ServerCommand};
 use super::trust;
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Subcommand};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -24,31 +25,71 @@ pub struct Recipe {
     pub questions: &'static [(&'static str, &'static str)],
 }
 
-pub const RECIPES: [Recipe; 1] = [Recipe {
-    id: "servers",
-    version: 1,
-    title: "Check and fix my servers",
-    does: "Your agent can read logs and status on your servers and restart what you list. Restarts wait for your OK.",
-    never: "No shell. Your SSH key stays on this machine. Every call is in the record.",
-    questions: &[
-        (
-            "servers",
-            "SSH hosts, comma-separated (Host names from ~/.ssh/config, or host names)",
-        ),
-        (
-            "commands",
-            "commands to offer, comma-separated (default: status,processes,logs,service_status)",
-        ),
-        (
-            "units.HOST / containers.HOST",
-            "systemd units or Docker containers the commands may name, per server (asked with what is running there)",
-        ),
-        (
-            "approve",
-            "where calls that wait are answered: telegram or terminal (default: Telegram when linked)",
-        ),
-    ],
-}];
+pub const RECIPES: [Recipe; 3] = [
+    Recipe {
+        id: "servers",
+        version: 1,
+        title: "Check and fix my servers",
+        does: "Your agent can read logs and status on your servers and restart what you list. Restarts wait for your OK.",
+        never: "No shell. Your SSH key stays on this machine. Every call is in the record.",
+        questions: &[
+            (
+                "servers",
+                "SSH hosts, comma-separated (Host names from ~/.ssh/config, or host names)",
+            ),
+            (
+                "commands",
+                "commands to offer, comma-separated (default: status,processes,logs,service_status)",
+            ),
+            (
+                "units.HOST / containers.HOST",
+                "systemd units or Docker containers the commands may name, per server (asked with what is running there)",
+            ),
+            (
+                "approve",
+                "where calls that wait are answered: telegram or terminal (default: Telegram when linked)",
+            ),
+        ],
+    },
+    Recipe {
+        id: "postgres-readonly",
+        version: 1,
+        title: "Staging database, read-only",
+        does: "Your agent can look at the schema and run read-only queries you approve one at a time.",
+        never: "No writes through this tool. Every query waits for your OK. The password stays on this machine.",
+        questions: &[
+            ("host", "database host"),
+            ("port", "port (default 5432)"),
+            ("database", "database name"),
+            (
+                "user",
+                "a role made for reading (superusers and BYPASSRLS roles are refused)",
+            ),
+            (
+                "password-file",
+                "a file only you can read that holds the role's password",
+            ),
+        ],
+    },
+    Recipe {
+        id: "k8s-readonly",
+        version: 1,
+        title: "Kubernetes, read-only, one deployment",
+        does: "Your agent can see one deployment's status and events in one namespace.",
+        never: "No Secrets, no exec, no changes. The cluster token stays on this machine.",
+        questions: &[
+            ("namespace", "namespace"),
+            ("deployment", "deployment"),
+            ("api-server", "API server URL (https://...)"),
+            (
+                "token-file",
+                "file holding a read-only service-account token",
+            ),
+            ("ca-file", "cluster CA file (PEM)"),
+            ("logs", "offer bounded pod logs too? yes or no (default no)"),
+        ],
+    },
+];
 
 /// What a command may name on a server.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -307,8 +348,12 @@ fn list(value: &str) -> Vec<String> {
 /// What a recipe produces before anything is written.
 pub(super) struct Plan {
     servers: Vec<ServerCommand>,
+    /// For a recipe over tool servers: the upstreams file's `mcpServers`.
+    upstreams: Option<Value>,
     /// Lines for the review screen.
     review: Vec<String>,
+    /// Whether some tool waits for the owner at each call.
+    asks: bool,
 }
 
 /// Where the owner answers calls that wait.
@@ -394,8 +439,11 @@ fn make(
     review: impl FnOnce(&[String]) -> Result<bool>,
 ) -> Result<Option<String>> {
     let recipe = find(&args.from).with_context(|| unknown(&args.from))?;
+    // The name is checked whether or not it may replace a preset: it also
+    // names the files a recipe writes.
+    let exists = presets::named_exists(home, &args.name)?;
     ensure!(
-        args.replace || !presets::named_exists(home, &args.name)?,
+        args.replace || !exists,
         "a preset named \"{}\" exists; choose another name or add --replace",
         args.name
     );
@@ -413,9 +461,11 @@ fn make(
     let mut answers = Answers { set, ask, look };
     let mut plan = match recipe.id {
         "servers" => servers_plan(home, &mut answers)?,
+        "postgres-readonly" => postgres(&mut answers)?,
+        "k8s-readonly" => kubernetes(&mut answers)?,
         _ => bail!(unknown(recipe.id)),
     };
-    let approve = match plan.servers.iter().any(|c| c.ask) {
+    let approve = match plan.asks {
         true => Some(approval(home, &args.name, &mut answers)?),
         false => {
             answers.given("approve");
@@ -446,6 +496,20 @@ fn make(
         return Ok(None);
     }
 
+    // A file of its own for each preset made: replacing or removing a
+    // preset never touches another's, and its name is the preset's as
+    // saved.
+    let name = args.name.trim();
+    let upstreams = match &plan.upstreams {
+        Some(servers) => Some(write_private(
+            &trust::store_dir(home)?,
+            "upstreams",
+            &format!("{name}-{}", &guestpass_session::room::random_id()[..8]),
+            &json!({ "mcpServers": servers }),
+            false,
+        )?),
+        None => None,
+    };
     let telegram = matches!(approve, Some(Approve::Telegram));
     let control_file = match approve {
         Some(Approve::Terminal(path)) => {
@@ -463,6 +527,7 @@ fn make(
         project_path: Some(cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf())),
         no_auto: true,
         servers: plan.servers,
+        upstreams,
         telegram,
         control_file,
         from: Some(RecipeRef {
@@ -471,13 +536,90 @@ fn make(
         }),
         ..Default::default()
     };
-    Ok(Some(presets::save_preset_as(
-        home,
-        cwd,
-        Some(&args.name),
-        spec,
-        args.replace,
-    )?))
+    let written = spec.upstreams.clone();
+    match presets::save_preset_as(home, cwd, Some(name), spec, args.replace) {
+        Ok(label) => Ok(Some(label)),
+        // Not saved: the file made for it goes, so nothing is left behind.
+        Err(error) => {
+            if let Some(path) = written {
+                let _ = std::fs::remove_file(path);
+            }
+            Err(error)
+        }
+    }
+}
+
+/// Writes `~/.guestpass/FOLDER/NAME.json`, readable only by its owner.
+fn write_private(
+    base: &Path,
+    folder: &str,
+    name: &str,
+    content: &Value,
+    replace: bool,
+) -> Result<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    ensure!(
+        !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\']),
+        "\"{name}\" cannot name a file"
+    );
+    let dir = base.join(folder);
+    match std::fs::symlink_metadata(&dir) {
+        Ok(meta) => ensure!(
+            meta.is_dir(),
+            "{} must be a folder, not a link",
+            dir.display()
+        ),
+        Err(_) => std::fs::DirBuilder::new().mode(0o700).create(&dir)?,
+    }
+    let path = dir.join(format!("{name}.json"));
+    ensure!(
+        replace || std::fs::symlink_metadata(&path).is_err(),
+        "{} exists; add --replace to overwrite it",
+        path.display()
+    );
+    let tmp = dir.join(format!(
+        ".{name}.{}.tmp",
+        guestpass_session::room::random_id()
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    let mut text = serde_json::to_string_pretty(content)?;
+    text.push('\n');
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    if replace {
+        std::fs::rename(&tmp, &path)?;
+    } else {
+        // A link fails if the name is taken, even by a file written a
+        // moment ago by another command: nothing is overwritten.
+        let linked = std::fs::hard_link(&tmp, &path);
+        let _ = std::fs::remove_file(&tmp);
+        match linked {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                bail!("{} exists; add --replace to overwrite it", path.display())
+            }
+            other => other?,
+        }
+    }
+    Ok(path)
+}
+
+/// The command upstream servers start: `guestpass` when it is on PATH, so
+/// an upgrade keeps working, else this program.
+fn program() -> String {
+    let on_path = std::env::var_os("PATH").is_some_and(|paths| {
+        std::env::split_paths(&paths).any(|dir| dir.join("guestpass").is_file())
+    });
+    if on_path {
+        return "guestpass".into();
+    }
+    std::env::current_exe()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "guestpass".into())
 }
 
 /// `Host` names in `~/.ssh/config` that name one machine (no patterns).
@@ -696,9 +838,155 @@ fn servers_plan(home: &Path, answers: &mut Answers) -> Result<Plan> {
             "restart and reboot use `sudo -n`: they work only where the server's sudoers allows that command without a password.".into(),
         );
     }
+    let asks = commands.iter().any(|c| c.ask);
     Ok(Plan {
         servers: commands,
+        upstreams: None,
         review,
+        asks,
+    })
+}
+
+/// A file that exists and only its owner can read.
+/// `path` made absolute, without following links: a link such as a
+/// rotated token's is kept, so each read finds what it points to then.
+fn absolute(path: &str) -> Result<PathBuf> {
+    let path = PathBuf::from(path);
+    Ok(match path.is_absolute() {
+        true => path,
+        false => std::env::current_dir()?.join(path),
+    })
+}
+
+fn private_file(path: &str, what: &str) -> Result<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let path = absolute(path)?;
+    let meta = std::fs::metadata(&path)
+        .with_context(|| format!("{what} {} does not exist", path.display()))?;
+    ensure!(
+        meta.is_file() && meta.mode() & 0o077 == 0,
+        "{what} {} must be a file only you can read (chmod 600)",
+        path.display()
+    );
+    Ok(path)
+}
+
+fn plain(value: &str, what: &str) -> Result<String> {
+    ensure!(
+        !value.is_empty()
+            && value.len() <= 255
+            && !value.starts_with('-')
+            && !value.chars().any(|c| c.is_whitespace() || c.is_control()),
+        "{what} must be 1..255 characters, without spaces, and not start with '-'"
+    );
+    Ok(value.to_string())
+}
+
+fn postgres(answers: &mut Answers) -> Result<Plan> {
+    let host = plain(&answers.get("host", "Database host", None)?, "host")?;
+    let port: u16 = answers
+        .get("port", "Port", Some("5432"))?
+        .parse()
+        .context("port must be a number")?;
+    let database = plain(&answers.get("database", "Database", None)?, "database")?;
+    let user = plain(
+        &answers.get("user", "Role made for reading (not a superuser)", None)?,
+        "role",
+    )?;
+    super::postgres::settings(&host, port, &database, &user)?;
+    // Checked as the connector will read it: no link, no other name for
+    // the file, and private.
+    let password = absolute(&answers.get(
+        "password-file",
+        "File only you can read, holding the role's password",
+        None,
+    )?)?;
+    super::postgres::password_file(&password)?;
+    let review = vec![
+        "The agent gets these tools:".to_string(),
+        format!("  postgres_schema              columns of the tables {user} can see in {database}"),
+        "  postgres_query               one read-only query, bounded rows and time  waits for your OK".into(),
+        String::new(),
+        format!("Connects to {host}:{port} as {user}; what the role can read is set by its grants. See docs/postgres-support.md for a reader role."),
+    ];
+    Ok(Plan {
+        upstreams: Some(json!({"postgres": {
+            "command": program(),
+            "args": [
+                "postgres-tools",
+                "--host", host,
+                "--port", port.to_string(),
+                "--database", database,
+                "--user", user,
+                "--password-file", password.to_string_lossy(),
+            ],
+            "ask": ["postgres_query"],
+        }})),
+        servers: vec![],
+        review,
+        asks: true,
+    })
+}
+
+fn kubernetes(answers: &mut Answers) -> Result<Plan> {
+    let namespace = answers.get("namespace", "Namespace", None)?;
+    super::kubernetes::namespace(&namespace)?;
+    let deployment = answers.get("deployment", "Deployment", None)?;
+    super::kubernetes::name(&deployment)?;
+    let api = answers.get("api-server", "API server URL", None)?;
+    let url = super::kubernetes::api_origin(&api)?;
+    ensure!(url.scheme() == "https", "the API server must use https");
+    let token = private_file(
+        &answers.get(
+            "token-file",
+            "File holding a read-only service-account token",
+            None,
+        )?,
+        "token file",
+    )?;
+    let ca = answers.get("ca-file", "Cluster CA file (PEM)", None)?;
+    let logs = match answers
+        .get("logs", "Offer bounded pod logs too? (yes/no)", Some("no"))?
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "yes" | "y" => true,
+        "no" | "n" => false,
+        other => bail!("logs takes yes or no, not \"{other}\""),
+    };
+    let mut args = vec![
+        "k8s-tools".to_string(),
+        "--namespace".into(),
+        namespace.clone(),
+        "--deployment".into(),
+        deployment.clone(),
+        "--api-server".into(),
+        api,
+        "--token-file".into(),
+        token.to_string_lossy().into_owned(),
+    ];
+    let ca = absolute(&ca)?;
+    ensure!(ca.is_file(), "CA file {} does not exist", ca.display());
+    args.push("--ca-file".into());
+    args.push(ca.to_string_lossy().into_owned());
+    let mut tools = vec!["k8s_list", "k8s_get", "k8s_events"];
+    if logs {
+        args.push("--allow-logs".into());
+        tools.push("k8s_pod_logs");
+    }
+    let review = vec![
+        "The agent gets these tools:".to_string(),
+        format!("  {}", tools.join(", ")),
+        String::new(),
+        format!(
+            "Deployment {deployment} in namespace {namespace}; what the token can read is set by its RBAC role."
+        ),
+    ];
+    Ok(Plan {
+        upstreams: Some(json!({"k8s": {"command": program(), "args": args, "tools": tools}})),
+        servers: vec![],
+        review,
+        asks: false,
     })
 }
 
@@ -905,6 +1193,263 @@ mod tests {
         );
         let (_, spec) = presets::load_preset(&home, &cwd, Some("ops")).unwrap();
         assert_eq!(spec.servers.len(), 1);
+    }
+
+    /// The upstreams file of the saved preset `name`.
+    fn upstreams_of(home: &Path, cwd: &Path, name: &str) -> Value {
+        let path = presets::load_preset(home, cwd, Some(name))
+            .unwrap()
+            .1
+            .upstreams
+            .unwrap();
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    fn from(name: &str, recipe: &str, set: &[&str]) -> NewArgs {
+        NewArgs {
+            from: recipe.into(),
+            ..args(name, set)
+        }
+    }
+
+    #[test]
+    fn postgres_recipe_needs_a_private_password_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, home, cwd) = home();
+        let password = dir.path().join("pw");
+        std::fs::write(&password, "secret\n").unwrap();
+        std::fs::set_permissions(&password, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let file = format!("password-file={}", password.display());
+        let set = [
+            "approve=terminal",
+            "host=db.internal",
+            "database=app",
+            "user=reader",
+            file.as_str(),
+        ];
+        assert!(
+            make(
+                &home,
+                &cwd,
+                &from("db", "postgres-readonly", &set),
+                None,
+                None,
+                |_| Ok(true)
+            )
+            .is_err()
+        );
+        std::fs::set_permissions(&password, std::fs::Permissions::from_mode(0o600)).unwrap();
+        make(
+            &home,
+            &cwd,
+            &from("db", "postgres-readonly", &set),
+            None,
+            None,
+            |_| Ok(true),
+        )
+        .unwrap();
+        let upstreams = upstreams_of(&home, &cwd, "db");
+        let entry = &upstreams["mcpServers"]["postgres"];
+        assert_eq!(entry["ask"], json!(["postgres_query"]));
+        assert_eq!(entry["args"][2], "db.internal");
+        assert!(!upstreams.to_string().contains("secret"));
+        // The connector's own checks: a link to the file, a port of 0, a
+        // socket path or several hosts are refused before saving.
+        let link = dir.path().join("pw-link");
+        std::os::unix::fs::symlink(&password, &link).unwrap();
+        let linked = format!("password-file={}", link.display());
+        for (index, value) in [
+            (4, linked.as_str()),
+            (1, "host=/tmp/socket"),
+            (1, "host=a,b"),
+        ] {
+            let mut bad = set;
+            bad[index] = value;
+            assert!(
+                make(
+                    &home,
+                    &cwd,
+                    &from("db2", "postgres-readonly", &bad),
+                    None,
+                    None,
+                    |_| Ok(true)
+                )
+                .is_err(),
+                "{value}"
+            );
+        }
+        let mut port = set.to_vec();
+        port.push("port=0");
+        assert!(
+            make(
+                &home,
+                &cwd,
+                &from("db3", "postgres-readonly", &port),
+                None,
+                None,
+                |_| Ok(true)
+            )
+            .is_err()
+        );
+        // A file a recipe wrote is never overwritten.
+        let base = home.join(".guestpass");
+        write_private(&base, "upstreams", "taken", &json!({"a": 1}), false).unwrap();
+        assert!(write_private(&base, "upstreams", "taken", &json!({}), false).is_err());
+        assert!(
+            std::fs::read_to_string(base.join("upstreams/taken.json"))
+                .unwrap()
+                .contains("\"a\"")
+        );
+        // Each preset has its own file, named as the preset is saved; a
+        // replaced preset's file goes, and a refused save leaves none.
+        let first = presets::load_preset(&home, &cwd, Some("db"))
+            .unwrap()
+            .1
+            .upstreams
+            .unwrap();
+        assert!(
+            first
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("db-")
+        );
+        let mut again = from(" db ", "postgres-readonly", &set);
+        again.replace = true;
+        make(&home, &cwd, &again, None, None, |_| Ok(true)).unwrap();
+        let second = presets::load_preset(&home, &cwd, Some("db"))
+            .unwrap()
+            .1
+            .upstreams
+            .unwrap();
+        assert_ne!(first, second);
+        assert!(!first.exists() && second.exists());
+        let files = || std::fs::read_dir(base.join("upstreams")).unwrap().count();
+        let before = files();
+        assert!(
+            make(
+                &home,
+                &cwd,
+                &from("db", "postgres-readonly", &set),
+                None,
+                None,
+                |_| Ok(true)
+            )
+            .is_err()
+        );
+        assert_eq!(files(), before);
+    }
+
+    #[test]
+    fn kubernetes_recipe_checks_names_and_scheme() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, home, cwd) = home();
+        let token = dir.path().join("token");
+        std::fs::write(&token, "t").unwrap();
+        std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
+        // The token is a link, as a projected token is: the link is kept.
+        let link = dir.path().join("token-link");
+        std::os::unix::fs::symlink(&token, &link).unwrap();
+        let file = format!("token-file={}", link.display());
+        let ca = dir.path().join("ca.crt");
+        std::fs::write(&ca, "pem").unwrap();
+        let ca = format!("ca-file={}", ca.display());
+        let good = [
+            "namespace=staging",
+            "deployment=api",
+            "api-server=https://k8s.example.com:6443",
+            file.as_str(),
+            "logs=yes",
+            ca.as_str(),
+        ];
+        make(
+            &home,
+            &cwd,
+            &from("k", "k8s-readonly", &good),
+            None,
+            None,
+            |_| Ok(true),
+        )
+        .unwrap();
+        let upstreams = upstreams_of(&home, &cwd, "k");
+        assert_eq!(
+            upstreams["mcpServers"]["k8s"]["tools"],
+            json!(["k8s_list", "k8s_get", "k8s_events", "k8s_pod_logs"])
+        );
+        let args = upstreams["mcpServers"]["k8s"]["args"].to_string();
+        assert!(args.contains("token-link"), "{args}");
+        // Each of these is refused before anything is written.
+        for (index, value) in [
+            (0, "namespace=staging.api"),
+            (
+                0,
+                "namespace=a234567890123456789012345678901234567890123456789012345678901234",
+            ),
+            (2, "api-server=https://k8s.example.com/api"),
+            (2, "api-server=https://user:pw@k8s.example.com"),
+            (2, "api-server=https://k8s.example.com/?x=1"),
+        ] {
+            let mut bad = good;
+            bad[index] = value;
+            assert!(
+                make(
+                    &home,
+                    &cwd,
+                    &from("kb", "k8s-readonly", &bad),
+                    None,
+                    None,
+                    |_| Ok(true)
+                )
+                .is_err(),
+                "{value}"
+            );
+        }
+        let mut no_ca = good.to_vec();
+        no_ca.pop();
+        assert!(
+            make(
+                &home,
+                &cwd,
+                &from("kc", "k8s-readonly", &no_ca),
+                None,
+                None,
+                |_| Ok(true)
+            )
+            .is_err()
+        );
+        // A name that is not a preset name writes nothing, even with
+        // --replace.
+        let mut traversal = from("./../presets", "k8s-readonly", &good);
+        traversal.replace = true;
+        assert!(make(&home, &cwd, &traversal, None, None, |_| Ok(true)).is_err());
+        let presets = std::fs::read_to_string(home.join(".guestpass/presets.json"));
+        assert!(presets.is_ok_and(|text| !text.contains("mcpServers")));
+        let mut http = good;
+        http[2] = "api-server=http://k8s.example.com";
+        assert!(
+            make(
+                &home,
+                &cwd,
+                &from("k2", "k8s-readonly", &http),
+                None,
+                None,
+                |_| Ok(true)
+            )
+            .is_err()
+        );
+        let mut bad_ns = good;
+        bad_ns[0] = "namespace=Staging;x";
+        assert!(
+            make(
+                &home,
+                &cwd,
+                &from("k3", "k8s-readonly", &bad_ns),
+                None,
+                None,
+                |_| Ok(true)
+            )
+            .is_err()
+        );
     }
 
     #[test]

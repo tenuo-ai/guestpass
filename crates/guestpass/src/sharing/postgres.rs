@@ -120,21 +120,30 @@ fn password(path: &std::path::Path) -> Result<String> {
     Ok(value)
 }
 
+/// The connection settings the connector takes: one TCP host, a port
+/// above 0, and short visible names.
+pub(super) fn settings(host: &str, port: u16, database: &str, user: &str) -> Result<()> {
+    ensure!(
+        port != 0 && !host.is_empty() && !host.starts_with('/') && !host.contains([',', '\0']),
+        "expected one TCP database hostname or address"
+    );
+    for value in [host, database, user] {
+        ensure!(
+            !value.is_empty() && value.len() <= 253 && guestpass_manifest::is_one_line(value),
+            "database settings must be short visible names"
+        );
+    }
+    Ok(())
+}
+
+/// Whether the connector will read `path` as its password file.
+pub(super) fn password_file(path: &std::path::Path) -> Result<()> {
+    password(path).map(|_| ())
+}
+
 impl Connector {
     async fn new(args: Postgres) -> Result<Self> {
-        ensure!(
-            args.port != 0
-                && !args.host.is_empty()
-                && !args.host.starts_with('/')
-                && !args.host.contains([',', '\0']),
-            "expected one TCP database hostname or address"
-        );
-        for value in [&args.host, &args.database, &args.user] {
-            ensure!(
-                !value.is_empty() && value.len() <= 253 && guestpass_manifest::is_one_line(value),
-                "database settings must be short visible names"
-            );
-        }
+        settings(&args.host, args.port, &args.database, &args.user)?;
         let value = password(&args.password_file)?;
         let mut secrets = SecretValues::default();
         secrets
