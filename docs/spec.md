@@ -699,7 +699,7 @@ The reporter can **post as is, remove passages, or decline**. They cannot add or
 
 ### 10.8 Authoring and checking policies
 
-Policies are written as selectors, so authoring is mostly choosing patterns. Three commands make it predictable:
+Policies are written as selectors, so authoring is mostly choosing patterns. These commands make it predictable:
 
 - **`guestpass init`** detects the stack and writes a starter `.github/guestpass.yml` with the stack's common selectors (for Vite: config files, workspace layout, pnpm links, `vite --debug`), and the workflow (§10.3) pinned to the running release. Because the policy is resolved on the reporter's project, it is written for one of two audiences (`--for`): **consumers**, the default when the repository publishes packages, whose own projects use them with any package manager and layout; or **checkout**, reporters running this repository itself, where the policy is fitted to the checkout and `init` shows what a reporter would be offered. Starter selectors are versioned, documented templates shipped with guestpass; the generated file contains the expanded selectors, not references, so what is published is what is reviewed. It also adds a short "We use guestpass" section to `SUPPORT.md` (or `CONTRIBUTING.md`): what the bot may ask for, the exact command it will post, and what it will never ask. Every bot comment links to that section (`support_doc`), and the reporter's CLI checks that the section exists on the default branch before showing the manifest.
 - **`guestpass check`** runs in the maintainer's CI:
@@ -707,7 +707,7 @@ Policies are written as selectors, so authoring is mostly choosing patterns. Thr
   - resolves every selector against fixture projects in `.github/guestpass/fixtures/` and compares the manifests with committed snapshots, so a pull request that changes a selector shows exactly which files and commands it adds or removes;
   - flags breadth: selectors in `grant` that match source files, `max_matches` above 500, `outside: ask`, and `ask`-tier commands with network access;
   - runs policy assertions written next to the policy (`allows: read vite.config.ts`, `denies: read src/internal/keys.ts`).
-- **`guestpass learn`** runs the triage agent against fixture projects with a permissive local policy, records every call, and proposes the smallest set of selectors that covers them, as a diff for the maintainer to review. It never edits the published policy itself.
+- **`guestpass learn`** (proposed; not built) would run the triage agent against fixture projects with a permissive local policy, record every call, and propose the smallest set of selectors that covers them, as a diff for the maintainer to review. It would never edit the published policy itself.
 
 **Feedback from real sessions.** The post job's session details include which `ask`-tier items were requested and how often they were approved or refused, by selector ID, without paths. When the same request keeps being approved, `guestpass check --suggest` proposes moving it to `grant`; when it keeps being refused, it proposes removing it.
 
