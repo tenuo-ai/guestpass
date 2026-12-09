@@ -108,7 +108,7 @@ Both terminals show the same three words; confirm on each that they match before
 - **Share a local repro with a teammate:** Send a browser and remote-MCP link with zero install on their side (`npx @tenuo/guestpass expose . --via https://guest.tenuo.ai --open -- npm run build`). [Sharing guide](docs/multi-user-sharing.md)
 - **GitHub issue triage bot:** Label an issue and a GitHub Action asks the reporter for a guestpass, investigates what they approve, and posts a diagnosis they review (`npx @tenuo/guestpass init`). [GitHub guide](docs/github-triage.md)
 - **Kubernetes, headless servers, and MCP upstreams:** [Kubernetes (`k8s-tools`)](docs/kubernetes-support.md) · [Headless servers](docs/multi-user-sharing.md#run-on-a-server) · [MCP servers (`--upstreams`)](docs/multi-user-sharing.md#share-tools-from-an-mcp-server)
-- **macOS menu-bar app:** A companion to the CLI for pairing, presets, local MCP tool selection and approvals. Build it from source: [macOS app](apps/macos/README.md)
+- **macOS menu-bar app:** Pairing, saved projects, local MCP tool selection and approvals, with each request showing who asks, why and what it gets. [Download it](https://github.com/tenuo-ai/guestpass/releases/latest) (signed and notarized, macOS 14 or later) or [build it from source](apps/macos/README.md).
 - **Agent skill & MCP Registry:** [`skills/guestpass/SKILL.md`](skills/guestpass/SKILL.md) · [`server.json`](server.json) (`io.github.tenuo-ai/guestpass`)
 
 ---

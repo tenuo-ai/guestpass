@@ -57,6 +57,7 @@ summary { cursor: pointer; font-size: 14px; font-weight: 550; }
 details p { font-size: 14px; color: var(--muted); margin: 15px 0 0; max-width: 700px; }
 .command-block { border: 1px solid var(--line); background: #eeede6; margin: 25px 0 16px; }
 .demo-figure { margin: 25px 0 8px; }
+.section-sub { font-size: 21px; font-weight: 600; letter-spacing: -.3px; margin: 34px 0 0; }
 .demo-figure img { display: block; width: 100%; height: auto; border: 1px solid var(--line); }
 .demo-toggle { margin-top: 10px; }
 .command-label { display: flex; justify-content: space-between; gap: 20px; padding: 12px 18px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 10px; }
