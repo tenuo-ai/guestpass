@@ -420,6 +420,37 @@ pub(crate) async fn run_binary(
     if let Some(grant) = grant {
         env.extend(grant.environment().clone());
     }
+    // Under Seatbelt git cannot open the hidden `.git/config` and stops; the
+    // run's git gets a view of `.git` with a config holding no secrets.
+    #[cfg(target_os = "macos")]
+    let git_repository = crate::git_view::repository(bin, args, cwd, &ctx.project_root);
+    #[cfg(target_os = "macos")]
+    let git_view = matches!(ctx.isolation, Isolation::Seatbelt)
+        .then(|| {
+            let repository = git_repository.as_deref()?;
+            // The system's git, never one found on the run's PATH: that can
+            // name a folder of the project, which a run can write to, and
+            // this git runs outside the sandbox.
+            let git = developer_tool("git", Path::new("/usr/bin/git"))
+                .or_else(|| Some(PathBuf::from("/usr/bin/git")).filter(|p| p.is_file()));
+            let hidden = ctx
+                .host_grant
+                .as_ref()
+                .map(|g| g.files.as_slice())
+                .unwrap_or_default();
+            crate::git_view::GitView::prepare(
+                repository,
+                git.as_deref(),
+                &ctx.project_root,
+                ctx.never.as_deref(),
+                hidden,
+            )
+        })
+        .flatten();
+    #[cfg(target_os = "macos")]
+    if let Some(view) = &git_view {
+        env.extend(view.env(git_repository.as_deref().unwrap_or(&ctx.project_root)));
+    }
     // The warrant already pins the exact argv; these rules re-check it at
     // the process boundary, so nothing but the approved arguments is passed.
     let (flags, positionals) = split_args(args);
@@ -503,6 +534,10 @@ pub(crate) async fn run_binary(
     };
     let mut wrapped = wrap_prefix_with_argv0(&sandbox_policy, ctx.isolation, &ctx.launcher, argv0)?;
     wrapped.bind_read_paths(path_args)?;
+    #[cfg(target_os = "macos")]
+    if let Some(view) = &git_view {
+        wrapped.allow_git_view(view.path())?;
+    }
     let mut prepared = prepared.wrap_with(&wrapped.program, wrapped.args.iter().cloned());
     for (key, value) in &wrapped.env {
         prepared = prepared.with_launch_env(
@@ -693,6 +728,26 @@ pub(crate) struct ResolvedBinary {
 
 /// A path with a slash is relative to the project and must stay inside it;
 /// a bare name (a package manager) is looked up on the run's `PATH`.
+/// Where `xcrun` says Apple's developer tool `name` is, when `canonical`
+/// is the shim in `/usr/bin` that stands in for it.
+#[cfg(target_os = "macos")]
+fn developer_tool(name: &str, canonical: &Path) -> Option<PathBuf> {
+    if canonical.parent() != Some(Path::new("/usr/bin")) {
+        return None;
+    }
+    let out = std::process::Command::new("/usr/bin/xcrun")
+        .args(["--find", name])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let tool = PathBuf::from(String::from_utf8(out.stdout).ok()?.trim());
+    (tool.canonicalize().ok()? != canonical && tool.is_file()).then_some(tool)
+}
+
 pub(crate) fn resolve_binary(
     argv0: &str,
     project: &Path,
@@ -727,6 +782,18 @@ pub(crate) fn resolve_binary(
         let canonical = found
             .canonicalize()
             .map_err(|_| RunError::NotFound(argv0.into()))?;
+        // `/usr/bin/git`, `make`, `clang`, `python3` and the like are one
+        // shim that asks `xcrun` for the tool, which cannot work inside the
+        // sandbox: the tool itself is pinned and run instead.
+        #[cfg(target_os = "macos")]
+        if let Some(tool) = developer_tool(argv0, &canonical) {
+            return Ok(ResolvedBinary {
+                canonical: tool
+                    .canonicalize()
+                    .map_err(|_| RunError::NotFound(argv0.into()))?,
+                invoked: tool,
+            });
+        }
         // Resolve symlinks in the parent directory while preserving the
         // binary's own entry name (e.g. `cargo` rather than `rustup`).
         let invoked = match (
@@ -946,6 +1013,22 @@ mod tests {
             .map(String::from)
             .to_vec();
         assert_eq!(split_args(&args), (vec!["--debug"], 3));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn apple_cpp_driver_preserves_its_invocation_name() {
+        let project = tempfile::tempdir().expect("project");
+        let path = "/usr/bin:/bin".to_string();
+        let resolved = resolve_binary("clang++", project.path(), Some(&path)).expect("clang++");
+        assert_eq!(
+            resolved.invoked.file_name().and_then(|n| n.to_str()),
+            Some("clang++")
+        );
+        assert_eq!(
+            resolved.canonical,
+            resolved.invoked.canonicalize().expect("canonical tool")
+        );
     }
 
     #[test]

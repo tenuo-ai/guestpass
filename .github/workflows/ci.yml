@@ -168,6 +168,9 @@ jobs:
       - name: Descriptor-bound command inputs under Linux namespaces
         if: matrix.allow_userns == true
         run: cargo test -p guestpass-tools --test run parameterized_run
+      - name: Shared Git commands under Linux namespaces
+        if: matrix.allow_userns == true
+        run: cargo test -p guestpass-tools --test run git_
       - name: Hold runner on failure
         if: >-
           failure() && github.event_name == 'workflow_dispatch' &&

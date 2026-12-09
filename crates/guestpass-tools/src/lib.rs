@@ -7,6 +7,8 @@
 
 mod env_info;
 mod files;
+#[cfg(target_os = "macos")]
+mod git_view;
 pub mod host_grant;
 mod leak_rules;
 pub mod redact;

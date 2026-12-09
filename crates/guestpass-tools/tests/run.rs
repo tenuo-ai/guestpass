@@ -1096,3 +1096,402 @@ async fn parameterized_run_checks_files_relative_to_the_command_cwd() {
             .is_err()
     );
 }
+
+/// Git runs as a shared command, on macOS as on Linux, without the
+/// repository's config reaching it: a token in `.git/config` (a remote URL,
+/// a CI checkout's `http.extraheader`) stays on the host.
+#[tokio::test]
+async fn git_runs_without_the_repository_config() {
+    let fx = fixture();
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(&fx.project)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+    };
+    // A machine without git has nothing to test.
+    if git(&["--version"]).is_err() {
+        return;
+    }
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.email", "t@example.com"],
+        &["config", "user.name", "t"],
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://x-access-token:ghs_planted_token@github.com/o/r.git",
+        ],
+        &[
+            "config",
+            "http.https://github.com/.extraheader",
+            "AUTHORIZATION: basic cGxhbnRlZA==",
+        ],
+        &["config", "extensions.worktreeConfig", "true"],
+        &[
+            "config",
+            "--worktree",
+            "http.extraheader",
+            "worktree-planted-token",
+        ],
+        &[
+            "config",
+            "branch.main.remote",
+            "https://alice:branch-planted-password@host/repo.git",
+        ],
+        &["config", "branch.main.merge", "refs/heads/main"],
+        &["add", "tools"],
+        &["commit", "-q", "--allow-empty", "-m", "first"],
+    ] {
+        assert!(git(args).unwrap().status.success(), "git {args:?}");
+    }
+    let path = "/usr/bin:/bin".to_string();
+    let ctx = fx.ctx();
+    // Seccomp-only isolation cannot mask repository configuration. The
+    // namespace CI job explicitly runs this test with filesystem isolation.
+    if matches!(ctx.isolation, guestpass_sandbox::Isolation::Seccomp { .. }) {
+        return;
+    }
+    for (argv, expect) in [
+        (&["git", "log", "-n", "1", "--oneline"][..], "first"),
+        (&["git", "status", "--short", "--branch"], "## main"),
+        // macOS gives git the config's harmless settings; Linux an empty one.
+        (
+            &["git", "config", "--list"],
+            if cfg!(target_os = "macos") {
+                "core.repositoryformatversion"
+            } else {
+                ""
+            },
+        ),
+    ] {
+        let target = guestpass_tools::pin_run(
+            argv.iter().map(|a| a.to_string()).collect(),
+            &fx.project,
+            Some(&path),
+            30,
+            Network::Offline,
+            Default::default(),
+        )
+        .unwrap();
+        let out = run(&target, &ctx).await.unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.exit_code, Some(0), "{argv:?}: {stderr}");
+        assert!(stdout.contains(expect), "{argv:?}: {stdout}");
+        for planted in [
+            "ghs_planted_token",
+            "cGxhbnRlZA",
+            "extraheader",
+            "worktree-planted-token",
+            "branch-planted-password",
+        ] {
+            assert!(
+                !stdout.contains(planted) && !stderr.contains(planted),
+                "{argv:?} showed {planted}"
+            );
+        }
+    }
+    let target = guestpass_tools::pin_run(
+        ["git", "config", "--file", ".git/config.worktree", "--list"]
+            .map(str::to_string)
+            .to_vec(),
+        &fx.project,
+        Some(&path),
+        30,
+        Network::Offline,
+        Default::default(),
+    )
+    .unwrap();
+    let out = run(&target, &ctx).await.unwrap();
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("worktree-planted-token"));
+    if cfg!(target_os = "macos") {
+        assert_ne!(out.exit_code, Some(0));
+    }
+}
+
+/// What prepares a run's view of `.git` runs outside the sandbox, so it
+/// never uses a `git` from the run's PATH: a run can write one into the
+/// project for the next run to pick up.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_git_on_the_run_path_is_not_used_outside_the_sandbox() {
+    let fx = fixture();
+    std::fs::create_dir_all(fx.project.join(".git")).unwrap();
+    std::fs::write(fx.project.join(".git/config"), "[core]\n\tbare = false\n").unwrap();
+    std::fs::create_dir_all(fx.project.join("bin")).unwrap();
+    let marker = fx.home.join("ran-outside");
+    fx.script("bin/git", &format!("touch '{}'; echo ok", marker.display()));
+    let mut ctx = fx.ctx();
+    ctx.env.insert(
+        "PATH".into(),
+        format!("{}:/usr/bin:/bin", fx.project.join("bin").display()),
+    );
+    let target = guestpass_tools::pin_run(
+        vec!["bin/git".into(), "log".into()],
+        &fx.project,
+        ctx.env.get("PATH"),
+        10,
+        Network::Offline,
+        Default::default(),
+    )
+    .unwrap();
+    run(&target, &ctx).await.unwrap();
+    assert!(
+        !marker.exists(),
+        "the project's git ran outside the sandbox"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn git_view_selects_nested_repository_without_changing_build_environment() {
+    let fx = fixture();
+    for (dir, message) in [
+        (&fx.project, "outer-history"),
+        (&fx.project.join("sub"), "nested-history"),
+    ] {
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec![
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                message,
+            ],
+        ] {
+            assert!(
+                std::process::Command::new("/usr/bin/git")
+                    .args(args)
+                    .current_dir(dir)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+    }
+    let ctx = fx.ctx();
+    let path = "/usr/bin:/bin".to_string();
+    let target = guestpass_tools::pin_run(
+        vec![
+            "git".into(),
+            "-C".into(),
+            "sub".into(),
+            "log".into(),
+            "-1".into(),
+            "--oneline".into(),
+        ],
+        &fx.project,
+        Some(&path),
+        30,
+        Network::Offline,
+        Default::default(),
+    )
+    .unwrap();
+    let out = run(&target, &ctx).await.unwrap();
+    assert_eq!(
+        out.exit_code,
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("nested-history"));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("outer-history"));
+    let sha = fx.script(
+        "tools/env.sh",
+        "printf '%s|%s' \"${GIT_DIR-unset}\" \"${GIT_WORK_TREE-unset}\"",
+    );
+    let target = item(&["tools/env.sh"], &sha, "", 10);
+    assert_eq!(run(&target, &ctx).await.unwrap().stdout, b"unset|unset");
+}
+
+#[cfg(target_os = "macos")]
+fn git_views_root() -> PathBuf {
+    use std::os::unix::fs::DirBuilderExt;
+    let root = guestpass_sandbox::git_view_root();
+    match std::fs::DirBuilder::new().mode(0o700).create(&root) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => panic!("{e}"),
+    }
+    root
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn git_view_directories_are_read_only_to_other_commands() {
+    let fx = fixture();
+    let view = tempfile::Builder::new()
+        .prefix("guestpass-git-")
+        .tempdir_in(git_views_root())
+        .unwrap();
+    let dir = view.path().canonicalize().unwrap();
+    let owner = fx.home.join("owner-private");
+    std::fs::write(&owner, "untouched").unwrap();
+    std::fs::write(dir.join("HEAD"), "original-head").unwrap();
+    let script = format!(
+        r#"
+if ln -s '{}' '{}/config'; then echo planted; fi
+if echo poison > '{}/HEAD'; then echo overwritten; fi
+if mv '{}' '{}-moved'; then echo renamed; fi
+if rm '{}/HEAD'; then echo removed; fi
+if mkdir '{}-new'; then echo created; fi
+echo finished
+"#,
+        owner.display(),
+        dir.display(),
+        dir.display(),
+        dir.display(),
+        dir.display(),
+        dir.display(),
+        dir.display()
+    );
+    let sha = fx.script("tools/attack-view.sh", &script);
+    let out = run(&item(&["tools/attack-view.sh"], &sha, "", 10), &fx.ctx())
+        .await
+        .unwrap();
+    assert_eq!(
+        out.stdout,
+        b"finished\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(&owner).unwrap(), "untouched");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("HEAD")).unwrap(),
+        "original-head"
+    );
+    assert!(dir.join("config").symlink_metadata().is_err());
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn git_view_reads_are_private_to_the_owning_invocation() {
+    let fx = fixture();
+    let foreign = tempfile::Builder::new()
+        .prefix("guestpass-git-")
+        .tempdir_in(git_views_root())
+        .unwrap();
+    let foreign_path = foreign.path().canonicalize().unwrap();
+    std::fs::write(foreign_path.join("HEAD"), "foreign-secret-head").unwrap();
+    std::fs::write(foreign_path.join("config"), "foreign-secret-config").unwrap();
+    std::fs::create_dir(fx.project.join(".git")).unwrap();
+    std::fs::write(
+        fx.project.join(".git/config"),
+        "[core]\nrepositoryformatversion = 0\n",
+    )
+    .unwrap();
+    std::fs::write(fx.project.join(".git/HEAD"), "own-head\n").unwrap();
+    std::os::unix::fs::symlink(&foreign_path, fx.project.join("foreign-view")).unwrap();
+    let sha = fx.script(
+        "tools/git",
+        &format!(
+            r#"
+cat "$GIT_DIR/HEAD"
+cat '{}/HEAD' 2>/dev/null
+cat '{}/config' 2>/dev/null
+cat foreign-view/HEAD 2>/dev/null
+ls '{}' 2>/dev/null
+echo finished
+"#,
+            foreign_path.display(),
+            foreign_path.display(),
+            foreign_path.display()
+        ),
+    );
+    let target = item(&["tools/git", "log"], &sha, "", 10);
+    let out = run(&target, &fx.ctx()).await.unwrap();
+    assert_eq!(
+        out.stdout,
+        b"own-head\nfinished\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn git_view_prefix_does_not_block_project_directories() {
+    let fx = fixture();
+    std::fs::create_dir(fx.project.join("guestpass-git-demo")).unwrap();
+    std::fs::create_dir_all(fx.project.join("node_modules/guestpass-git-helper")).unwrap();
+    let sha = fx.script("tools/ordinary.sh", "echo project > guestpass-git-demo/data; cat guestpass-git-demo/data; echo dependency > node_modules/guestpass-git-helper/data; cat node_modules/guestpass-git-helper/data");
+    let out = run(&item(&["tools/ordinary.sh"], &sha, "", 10), &fx.ctx())
+        .await
+        .unwrap();
+    assert_eq!(
+        out.stdout,
+        b"project\ndependency\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn git_split_indexes_work_in_filtered_views() {
+    for version in ["2", "4"] {
+        let fx = fixture();
+        let git = |args: &[&str]| {
+            assert!(
+                std::process::Command::new("/usr/bin/git")
+                    .args(args)
+                    .current_dir(&fx.project)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "index.version", version]);
+        std::fs::write(fx.project.join("tracked"), "tracked-data").unwrap();
+        git(&["add", "tracked"]);
+        git(&["update-index", "--split-index"]);
+        std::fs::write(fx.project.join("tracked-again"), "second").unwrap();
+        git(&["add", "tracked-again"]);
+        // Git uses the last value. An earlier SHA-256 setting must not
+        // change the SHA-1 index parser's checksum width.
+        use std::io::Write;
+        std::fs::OpenOptions::new().append(true).open(fx.project.join(".git/config")).unwrap()
+            .write_all(b"\n[core]\nrepositoryformatversion = 1\n[extensions]\nobjectformat = sha256\nobjectformat = sha1\n").unwrap();
+        let actual = std::process::Command::new("/usr/bin/git")
+            .args(["rev-parse", "--show-object-format"])
+            .current_dir(&fx.project)
+            .output()
+            .unwrap();
+        assert!(actual.status.success());
+        assert_eq!(actual.stdout, b"sha1\n");
+        let path = "/usr/bin:/bin".to_string();
+        let ctx = fx.ctx();
+        for args in [
+            vec!["git", "status", "--short"],
+            vec!["git", "diff", "--cached", "--stat"],
+            vec!["git", "ls-files"],
+        ] {
+            let target = guestpass_tools::pin_run(
+                args.into_iter().map(str::to_string).collect(),
+                &fx.project,
+                Some(&path),
+                30,
+                Network::Offline,
+                Default::default(),
+            )
+            .unwrap();
+            let out = run(&target, &ctx).await.unwrap();
+            assert_eq!(
+                out.exit_code,
+                Some(0),
+                "v{version}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(String::from_utf8_lossy(&out.stdout).contains("tracked"));
+        }
+    }
+}
