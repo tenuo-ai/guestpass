@@ -377,7 +377,7 @@ fn target_lines(target: &guestpass_manifest::Target) -> Vec<String> {
             }
             lines
         }
-        Target::SignIn { key, hosts } => {
+        Target::SignIn { key, hosts, plain } => {
             let mut lines = vec![format!(
                 "SSH key: {}",
                 guestpass_manifest::host_key_fingerprint(key)
@@ -385,10 +385,15 @@ fn target_lines(target: &guestpass_manifest::Target) -> Vec<String> {
             )];
             for host in hosts {
                 lines.push(format!(
-                    "host: {} (server key {})",
+                    "host: {} (server key {}{})",
                     json(&host.alias),
                     guestpass_manifest::host_key_fingerprint(&host.host_key)
-                        .unwrap_or_else(|| "unreadable".into())
+                        .unwrap_or_else(|| "unreadable".into()),
+                    if plain.contains(&host.alias) {
+                        ", plain sign-in"
+                    } else {
+                        ""
+                    }
                 ));
             }
             lines
@@ -1720,6 +1725,8 @@ mod tests {
                 alias: "git.example".into(),
                 host_key: openssh(&host),
             }],
+            // The request below is a plain sign-in.
+            plain: vec!["git.example".into()],
         };
         let session = [5u8; 32];
         let mut data = vec![];

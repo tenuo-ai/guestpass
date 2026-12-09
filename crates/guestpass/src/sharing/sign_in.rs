@@ -30,6 +30,7 @@ pub(super) async fn target(home: &Path, hosts: &[String], key: Option<&str>) -> 
         })?;
     let key = chosen_key(&held, key)?;
     let mut pinned = Vec::new();
+    let mut plain = Vec::new();
     for host in hosts {
         for host_key in super::servers::known_host_keys(home, host)? {
             pinned.push(RemoteHost {
@@ -37,12 +38,85 @@ pub(super) async fn target(home: &Path, hosts: &[String], key: Option<&str>) -> 
                 host_key,
             });
         }
+        // Only a server that is seen not to offer host-bound sign-in takes
+        // a plain one. One that cannot be reached now gets the stricter
+        // rule.
+        match offers_hostbound(home, host).await {
+            Some(true) => {}
+            Some(false) => {
+                eprintln!(
+                    "{host} does not offer host-bound sign-in, so a plain sign-in is accepted there."
+                );
+                plain.push(host.clone());
+            }
+            None => eprintln!(
+                "Could not reach {host} to see how it takes sign-ins: only host-bound sign-ins (OpenSSH 8.9 or later on the server) are accepted there."
+            ),
+        }
     }
-    let target = Target::SignIn { key, hosts: pinned };
+    let target = Target::SignIn {
+        key,
+        hosts: pinned,
+        plain,
+    };
     if let Some(problem) = guestpass_manifest::sign_in_problem(&target) {
         anyhow::bail!("SSH sign-in: {problem}");
     }
     Ok(target)
+}
+
+/// Whether the server `host` offers host-bound sign-in, as ssh sees it
+/// before signing in: no key is offered, and the server must show a key
+/// `known_hosts` holds for it. `None` when it cannot be reached.
+async fn offers_hostbound(home: &Path, host: &str) -> Option<bool> {
+    let mut ssh = tokio::process::Command::new("ssh");
+    if super::servers::ssh_home().as_deref() != Some(home) {
+        let config = home.join(".ssh").join("config");
+        if config.is_file() {
+            ssh.arg("-F").arg(config);
+        }
+    }
+    ssh.arg("-vv").arg("-T");
+    for option in [
+        "BatchMode=yes",
+        "PreferredAuthentications=none",
+        "IdentityAgent=none",
+        "IdentitiesOnly=yes",
+        "StrictHostKeyChecking=yes",
+        "UpdateHostKeys=no",
+        "ConnectTimeout=10",
+        "RemoteCommand=none",
+        "ControlMaster=no",
+        "ControlPath=none",
+    ] {
+        ssh.arg("-o").arg(option);
+    }
+    let asked = ssh
+        .arg("--")
+        .arg(host)
+        .arg("true")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .output();
+    let out = tokio::time::timeout(std::time::Duration::from_secs(30), asked)
+        .await
+        .ok()?
+        .ok()?;
+    said_hostbound(&String::from_utf8_lossy(&out.stderr))
+}
+
+/// What `ssh -vv` said about host-bound sign-in, once it got as far as
+/// the server's list of extensions.
+fn said_hostbound(said: &str) -> Option<bool> {
+    if said.contains("publickey-hostbound@openssh.com") {
+        Some(true)
+    } else if said.contains("SSH2_MSG_EXT_INFO received") {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 /// The key to sign with: the one named, which the agent must hold, or the
@@ -109,6 +183,18 @@ mod tests {
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEr/1jivRd3VWwmIZz+CrvCvuWaQUY1Esk+7y8qOP5S2";
     const B: &str =
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL1NlzSxF9toiP7yjEnfz/LDN5jaP+30ESS6WG781dqm";
+
+    #[test]
+    fn host_bound_sign_in_is_read_from_what_ssh_says() {
+        let github = "debug1: SSH2_MSG_EXT_INFO received\ndebug1: kex_ext_info_check_ver: publickey-hostbound@openssh.com=<0>\n";
+        let gitlab = "debug1: SSH2_MSG_EXT_INFO received\ndebug1: kex_ext_info_check_ver: ping@openssh.com=<0>\n";
+        assert_eq!(said_hostbound(github), Some(true));
+        assert_eq!(said_hostbound(gitlab), Some(false));
+        assert_eq!(
+            said_hostbound("ssh: connect to host x port 22: Connection refused"),
+            None
+        );
+    }
 
     #[test]
     fn the_only_key_is_taken_and_several_must_be_named() {

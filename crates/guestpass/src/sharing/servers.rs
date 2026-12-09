@@ -126,7 +126,7 @@ pub fn known_host_key(home: &Path, host: &str) -> Result<String> {
 
 /// The home ssh itself uses, from the known-hosts file it names when it
 /// reads no configuration.
-fn ssh_home() -> Option<PathBuf> {
+pub(super) fn ssh_home() -> Option<PathBuf> {
     static HOME: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     HOME.get_or_init(|| {
         let out = std::process::Command::new("ssh")

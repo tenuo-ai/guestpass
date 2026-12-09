@@ -229,7 +229,7 @@ impl SessionBind {
 
 /// Checks a sign-in request against the item. Nothing is signed here.
 pub fn check(target: &Target, request: &SignInRequest) -> Result<Checked, SignInError> {
-    let Target::SignIn { key, hosts } = target else {
+    let Target::SignIn { key, hosts, plain } = target else {
         return Err(SignInError::NotSignIn);
     };
     let host_key = decode(&request.host_key, "host key")?;
@@ -292,6 +292,14 @@ pub fn check(target: &Target, request: &SignInRequest) -> Result<Checked, SignIn
     }
     if hostbound && r.string() != Some(host_key.as_slice()) {
         return Err(malformed("bound to another host"));
+    }
+    // A server that offers host-bound sign-in gets nothing else: a plain
+    // sign-in names no server, so it could be used on another one by
+    // someone who holds this server's host key.
+    if !hostbound && !plain.contains(&host.alias) {
+        return Err(malformed(
+            "a plain sign-in, where the server offers host-bound sign-in",
+        ));
     }
     if !r.is_empty() {
         return Err(malformed("trailing bytes"));
@@ -494,6 +502,8 @@ mod tests {
                 alias: "git.example".into(),
                 host_key: openssh(&host),
             }],
+            // Most tests send plain sign-ins; one below does not allow them.
+            plain: vec!["git.example".into()],
         };
         Case {
             target,
@@ -532,6 +542,30 @@ mod tests {
         .unwrap();
         assert_eq!(checked.host, "git.example");
         assert_eq!(checked.user, "git");
+        let hb = host_blob(&c.host);
+        check(
+            &c.target,
+            &request_for(&c, userauth(&c.session, "git", &own, Some(&hb))),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn where_the_server_offers_host_bound_sign_in_a_plain_one_is_refused() {
+        let mut c = case();
+        if let Target::SignIn { plain, .. } = &mut c.target {
+            plain.clear();
+        }
+        let own = host_blob(&c.owner);
+        // Someone holding the listed server's host key proves it for a
+        // session with another server, and asks for a plain sign-in there.
+        assert!(matches!(
+            check(
+                &c.target,
+                &request_for(&c, userauth(&c.session, "git", &own, None))
+            ),
+            Err(SignInError::NotThisSignIn(_))
+        ));
         let hb = host_blob(&c.host);
         check(
             &c.target,

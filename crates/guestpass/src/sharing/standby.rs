@@ -1392,7 +1392,7 @@ pub async fn run(args: Standby) -> Result<()> {
     // Sign-ins go through whichever guestpass is in use when ssh asks.
     let socket = match &ssh_agent_socket {
         Some(path) => match super::ssh_agent::listen_at(path) {
-            Ok(listener) => {
+            Ok((listener, lock)) => {
                 let shared = server.shared.clone();
                 let current: super::ssh_agent::Current = Arc::new(move || {
                     let shared = shared.clone();
@@ -1407,9 +1407,10 @@ pub async fn run(args: Standby) -> Result<()> {
                     "SSH sign-ins: {} serves ssh and git, through the guestpass in use.",
                     path.display()
                 );
-                Some(tokio::spawn(super::ssh_agent::serve_socket(
-                    listener, current,
-                )))
+                Some((
+                    tokio::spawn(super::ssh_agent::serve_socket(listener, current)),
+                    lock,
+                ))
             }
             // Asked for and not had, such as when another agent's
             // standby serves it: ssh there would go through that agent's
@@ -1441,11 +1442,13 @@ pub async fn run(args: Standby) -> Result<()> {
         _ = tokio::signal::ctrl_c() => Ok(()),
         _ = stopped.recv() => Ok(()),
     };
-    if let Some(serving) = socket {
+    // The socket is removed while its lock is still held.
+    if let Some((serving, lock)) = socket {
         serving.abort();
         if let Some(path) = &ssh_agent_socket {
             let _ = std::fs::remove_file(path);
         }
+        drop(lock);
     }
     server.leave().await;
     endpoint.close().await;

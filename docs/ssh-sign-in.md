@@ -73,5 +73,6 @@ Anything else is refused, including other hosts and git commit signatures. A sig
 - **A sign-in opens a whole SSH session.** What the account may do on the server is up to the server. On GitHub, GitLab and Bitbucket, an SSH key reaches every repository it can push to, so a token scoped to one repository is narrower when that is all the box needs.
 - **Your laptop must be online,** with the session running.
 - **The box needs OpenSSH 8.9 or later.** Older `ssh` does not say which server it is connected to, so its sign-ins are refused.
+- **Host-bound sign-in where the server offers it.** When you add a host, your laptop asks its server whether it offers host-bound sign-in, which names the server's key in what is signed. GitHub and OpenSSH 8.9 or later do, and there only host-bound sign-ins are signed. GitLab.com and Bitbucket do not, so a plain sign-in is accepted for them, and someone who held such a server's own host key could use it to sign in elsewhere with your key.
 - **One agent per box.** Only one `guestpass standby` can serve `~/.guestpass/ssh-agent.sock`. A second agent started with `--ssh-agent-socket` on the same path does not start.
 - **Sign-ins are not passed on.** `ssh -A` from the box to a listed host does not let that host sign in anywhere else.

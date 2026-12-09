@@ -66,23 +66,13 @@ pub(super) async fn serve_socket(listener: UnixListener, current: Current) {
     }
 }
 
-/// The socket at a path that stays the same from one run to the next. One
-/// left by a run that has ended is replaced; one still served is not.
-pub(super) fn listen_at(path: &Path) -> Result<UnixListener> {
-    use std::os::unix::fs::FileTypeExt;
-    if let Ok(meta) = std::fs::symlink_metadata(path) {
-        ensure!(
-            meta.file_type().is_socket(),
-            "{} exists and is not a socket",
-            path.display()
-        );
-        ensure!(
-            std::os::unix::net::UnixStream::connect(path).is_err(),
-            "{} is served by another guestpass already",
-            path.display()
-        );
-        std::fs::remove_file(path)?;
-    }
+/// The socket at a path that stays the same from one run to the next,
+/// with the lock that makes it this run's: `PATH.lock`, held until the
+/// returned file is dropped, after the socket is removed. Only the holder
+/// of the lock removes or makes the socket, so a socket left by a run that
+/// ended is replaced, and one still served is never touched.
+pub(super) fn listen_at(path: &Path) -> Result<(UnixListener, std::fs::File)> {
+    use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -92,7 +82,30 @@ pub(super) fn listen_at(path: &Path) -> Result<UnixListener> {
             .mode(0o700)
             .create(parent)?;
     }
-    bind(path)
+    let mut lock_path = path.as_os_str().to_owned();
+    lock_path.push(".lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&lock_path)
+        .with_context(|| format!("could not open {}", Path::new(&lock_path).display()))?;
+    ensure!(
+        rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).is_ok(),
+        "{} is served by another guestpass already",
+        path.display()
+    );
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        ensure!(
+            meta.file_type().is_socket(),
+            "{} exists and is not a socket",
+            path.display()
+        );
+        std::fs::remove_file(path)?;
+    }
+    Ok((bind(path)?, lock))
 }
 
 fn bind(path: &Path) -> Result<UnixListener> {
@@ -392,6 +405,22 @@ async fn sign(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn one_run_holds_a_socket_path_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent.sock");
+        let (first, lock) = listen_at(&path).unwrap();
+        // Served: another run neither takes it nor removes it.
+        assert!(listen_at(&path).is_err());
+        assert!(path.exists());
+        // Left behind by a run that ended: the next run replaces it.
+        drop(first);
+        drop(lock);
+        assert!(path.exists());
+        let (_second, _lock) = listen_at(&path).unwrap();
+        assert!(std::os::unix::net::UnixStream::connect(&path).is_ok());
+    }
 
     #[test]
     fn a_socket_path_is_one_shell_word() {

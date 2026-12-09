@@ -138,6 +138,12 @@ pub enum Target {
         /// The owner's public key, as `ssh-ed25519 AAAA…`.
         key: String,
         hosts: Vec<RemoteHost>,
+        /// Hosts whose servers do not offer host-bound sign-in
+        /// (`publickey-hostbound-v00@openssh.com`), so a plain one is
+        /// accepted there. Every other host needs a host-bound sign-in,
+        /// which names the server's key in what is signed.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        plain: Vec<String>,
     },
 }
 
@@ -228,9 +234,15 @@ pub const MAX_SIGN_IN_HOSTS: usize = 32;
 
 /// Why a sign-in item cannot be offered, or `None` when it can.
 pub fn sign_in_problem(target: &Target) -> Option<String> {
-    let Target::SignIn { key, hosts } = target else {
+    let Target::SignIn { key, hosts, plain } = target else {
         return Some("not a sign-in item".into());
     };
+    if plain
+        .iter()
+        .any(|alias| !hosts.iter().any(|h| h.alias == *alias))
+    {
+        return Some("a host marked for plain sign-in is not listed".into());
+    }
     if !host_key_ok(key) {
         return Some("the key must be one public key, such as `ssh-ed25519 AAAA…`".into());
     }
@@ -321,7 +333,7 @@ pub fn remote_summary(target: &Target) -> Option<String> {
 /// A sign-in item in a few words: the key and the hosts. `None` for any
 /// other item.
 pub fn sign_in_summary(target: &Target) -> Option<String> {
-    let Target::SignIn { key, hosts } = target else {
+    let Target::SignIn { key, hosts, .. } = target else {
         return None;
     };
     let mut names: Vec<&str> = hosts.iter().map(|h| h.alias.as_str()).collect();
