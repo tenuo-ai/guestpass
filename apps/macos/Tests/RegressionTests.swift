@@ -277,6 +277,14 @@ while True: time.sleep(.05)
         app.stopSession()
         try await waitUntil { !FileManager.default.fileExists(atPath: root.appendingPathComponent("host.lock").path) }
         check(!FileManager.default.fileExists(atPath: root.appendingPathComponent("host.lock").path), "host stopped")
+        // Quitting while End Pass is still stopping the host must stop it too.
+        let quitting = GuestpassController(homeURL: root, loadSystemState: false)
+        quitting.binaryPath = fakeCLI.path
+        quitting.startSession(preset: item, viaWebBridge: false)
+        try await waitUntil { FileManager.default.fileExists(atPath: root.appendingPathComponent("host.lock").path) && quitting.activePresetId == item.id }
+        quitting.stopSession()
+        quitting.cleanupBeforeQuit()
+        check(!FileManager.default.fileExists(atPath: root.appendingPathComponent("host.lock").path), "quit during End Pass stops the host")
         app.incomingWebRequestLink = "https://example.com/r/expired"
         app.answerWebRequest(projectPath: root.path)
         try await waitUntil { app.sessionError?.contains("Could not answer web request") == true }
