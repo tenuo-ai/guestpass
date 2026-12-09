@@ -29,11 +29,12 @@ const MAX_REMOTE_ARGS: usize = 64;
 
 /// The command string the server's login shell runs, the same for every
 /// call. It holds no value of the call: `/bin/sh` reads a marker, a count
-/// and that many arguments from stdin, prints the marker on both streams,
-/// and runs the arguments with an empty stdin. One line, single quotes and
+/// and that many arguments from stdin, prints the marker on a line of its
+/// own on both streams (after a line break, in case a startup file printed
+/// text without one), and runs the arguments with an empty stdin. One line, single quotes and
 /// no backslash, so each login shell passes it on unchanged; tested with
 /// sh, bash, zsh, dash, ksh, csh and tcsh (and fish where installed).
-pub const BOOTSTRAP: &str = "exec /bin/sh -c 'IFS= read -r m || exit 97; IFS= read -r n || exit 97; set --; i=0; while [ \"$i\" -lt \"$n\" ]; do IFS= read -r a || exit 97; set -- \"$@\" \"$a\"; i=$((i+1)); done; echo \"$m\"; echo \"$m\" >&2; exec \"$@\" </dev/null'";
+pub const BOOTSTRAP: &str = "exec /bin/sh -c 'IFS= read -r m || exit 97; IFS= read -r n || exit 97; set --; i=0; while [ \"$i\" -lt \"$n\" ]; do IFS= read -r a || exit 97; set -- \"$@\" \"$a\"; i=$((i+1)); done; echo; echo \"$m\"; echo >&2; echo \"$m\" >&2; exec \"$@\" </dev/null'";
 
 /// Options given on the command line, which take precedence over the
 /// owner's `~/.ssh/config`. The known-hosts options are added per call.
@@ -42,6 +43,7 @@ pub const SSH_OPTIONS: &[&str] = &[
     "StrictHostKeyChecking=yes",
     "UpdateHostKeys=no",
     "CheckHostIP=no",
+    "VerifyHostKeyDNS=no",
     "ForwardAgent=no",
     "ForwardX11=no",
     "ForwardX11Trusted=no",
@@ -139,10 +141,26 @@ pub struct SshOutput {
 /// The arguments for `ssh`, given a known-hosts file holding only the
 /// host's key.
 pub fn ssh_args(host: &RemoteHost, known_hosts: &Path) -> Vec<String> {
+    ssh_args_with(host, known_hosts, true)
+}
+
+/// As [`ssh_args`]. `known_hosts_command` when this ssh knows the
+/// `KnownHostsCommand` option (OpenSSH 8.5): it is then turned off, so
+/// that only the pinned key is trusted. An ssh that does not know it
+/// cannot be given one by its configuration either.
+pub fn ssh_args_with(
+    host: &RemoteHost,
+    known_hosts: &Path,
+    known_hosts_command: bool,
+) -> Vec<String> {
     let mut args = vec!["-T".to_string()];
     for option in SSH_OPTIONS {
         args.push("-o".into());
         args.push((*option).into());
+    }
+    if known_hosts_command {
+        args.push("-o".into());
+        args.push("KnownHostsCommand=none".into());
     }
     for option in [
         format!("UserKnownHostsFile={}", known_hosts.display()),
@@ -210,7 +228,11 @@ pub async fn ssh(
         .map_err(|_| RemoteError::NotRun(host.alias.clone()))?;
 
     let mut child = tokio::process::Command::new(program)
-        .args(ssh_args(host, &known_hosts))
+        .args(ssh_args_with(
+            host,
+            &known_hosts,
+            knows_known_hosts_command(program).await,
+        ))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -237,9 +259,11 @@ pub async fn ssh(
         let _ = stdin.write_all(&input).await;
         let _ = stdin.shutdown().await;
     };
-    let read = |mut pipe: Box<dyn tokio::io::AsyncRead + Unpin + Send>| async move {
-        let mut kept = Vec::new();
-        let mut cut = false;
+    // What each stream printed, kept outside the timed part, so that a
+    // command that runs out of time still shows what it printed.
+    type Kept = std::sync::Arc<std::sync::Mutex<(Vec<u8>, bool)>>;
+    let (out_kept, err_kept): (Kept, Kept) = Default::default();
+    let read = |mut pipe: Box<dyn tokio::io::AsyncRead + Unpin + Send>, kept: Kept| async move {
         let mut buf = [0u8; 8192];
         // Room for what startup files print before the marker.
         let limit = MAX_REMOTE_OUTPUT * 2;
@@ -247,35 +271,50 @@ pub async fn ssh(
             match pipe.read(&mut buf).await {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    let room = limit.saturating_sub(kept.len());
-                    kept.extend_from_slice(&buf[..n.min(room)]);
-                    cut |= n > room;
+                    let Ok(mut kept) = kept.lock() else { break };
+                    let room = limit.saturating_sub(kept.0.len());
+                    kept.0.extend_from_slice(&buf[..n.min(room)]);
+                    kept.1 |= n > room;
                 }
             }
         }
-        (kept, cut)
     };
     let run = async {
-        let ((), (out, out_cut), (err, err_cut), status) = tokio::join!(
+        let ((), (), (), status) = tokio::join!(
             write,
-            read(Box::new(stdout)),
-            read(Box::new(stderr)),
+            read(Box::new(stdout), out_kept.clone()),
+            read(Box::new(stderr), err_kept.clone()),
             child.wait()
         );
-        (out, out_cut, err, err_cut, status)
+        status
     };
-    let (out, out_cut, err, err_cut, status) = match tokio::time::timeout(timeout, run).await {
-        Ok(done) => done,
+    let (status, timed_out) = match tokio::time::timeout(timeout, run).await {
+        Ok(status) => (Some(status), false),
         Err(_) => {
-            return Ok(SshOutput {
-                exit_code: None,
-                stdout: Vec::new(),
-                stderr: Vec::new(),
-                stopped: Some(format!("timeout after {} s", timeout.as_secs())),
-            });
+            let _ = child.kill().await;
+            (None, true)
         }
     };
-    let code = status.ok().and_then(|s| s.code());
+    let take = |kept: &Kept| {
+        kept.lock()
+            .map(|mut kept| std::mem::take(&mut *kept))
+            .unwrap_or_default()
+    };
+    let ((out, out_cut), (err, err_cut)) = (take(&out_kept), take(&err_kept));
+    if timed_out {
+        let cut = |stream: Option<Vec<u8>>| {
+            let mut stream = stream.unwrap_or_default();
+            stream.truncate(MAX_REMOTE_OUTPUT);
+            stream
+        };
+        return Ok(SshOutput {
+            exit_code: None,
+            stdout: cut(after_marker(&out, &marker)),
+            stderr: cut(after_marker(&err, &marker)),
+            stopped: Some(format!("timeout after {} s", timeout.as_secs())),
+        });
+    }
+    let code = status.and_then(|s| s.ok()).and_then(|s| s.code());
     let (Some(mut stdout), Some(mut stderr)) =
         (after_marker(&out, &marker), after_marker(&err, &marker))
     else {
@@ -308,6 +347,39 @@ pub async fn ssh(
         stderr,
         stopped,
     })
+}
+
+/// Whether `program` knows the `KnownHostsCommand` option, asked once.
+async fn knows_known_hosts_command(program: &Path) -> bool {
+    static KNOWN: std::sync::Mutex<Vec<(PathBuf, bool)>> = std::sync::Mutex::new(Vec::new());
+    if let Ok(known) = KNOWN.lock()
+        && let Some((_, knows)) = known.iter().find(|(p, _)| p == program)
+    {
+        return *knows;
+    }
+    let asked = tokio::process::Command::new(program)
+        .args([
+            "-G",
+            "-F",
+            "/dev/null",
+            "-o",
+            "KnownHostsCommand=none",
+            "--",
+            "guestpass.invalid",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .status();
+    let knows = matches!(
+        tokio::time::timeout(Duration::from_secs(5), asked).await,
+        Ok(Ok(status)) if status.success()
+    );
+    if let Ok(mut known) = KNOWN.lock() {
+        known.push((program.to_path_buf(), knows));
+    }
+    knows
 }
 
 fn random_hex() -> Result<String, RemoteError> {
@@ -409,6 +481,53 @@ mod tests {
         assert_eq!(after_marker(b"m1\n", "m1").unwrap(), b"");
         assert!(after_marker(b"no marker here\n", "m1").is_none());
         assert!(after_marker(b"xm1\n", "m1").is_none());
+    }
+
+    /// A startup file that prints text with no line break after it, on
+    /// either stream, does not hide the marker.
+    #[tokio::test]
+    async fn startup_text_without_a_line_break_is_still_dropped() {
+        let input = bootstrap_input("m7", &["echo".to_string(), "ran".to_string()]).unwrap();
+        let mut child = tokio::process::Command::new("/bin/sh")
+            .args(["-c", &format!("printf motd; printf note >&2; {BOOTSTRAP}")])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(&input).await.unwrap();
+        let out = child.wait_with_output().await.unwrap();
+        assert_eq!(after_marker(&out.stdout, "m7").unwrap(), b"ran\n");
+        assert_eq!(after_marker(&out.stderr, "m7").unwrap(), b"");
+    }
+
+    /// A command that runs out of time keeps what it printed.
+    #[tokio::test]
+    async fn a_command_that_times_out_keeps_its_output() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("ssh");
+        // Stands in for ssh: runs the last argument, the bootstrap.
+        std::fs::write(
+            &program,
+            "#!/bin/sh\nfor last; do :; done\nexec /bin/sh -c \"$last\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let host = RemoteHost {
+            alias: "web1".into(),
+            host_key:
+                "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEr/1jivRd3VWwmIZz+CrvCvuWaQUY1Esk+7y8qOP5S2"
+                    .into(),
+        };
+        let command = ["sh", "-c", "echo started; echo warned >&2; sleep 30"].map(String::from);
+        let out = ssh(&program, &host, &command, Duration::from_secs(2))
+            .await
+            .unwrap();
+        assert_eq!(out.exit_code, None);
+        assert_eq!(out.stdout, b"started\n");
+        assert_eq!(out.stderr, b"warned\n");
+        assert!(out.stopped.unwrap().contains("timeout"));
     }
 
     /// The bootstrap, given to each login shell found here the way sshd
