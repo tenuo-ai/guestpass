@@ -85,13 +85,6 @@ func makeMenuBarBoardingPassImage(active: Bool) -> NSImage {
     return img
 }
 
-private enum AppTab: String, CaseIterable, Identifiable {
-    case passes = "Projects"
-    case devices = "Agents"
-    case activity = "Activity"
-    var id: String { rawValue }
-}
-
 private enum PassOverlay {
     case none
     case addProject
@@ -101,7 +94,6 @@ private enum PassOverlay {
 struct PopoverView: View {
     @ObservedObject var controller: GuestpassController
 
-    @State private var selectedTab: AppTab = .passes
     @State private var passOverlay: PassOverlay = .none
     @State private var expandedPresetId: String?
     @State private var searchText: String = ""
@@ -167,7 +159,7 @@ struct PopoverView: View {
                     if controller.pendingApprovalCount > 0 {
                         approvalsSection
                     }
-                    switch selectedTab {
+                    switch controller.selectedTab {
                     case .passes:
                         passesTab
                     case .devices:
@@ -189,15 +181,15 @@ struct PopoverView: View {
             controller.reloadDiskState()
         }
         .onChange(of: controller.hotkeyFocusTick) { _, _ in
-            if controller.pendingApprovalCount == 0 {
-                selectedTab = .passes
+            if controller.pendingApprovalCount == 0, case .idle = controller.pairState {
+                controller.selectedTab = .passes
                 passOverlay = .none
                 searchFocused = true
             }
         }
         .onChange(of: controller.pairState) { _, newState in
             if case .confirming = newState {
-                selectedTab = .devices
+                controller.selectedTab = .devices
             }
         }
     }
@@ -288,7 +280,7 @@ struct PopoverView: View {
     // MARK: - Tab Bar
 
     private var tabBar: some View {
-        Picker("", selection: $selectedTab) {
+        Picker("", selection: $controller.selectedTab) {
             Text("Projects").tag(AppTab.passes)
             Text(controller.trustedGuests.isEmpty ? "Agents" : "Agents (\(controller.trustedGuests.count))")
                 .tag(AppTab.devices)
@@ -409,14 +401,15 @@ struct PopoverView: View {
                         .tint(brandAccent)
                         .controlSize(.small)
 
-                        if !controller.discoveredMcpServers.isEmpty {
-                            Button(action: { passOverlay = .shareMcp }) {
-                                Label("Share MCP", systemImage: "puzzlepiece.extension")
-                                    .font(.system(size: 12.5))
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                        Button(action: {
+                            controller.discoverLocalMcpServers()
+                            passOverlay = .shareMcp
+                        }) {
+                            Label("Share MCP", systemImage: "puzzlepiece.extension")
+                                .font(.system(size: 12.5))
                         }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                     }
                     .padding(.top, 2)
                 }
@@ -440,17 +433,18 @@ struct PopoverView: View {
                     }
                     .buttonStyle(.plain)
 
-                    if !controller.discoveredMcpServers.isEmpty {
-                        Button(action: { passOverlay = .shareMcp }) {
-                            Label("Share Local MCP", systemImage: "puzzlepiece.extension")
-                                .font(.system(size: 12.5, weight: .medium))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 6)
-                                .background(Color.primary.opacity(0.04))
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                        }
-                        .buttonStyle(.plain)
+                    Button(action: {
+                        controller.discoverLocalMcpServers()
+                        passOverlay = .shareMcp
+                    }) {
+                        Label("Share Local MCP", systemImage: "puzzlepiece.extension")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                            .background(Color.primary.opacity(0.04))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
                     }
+                    .buttonStyle(.plain)
                 }
                 .foregroundColor(.secondary)
             }
@@ -468,7 +462,7 @@ struct PopoverView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Button(controller.isSharing ? "Stop & Pair" : "Pair") {
-                        selectedTab = .devices
+                        controller.selectedTab = .devices
                         if controller.isSharing {
                             controller.stopSessionAndStartPairing()
                         } else {
@@ -598,7 +592,7 @@ struct PopoverView: View {
                         }
 
                         if isOn {
-                            Button("Activity") { selectedTab = .activity }
+                            Button("Activity") { controller.selectedTab = .activity }
                                 .font(.system(size: 11.5))
                                 .buttonStyle(.bordered)
                                 .controlSize(.mini)
@@ -765,9 +759,10 @@ struct PopoverView: View {
                 .buttonStyle(.borderless)
             }
 
-            Text("Detected in Claude Code / Cursor. Credentials stay on this Mac.")
+            Text("Detected in Claude Code, Claude Desktop, Cursor, or saved projects' .mcp.json. Credentials stay on this Mac.")
                 .font(.system(size: 11.5))
                 .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
 
             if let srv = selectedMcpServer {
                 HStack {
@@ -844,22 +839,41 @@ struct PopoverView: View {
                     Button("Save MCP Preset") {
                         let mTools = manualMcpTools.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
                         let mAsk = manualMcpAsk.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-                        controller.saveMcpUpstreamPreset(
+                        let saved = controller.saveMcpUpstreamPreset(
                             server: srv,
                             tools: controller.probedTools,
                             manualTools: mTools,
                             manualAsk: mAsk
                         )
-                        selectedMcpServer = nil
-                        manualMcpTools = ""
-                        manualMcpAsk = ""
-                        passOverlay = .none
+                        if saved {
+                            selectedMcpServer = nil
+                            manualMcpTools = ""
+                            manualMcpAsk = ""
+                            passOverlay = .none
+                        }
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(brandAccent)
                     .controlSize(.small)
                     .disabled(controller.probingMcpServerId == srv.id)
                 }
+            } else if controller.discoveredMcpServers.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("No local MCP servers found.")
+                        .font(.system(size: 12.5, weight: .medium))
+                    Text("Guestpass checks ~/.claude.json, Claude Desktop's claude_desktop_config.json, ~/.cursor/mcp.json, and .mcp.json inside saved projects.")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Refresh") { controller.discoverLocalMcpServers() }
+                        .font(.system(size: 11.5))
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.primary.opacity(0.04))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
             } else {
                 ForEach(controller.discoveredMcpServers) { srv in
                     Button(action: {
@@ -1151,7 +1165,7 @@ struct PopoverView: View {
                 Spacer()
                 Button("Go to Projects") {
                     controller.cancelPairing()
-                    selectedTab = .passes
+                    controller.selectedTab = .passes
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
@@ -1211,11 +1225,16 @@ struct PopoverView: View {
                                 .lineLimit(1)
                         }
                         Spacer()
-                        Button("Pair") { controller.pairDockerContainer(c) }
-                            .font(.system(size: 11.5, weight: .medium))
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                            .disabled(controller.isSharing)
+                        Button(controller.isSharing ? "Stop & Pair" : "Pair") {
+                            if controller.isSharing {
+                                controller.stopSessionAndPairDockerContainer(c)
+                            } else {
+                                controller.pairDockerContainer(c)
+                            }
+                        }
+                        .font(.system(size: 11.5, weight: .medium))
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
                     }
                     .padding(.horizontal, 9)
                     .padding(.vertical, 6)
@@ -1818,9 +1837,33 @@ struct SettingsView: View {
             Toggle("Require Touch ID or password to approve", isOn: $controller.requireTouchID)
             LabeledContent("Show Guestpass", value: "⌃⌥⌘G")
             LabeledContent("Command-line tool", value: controller.binaryVersion)
+            LabeledContent("Terminal PATH") {
+                HStack(spacing: 8) {
+                    Text(controller.cliPathStatus)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if controller.cliPathLocation == nil, controller.bundledBinaryPath != nil {
+                        Button("Install CLI") {
+                            controller.installCliToPath()
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+            if let message = controller.cliInstallMessage {
+                Text(message)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .formStyle(.grouped)
-        .frame(width: 380)
+        .frame(width: 420)
         .fixedSize()
+        .onAppear {
+            controller.refreshCliPathStatus()
+        }
     }
 }

@@ -78,8 +78,13 @@ final class GuestpassController: ObservableObject {
     @Published var probedTools: [McpToolChoice] = []
     @Published var mcpProbeNote: String?
 
-    // Global hotkey focus pulse
+    // Global hotkey focus pulse & shared navigation tab
+    @Published var selectedTab: AppTab = .passes
     @Published var hotkeyFocusTick: Int = 0
+
+    // Terminal CLI PATH installation status
+    @Published var cliPathLocation: String?
+    @Published var cliInstallMessage: String?
 
     // Preferences
     @Published var requireTouchID: Bool = UserDefaults.standard.bool(forKey: "requireTouchID") {
@@ -219,6 +224,106 @@ final class GuestpassController: ObservableObject {
         } else {
             binaryVersion = "CLI not found"
         }
+        refreshCliPathStatus()
+    }
+
+    var bundledBinaryPath: String? {
+        guard let resURL = Bundle.main.resourceURL else { return nil }
+        let path = resURL.appendingPathComponent("guestpass").path
+        return FileManager.default.isExecutableFile(atPath: path) ? path : nil
+    }
+
+    var standardShellCliPaths: [String] {
+        [
+            "/opt/homebrew/bin/guestpass",
+            "/usr/local/bin/guestpass",
+            homeURL.appendingPathComponent(".local/bin/guestpass").path,
+            homeURL.appendingPathComponent(".cargo/bin/guestpass").path,
+        ]
+    }
+
+    var cliPathStatus: String {
+        if let loc = cliPathLocation {
+            return loc.replacingOccurrences(of: homeURL.path, with: "~")
+        }
+        return bundledBinaryPath != nil ? "Bundled in app only" : "Not found"
+    }
+
+    func refreshCliPathStatus(searchPaths: [String]? = nil) {
+        let paths = searchPaths ?? standardShellCliPaths
+        cliPathLocation = paths.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    static func shellQuote(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    /// Symlinks the bundled `guestpass` CLI into a writable shell PATH directory
+    /// (`/usr/local/bin` if writable, otherwise `~/.local/bin`). Never overwrites
+    /// an existing non-Guestpass executable or symlink.
+    @discardableResult
+    func installCliToPath(
+        bundledPath: String? = nil,
+        candidateDirs: [String]? = nil,
+        existingSearchPaths: [String]? = nil
+    ) -> Bool {
+        let source = bundledPath ?? bundledBinaryPath
+        guard let source, FileManager.default.isExecutableFile(atPath: source) else {
+            cliInstallMessage = "Bundled guestpass CLI not found inside Guestpass.app."
+            return false
+        }
+        let search = existingSearchPaths ?? standardShellCliPaths
+        if let existing = search.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) {
+            cliPathLocation = existing
+            cliInstallMessage = "Already on PATH at \(existing.replacingOccurrences(of: homeURL.path, with: "~"))."
+            return true
+        }
+        let dirs = candidateDirs ?? [
+            "/usr/local/bin",
+            homeURL.appendingPathComponent(".local/bin").path,
+        ]
+        let fm = FileManager.default
+        for dir in dirs {
+            var isDir: ObjCBool = false
+            let exists = fm.fileExists(atPath: dir, isDirectory: &isDir)
+            if exists && !isDir.boolValue { continue }
+            if !exists {
+                let isInsideHome = dir == homeURL.path || dir.hasPrefix(homeURL.path + "/")
+                guard isInsideHome else { continue }
+                do {
+                    try fm.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+                } catch {
+                    continue
+                }
+            }
+            guard access(dir, W_OK) == 0 else { continue }
+            let target = URL(fileURLWithPath: dir, isDirectory: true).appendingPathComponent("guestpass").path
+            var st = stat()
+            if lstat(target, &st) == 0 {
+                guard st.st_mode & mode_t(S_IFMT) == mode_t(S_IFLNK) else { continue }
+                let dest = (try? fm.destinationOfSymbolicLink(atPath: target)) ?? ""
+                let isBroken = !fm.fileExists(atPath: target)
+                let isGuestpassApp = dest.contains("Guestpass.app/")
+                guard isBroken || isGuestpassApp else { continue }
+                try? fm.removeItem(atPath: target)
+            }
+            do {
+                try fm.createSymbolicLink(atPath: target, withDestinationPath: source)
+                cliPathLocation = target
+                let displayTarget = target.replacingOccurrences(of: homeURL.path, with: "~")
+                let envPath = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
+                if dir == "/usr/local/bin" || envPath.contains(dir) {
+                    cliInstallMessage = "Installed at \(displayTarget)."
+                } else {
+                    cliInstallMessage = "Installed at \(displayTarget). Add ~/.local/bin to your shell PATH if needed."
+                }
+                return true
+            } catch {
+                continue
+            }
+        }
+        cliInstallMessage = "Could not write to /usr/local/bin or ~/.local/bin. Run: sudo ln -sf \(Self.shellQuote(source)) /usr/local/bin/guestpass"
+        return false
     }
 
     func reloadDiskState() {
@@ -371,6 +476,7 @@ final class GuestpassController: ObservableObject {
                 try directory.writePresetData(encoded)
             }
             loadPresets()
+            discoverLocalMcpServers()
             sessionError = nil
             return true
         } catch {
@@ -386,6 +492,7 @@ final class GuestpassController: ObservableObject {
         guard let bin = binaryPath else { return }
         _ = runCapture(bin, args: ["preset", "remove", item.key])
         loadPresets()
+        discoverLocalMcpServers()
     }
 
     // MARK: - Trusted Guests
@@ -482,6 +589,32 @@ final class GuestpassController: ObservableObject {
         startPairing(overrideState: .dockerPairing(containerName: container.name), dockerTarget: container.name, forceDirect: true)
     }
 
+    func stopSessionAndPairDockerContainer(_ container: LocalDockerContainer) {
+        guard binaryPath != nil else {
+            pairState = .error("guestpass CLI binary not found")
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Stop sharing and pair \(container.name)?"
+        alert.informativeText = "This stops the current sharing session first. Keep MCP clients inside \(container.name) stopped until pairing and installation finish."
+        alert.addButton(withTitle: "Stop & Pair")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        stopSession()
+        let generation = sessionGeneration
+        let shutdown = shutdownTask
+        pairState = .dockerPairing(containerName: container.name)
+        Task {
+            await shutdown?.value
+            guard self.sessionGeneration == generation, !self.isSharing else {
+                if case .dockerPairing = self.pairState { self.pairState = .idle }
+                return
+            }
+            self.startPairing(overrideState: .dockerPairing(containerName: container.name), dockerTarget: container.name, forceDirect: true)
+        }
+    }
+
     static func formatDockerJoinError(containerName: String, output: String) -> String {
         let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = trimmed.lowercased()
@@ -545,13 +678,24 @@ final class GuestpassController: ObservableObject {
 
     func discoverLocalMcpServers() {
         var found: [DiscoveredMcpServer] = []
-        let sources: [(String, URL)] = [
-            ("Claude Code", homeURL.appendingPathComponent(".claude.json")),
-            ("Claude Desktop", homeURL.appendingPathComponent("Library/Application Support/Claude/claude_desktop_config.json")),
-            ("Cursor", homeURL.appendingPathComponent(".cursor/mcp.json")),
+        var sources: [(String, URL, Bool)] = [
+            ("Claude Code", homeURL.appendingPathComponent(".claude.json"), false),
+            ("Claude Desktop", homeURL.appendingPathComponent("Library/Application Support/Claude/claude_desktop_config.json"), false),
+            ("Cursor", homeURL.appendingPathComponent(".cursor/mcp.json"), false),
         ]
-        for (source, url) in sources {
-            guard let data = try? Data(contentsOf: url),
+        var seenProjects = Set<String>()
+        for preset in presets where preset.spec.upstreams == nil {
+            let rawPath = preset.isNamed ? (preset.spec.projectPath ?? "") : preset.key
+            guard !rawPath.isEmpty else { continue }
+            let canon = URL(fileURLWithPath: rawPath).standardizedFileURL.resolvingSymlinksInPath().path
+            guard seenProjects.insert(canon).inserted else { continue }
+            let folder = URL(fileURLWithPath: canon).lastPathComponent
+            let label = folder.isEmpty ? "Project" : "Project (\(folder))"
+            sources.append((label, URL(fileURLWithPath: canon, isDirectory: true).appendingPathComponent(".mcp.json"), true))
+        }
+        for (source, url, bounded) in sources {
+            let data = bounded ? readBoundedRegularFile(at: url) : (try? Data(contentsOf: url))
+            guard let data,
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let servers = obj["mcpServers"] as? [String: [String: Any]]
             else { continue }
@@ -619,7 +763,8 @@ final class GuestpassController: ObservableObject {
 
     /// Writes a strict `0600` Guestpass upstreams JSON file (stripping unknown fields)
     /// into `~/.guestpass/upstreams/<name>.json` and saves a named preset referencing it.
-    func saveMcpUpstreamPreset(server: DiscoveredMcpServer, tools: [McpToolChoice], manualTools: [String], manualAsk: [String]) {
+    @discardableResult
+    func saveMcpUpstreamPreset(server: DiscoveredMcpServer, tools: [McpToolChoice], manualTools: [String], manualAsk: [String]) -> Bool {
         do {
             try ensurePrivateDir(guestpassDir)
             try ensurePrivateDir(upstreamsDir)
@@ -649,7 +794,7 @@ final class GuestpassController: ObservableObject {
             let fileURL = upstreamsDir.appendingPathComponent("\(serverKey).json")
             try atomicPrivateWrite(data, to: fileURL)
 
-            saveNewPreset(
+            return saveNewPreset(
                 projectPath: homeURL.path,
                 named: "mcp-\(serverKey)",
                 reads: [],
@@ -663,6 +808,7 @@ final class GuestpassController: ObservableObject {
             )
         } catch {
             sessionError = "Could not save MCP preset: \(error.localizedDescription)"
+            return false
         }
     }
 
@@ -879,9 +1025,9 @@ final class GuestpassController: ObservableObject {
 
     func handleDeepLink(_ url: URL) {
         guard url.scheme == "guestpass" else { return }
-        NSApp.activate(ignoringOtherApps: true)
-        hotkeyFocusTick += 1
+        NSApp?.activate(ignoringOtherApps: true)
         if url.host == "pair" {
+            selectedTab = .devices
             startPairing()
         } else if url.host == "answer",
                   let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
@@ -890,6 +1036,7 @@ final class GuestpassController: ObservableObject {
                   parsed.scheme == "https",
                   parsed.path.hasPrefix("/r/")
         {
+            selectedTab = .passes
             incomingWebRequestLink = link
         }
     }

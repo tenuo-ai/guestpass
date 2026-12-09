@@ -414,6 +414,52 @@ print('Installed',file=sys.stderr,flush=True)
         check(!directCheck.useDirectPairing, "forceDirect does not permanently mutate useDirectPairing")
         directCheck.cancelPairing()
 
+        // Project-level .mcp.json discovery reads regular files and skips symlinks/FIFOs.
+        let mcpProject = editHome.appendingPathComponent("proj-mcp")
+        let mcpSymlinkProject = editHome.appendingPathComponent("proj-mcp-link")
+        try FileManager.default.createDirectory(at: mcpProject, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: mcpSymlinkProject, withIntermediateDirectories: true)
+        let projectMcpFile = mcpProject.appendingPathComponent(".mcp.json")
+        try Data(#"{"mcpServers":{"proj-tool":{"command":"node","args":["server.js"]}}}"#.utf8).write(to: projectMcpFile)
+        try FileManager.default.createSymbolicLink(at: mcpSymlinkProject.appendingPathComponent(".mcp.json"), withDestinationURL: projectMcpFile)
+        check(editApp.saveNewPreset(projectPath: mcpProject.path, named: nil, reads: [], listRoot: true, envInfo: false, commandText: "", githubRepo: "", githubPR: "", allowComments: false), "save project with .mcp.json")
+        check(editApp.saveNewPreset(projectPath: mcpSymlinkProject.path, named: nil, reads: [], listRoot: true, envInfo: false, commandText: "", githubRepo: "", githubPR: "", allowComments: false), "save project with symlink .mcp.json")
+        check(editApp.discoveredMcpServers.contains { $0.source == "Project (proj-mcp)" && $0.name == "proj-tool" }, "project .mcp.json discovered")
+        check(!editApp.discoveredMcpServers.contains { $0.source == "Project (proj-mcp-link)" }, "symlink .mcp.json skipped")
+        let emptyToolSave = editApp.saveMcpUpstreamPreset(server: editApp.discoveredMcpServers.first { $0.name == "proj-tool" }!, tools: [disabled], manualTools: [], manualAsk: [])
+        check(!emptyToolSave && editApp.sessionError != nil, "MCP preset save returns false when no tools selected")
+
+        // Deep links switch the shared tab state appropriately.
+        editApp.binaryPath = nil
+        editApp.selectedTab = .passes
+        editApp.handleDeepLink(URL(string: "guestpass://pair")!)
+        check(editApp.selectedTab == .devices, "guestpass://pair focuses Agents tab")
+        editApp.handleDeepLink(URL(string: "guestpass://answer?link=https://guest.tenuo.ai/r/abc123")!)
+        check(editApp.selectedTab == .passes && editApp.incomingWebRequestLink == "https://guest.tenuo.ai/r/abc123", "guestpass://answer focuses Projects tab")
+
+        // CLI PATH installation symlinks into a writable dir, never overwrites existing binaries,
+        // and replaces broken symlinks safely.
+        let cliRoot = root.appendingPathComponent("cli-install")
+        let bundledBin = cliRoot.appendingPathComponent("Guestpass.app/Contents/Resources/guestpass")
+        let binDir = cliRoot.appendingPathComponent("bin")
+        let existingDir = cliRoot.appendingPathComponent("existing-bin")
+        try FileManager.default.createDirectory(at: bundledBin.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: existingDir, withIntermediateDirectories: true)
+        try Data("#!/bin/sh\necho ok\n".utf8).write(to: bundledBin)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bundledBin.path)
+        let brokenLink = binDir.appendingPathComponent("guestpass")
+        try FileManager.default.createSymbolicLink(atPath: brokenLink.path, withDestinationPath: "/nonexistent/guestpass")
+        let cliApp = GuestpassController(homeURL: cliRoot, loadSystemState: false)
+        check(cliApp.installCliToPath(bundledPath: bundledBin.path, candidateDirs: [binDir.path], existingSearchPaths: [brokenLink.path]), "replaces broken symlink")
+        check(cliApp.cliPathLocation == brokenLink.path, "records installed CLI path")
+        check((try? FileManager.default.destinationOfSymbolicLink(atPath: brokenLink.path)) == bundledBin.path, "symlink points to bundled CLI")
+        let existingBin = existingDir.appendingPathComponent("guestpass")
+        try Data("#!/bin/sh\necho custom\n".utf8).write(to: existingBin)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: existingBin.path)
+        check(cliApp.installCliToPath(bundledPath: bundledBin.path, candidateDirs: [existingDir.path], existingSearchPaths: [existingBin.path]), "respects existing CLI on PATH")
+        check(try String(contentsOf: existingBin, encoding: .utf8).contains("custom"), "existing CLI binary left untouched")
+
         print("macOS regression tests passed")
     }
 }

@@ -1,5 +1,12 @@
 import Foundation
 
+enum AppTab: String, CaseIterable, Identifiable {
+    case passes = "Projects"
+    case devices = "Agents"
+    case activity = "Activity"
+    var id: String { rawValue }
+}
+
 /// Preserve argument boundaries in approvals and activity, as the dashboard does.
 func displayCommand(_ argv: [String]) -> String {
     let safe = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_@%+=:,./-")
