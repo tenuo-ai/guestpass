@@ -415,6 +415,37 @@ guestpass owner --control-file /private/path/owner.json stop
 
 `close` ends all access, seals the record and prints it. `stop` ends the command. Run `close` first, and check that the file was saved before you run `stop`.
 
+### Always-on host with systemd
+
+To keep a headless Linux VM or server reachable on its persistent `--listen` address across session deadlines and reboots without keeping a terminal open, combine `--keep-listening` with `--evidence-dir` and `guestpass systemd-unit`:
+
+```sh
+# 1. Trust your laptop's key once on the server
+guestpass trust add my-laptop YOUR_PUBLIC_KEY
+
+# 2. Save a private preset (stored in ~/.guestpass/presets.json, mode 0600)
+guestpass expose /srv/app --read-dir logs --env-info \
+  --listen --keep-listening --telegram \
+  --evidence-dir ~/.guestpass/records \
+  --save staging-vm
+```
+
+Each rotated session keeps a finite deadline (default 24 hours, configurable with `--seconds`), a fresh session root key, and its own sealed `sharing-<id>.json` record inside `--evidence-dir`. Incoming requests still come only from keys in `guestpass trust`, still wait for your approval (Telegram or `--control-file`), and each granted pass still expires after 15 minutes. Stopping the service with `Ctrl-C`, `SIGTERM` or `guestpass owner stop` seals the active record and exits cleanly.
+
+Print and install a `systemd --user` service (no root required). The unit needs a binary whose path stays fixed: install a release binary from [GitHub Releases](https://github.com/tenuo-ai/guestpass/releases/latest), not the npm package, which runs from a new temporary copy each time. Name how you answer requests, `--telegram` or `--control-file`, in the preset or on the command line:
+
+```sh
+mkdir -p ~/.config/systemd/user
+guestpass systemd-unit --project /srv/app --preset staging-vm \
+  --evidence-dir ~/.guestpass/records \
+  > ~/.config/systemd/user/guestpass.service
+systemctl --user daemon-reload
+systemctl --user enable --now guestpass.service
+loginctl enable-linger "$USER"
+```
+
+For a system-wide unit under `/etc/systemd/system/guestpass.service`, pass `--system --user SERVICE_USER` (a non-root user is required; `root` is refused).
+
 ### With nobody at the machine
 
 A CI job or a service has nobody to approve a guest. Name the key you will let in when you start the session:

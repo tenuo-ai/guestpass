@@ -17,6 +17,7 @@ pub mod presets;
 mod qr;
 mod remote;
 pub mod standby;
+pub mod systemd;
 pub mod telegram;
 pub mod trust;
 mod upstream;
@@ -31,7 +32,7 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use tenuo::SigningKey;
 use tokio::sync::Mutex;
 
-#[derive(Args)]
+#[derive(Args, Clone)]
 #[command(group(clap::ArgGroup::new("github_source").multiple(true)))]
 pub struct Expose {
     #[command(flatten)]
@@ -109,8 +110,12 @@ pub struct Expose {
     seconds: Option<u64>,
     /// Where to write the session's record. An existing file is never
     /// overwritten.
-    #[arg(long, value_name = "FILE")]
+    #[arg(long, value_name = "FILE", conflicts_with = "evidence_dir")]
     evidence: Option<PathBuf>,
+    /// Directory where each session writes a new `sharing-<id>.json` record.
+    /// Safe for services that restart or rotate sessions with `--keep-listening`.
+    #[arg(long, value_name = "DIR", conflicts_with = "evidence")]
+    evidence_dir: Option<PathBuf>,
     /// For a server without a browser: write the private file that
     /// `guestpass owner` uses to run this session. Never overwritten.
     #[arg(long, value_name = "FILE")]
@@ -177,6 +182,12 @@ pub struct Expose {
     /// do not keep is refused without a word to you.
     #[arg(long, conflicts_with_all = ["request", "public_demo"])]
     listen: bool,
+    /// With --listen: when a session reaches its deadline (default 24 hours),
+    /// seal its signed record and immediately start a fresh session on the
+    /// same persistent address until stopped with Ctrl-C, SIGTERM or
+    /// `guestpass owner stop`.
+    #[arg(long, conflicts_with_all = ["evidence", "request", "public_demo"])]
+    keep_listening: bool,
     /// Answer from your Telegram: guests who wait to be let in, and calls
     /// that wait for your approval, each shown whole. Link a bot of your
     /// own first with `guestpass telegram link`. Tools wait for your
@@ -1075,8 +1086,12 @@ fn apply_preset(args: &mut Expose, spec: presets::PresetSpec) {
     args.env_info |= spec.env_info;
     args.no_auto |= spec.no_auto;
     args.listen |= spec.listen;
+    args.keep_listening |= spec.keep_listening;
     args.telegram |= spec.telegram;
     args.allow_comments |= spec.allow_comments;
+    if args.evidence_dir.is_none() && args.evidence.is_none() {
+        args.evidence_dir = spec.evidence_dir;
+    }
     if args.command.is_empty() {
         args.command = spec.command;
     }
@@ -1117,6 +1132,12 @@ fn capture_preset(args: &Expose) -> Result<presets::PresetSpec> {
         .as_deref()
         .map(resolve_preset_path)
         .transpose()?;
+    // Kept as written, so a link there is refused when the preset runs.
+    let cwd = std::env::current_dir()?;
+    let evidence_dir = args
+        .evidence_dir
+        .as_deref()
+        .map(|dir| absolute_unresolved(dir, &cwd));
     Ok(presets::PresetSpec {
         project_path: Some(resolve_preset_path(&args.project)?),
         reads: args.reads.clone(),
@@ -1139,6 +1160,8 @@ fn capture_preset(args: &Expose) -> Result<presets::PresetSpec> {
         pr: args.pr,
         allow_comments: args.allow_comments,
         listen: args.listen,
+        keep_listening: args.keep_listening,
+        evidence_dir,
         telegram: args.telegram,
         seconds: args.seconds,
     })
@@ -1161,7 +1184,60 @@ fn validate_merged_expose(args: &Expose) -> Result<()> {
         !(args.listen && args.request.is_some()),
         "--listen cannot be combined with --for"
     );
+    ensure!(
+        !(args.evidence.is_some() && args.evidence_dir.is_some()),
+        "--evidence and --evidence-dir cannot both be set"
+    );
+    if args.keep_listening {
+        ensure!(args.listen, "--keep-listening requires --listen");
+        ensure!(
+            args.evidence.is_none(),
+            "--keep-listening rotates sessions and cannot write to a single --evidence file; use --evidence-dir DIR instead"
+        );
+        ensure!(
+            args.request.is_none() && args.public_demo.is_none() && !args.demo,
+            "--keep-listening cannot be combined with --for, --public-demo, or demo mode"
+        );
+    }
     Ok(())
+}
+
+/// `path` made absolute against `cwd` and cleaned of `.` and trailing
+/// slashes, without following links: `records/` and `records/.` name the
+/// link `records` itself, which the evidence directory must not be.
+pub(super) fn absolute_unresolved(path: &std::path::Path, cwd: &std::path::Path) -> PathBuf {
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        cwd.join(path)
+    };
+    joined.components().collect()
+}
+
+fn prepare_evidence_in_dir(directory: &std::path::Path, room_id: &str) -> Result<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    let directory = &absolute_unresolved(directory, &std::env::current_dir()?);
+    match std::fs::symlink_metadata(directory) {
+        Ok(meta) => ensure!(meta.is_dir(), "evidence directory must not be a symlink"),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(directory)?;
+            ensure!(
+                std::fs::symlink_metadata(directory)?.is_dir(),
+                "evidence directory must not be a symlink"
+            );
+        }
+        Err(err) => return Err(err.into()),
+    }
+    Ok(directory.join(format!("sharing-{room_id}.json")))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionEnd {
+    Stop,
+    Rotate,
 }
 
 pub async fn expose(args: Expose) -> Result<()> {
@@ -1180,7 +1256,143 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
         args.grants.is_empty() || (args.save.is_none() && args.public_demo.is_none()),
         "command grants cannot be saved in presets or used in public demos"
     );
-    let session_seconds = args.seconds.unwrap_or(1800);
+    let keep_listening = args.keep_listening;
+    let shutdown = shutdown_signal()?;
+    loop {
+        let run_args = args.clone();
+        // Save the preset at most once (on the initial session start).
+        args.save = None;
+        match expose_session_once(run_args, profile.clone(), shutdown.clone()).await? {
+            SessionEnd::Stop => return Ok(()),
+            // A Ctrl-C or SIGTERM that came while the session closed stops
+            // the command here, rather than starting another session.
+            _ if *shutdown.borrow() => return Ok(()),
+            SessionEnd::Rotate if keep_listening => {
+                eprintln!(
+                    "Session window ended; starting a fresh listening session on the same address."
+                );
+            }
+            SessionEnd::Rotate => return Ok(()),
+        }
+    }
+}
+
+/// Ctrl-C and SIGTERM for the whole command, latched: one that arrives
+/// while a session closes, or before the next one listens, is kept, not
+/// lost between the two.
+fn shutdown_signal() -> Result<tokio::sync::watch::Receiver<bool>> {
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = terminate.recv() => {}
+        }
+        let _ = tx.send(true);
+        // The sender stays, so the latched value is never a closed channel.
+        std::future::pending::<()>().await;
+    });
+    Ok(rx)
+}
+
+/// Removes the control file at `path` only if it is still this session's
+/// (its token), under the same lock a starting host takes: a host that
+/// started on the path meanwhile keeps its file.
+fn remove_own_control_file(path: &std::path::Path, token: &str) {
+    let Ok(_lock) = control_file_lock(path) else {
+        return;
+    };
+    let ours = std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<control::Descriptor>(&bytes).ok())
+        .is_some_and(|descriptor| descriptor.token == token);
+    if ours {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// An exclusive lock on `<path>.lock`, for as long as it is held.
+fn control_file_lock(path: &std::path::Path) -> Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut name = path.as_os_str().to_owned();
+    name.push(".lock");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(std::path::PathBuf::from(name))?;
+    rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)?;
+    Ok(file)
+}
+
+/// A control file left by a session that is gone (a crash, a killed
+/// service) is removed, so a restarted service can write its own. One that
+/// a session still answers at, or that is not a control file, stays.
+async fn clear_stale_control_file(path: &std::path::Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return Ok(());
+    };
+    let not_ours = || {
+        anyhow::anyhow!(
+            "{} exists and is not a control file this command can replace; remove it or name another",
+            path.display()
+        )
+    };
+    if !meta.is_file() || meta.mode() & 0o077 != 0 || meta.len() > 4096 {
+        return Err(not_ours());
+    }
+    // Only what `guestpass owner` itself accepts as a descriptor is ever
+    // removed: anything else at this path is the owner's, and stays.
+    let descriptor: control::Descriptor =
+        serde_json::from_slice(&std::fs::read(path)?).map_err(|_| not_ours())?;
+    let origin = reqwest::Url::parse(&descriptor.url).map_err(|_| not_ours())?;
+    let (Some("127.0.0.1"), Some(port)) = (origin.host_str(), origin.port()) else {
+        return Err(not_ours());
+    };
+    if origin.scheme() != "http"
+        || origin.path() != "/"
+        || origin.query().is_some()
+        || origin.fragment().is_some()
+        || !origin.username().is_empty()
+        || origin.password().is_some()
+        || descriptor.token.len() != 43
+    {
+        return Err(not_ours());
+    }
+    let answering = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        tokio::net::TcpStream::connect(("127.0.0.1", port)),
+    )
+    .await
+    .is_ok_and(|connected| connected.is_ok());
+    ensure!(
+        !answering,
+        "{} belongs to a session that is still running (127.0.0.1:{port}); stop it with `guestpass owner --control-file {} stop`",
+        path.display(),
+        path.display()
+    );
+    std::fs::remove_file(path)?;
+    eprintln!(
+        "Replaced {}, left by a session that has ended.",
+        path.display()
+    );
+    Ok(())
+}
+
+async fn expose_session_once(
+    args: Expose,
+    profile: Option<serde_json::Value>,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) -> Result<SessionEnd> {
+    let session_seconds = args.seconds.unwrap_or(if args.keep_listening {
+        guestpass_session::room::MAX_TTL
+    } else {
+        1800
+    });
     let preset_to_save = match args.save.clone() {
         Some(save_arg) => {
             let name = (!save_arg.is_empty() && save_arg != ".").then_some(save_arg);
@@ -1489,21 +1701,15 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
         room.single_guest()?;
         room.record("support_profile", profile)?;
     }
-    let evidence = match args.evidence {
-        Some(path) => path,
-        None => {
-            use std::os::unix::fs::DirBuilderExt;
+    let evidence = match (&args.evidence, &args.evidence_dir) {
+        (Some(path), _) => path.clone(),
+        (None, Some(directory)) => prepare_evidence_in_dir(directory, &room.id)?,
+        (None, None) => {
             let directory = tools.project_root.join(".guestpass");
-            if !directory.exists() {
-                std::fs::DirBuilder::new().mode(0o700).create(&directory)?;
-            }
-            ensure!(
-                std::fs::symlink_metadata(&directory)?.is_dir(),
-                "evidence directory must not be a symlink"
-            );
+            let path = prepare_evidence_in_dir(&directory, &room.id)?;
             // The record stays in the project, out of its commits.
             crate::proof::exclude_from_git(&tools.project_root)?;
-            directory.join(format!("sharing-{}.json", room.id))
+            path
         }
     };
     // Reserve a private evidence destination before opening any network endpoint.
@@ -1671,6 +1877,10 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let dashboard_url = if let Some(path) = &args.control_file {
+        // Held while a left-over file is checked, removed and replaced, so
+        // two hosts starting on one path cannot remove each other's file.
+        let _lock = control_file_lock(path)?;
+        clear_stale_control_file(path).await?;
         private_write(
             path,
             &serde_json::to_vec(&control::Descriptor {
@@ -1884,7 +2094,7 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
                 ui.abort();
                 endpoint.close().await;
                 if let Some(path) = &args.control_file {
-                    let _ = std::fs::remove_file(path);
+                    remove_own_control_file(path, &host.control);
                 }
                 return Err(error);
             }
@@ -1975,7 +2185,6 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
             }
         }
     };
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     // The demo ends by itself once its session is over.
     let played = async {
         match guest.as_mut() {
@@ -1985,7 +2194,13 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
             None => std::future::pending().await,
         }
     };
-    tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = terminate.recv() => {}, _ = end => {}, _ = played => {} }
+    let mut ended_by_signal = false;
+    tokio::select! {
+        _ = shutdown.wait_for(|stop| *stop) => { ended_by_signal = true; },
+        _ = end => {},
+        _ = played => { ended_by_signal = true; },
+    }
+    let was_stopped = host.room.lock().await.was_stopped();
     if let Some(answering) = answering {
         answering.abort();
     }
@@ -1999,11 +2214,11 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
         guest.abort();
         endpoint.close().await;
         demo::closing(&host).await;
-        return Ok(());
+        return Ok(SessionEnd::Stop);
     }
     endpoint.close().await;
     if let Some(path) = &args.control_file {
-        let _ = std::fs::remove_file(path);
+        remove_own_control_file(path, &host.control);
     }
     if let Some(path) = &args.public_demo {
         // The demo is over with this host: stop offering it.
@@ -2013,7 +2228,14 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
     if let Some(error) = refused_later.lock().ok().and_then(|mut why| why.take()) {
         return Err(error);
     }
-    Ok(())
+    // The owner may have said stop while the session was closing: read
+    // again now that the owner's page is down.
+    let stopped_by_owner = host.room.lock().await.stopped_by_owner();
+    if !ended_by_signal && !was_stopped && !stopped_by_owner && args.keep_listening {
+        Ok(SessionEnd::Rotate)
+    } else {
+        Ok(SessionEnd::Stop)
+    }
 }
 /// Writes a demo host's public address, replacing the file whole: a
 /// gateway never reads half of one.
@@ -4536,5 +4758,137 @@ mod result_tests {
             .unwrap()
             .expose;
         assert_eq!(named.preset.as_deref(), Some("backend"));
+    }
+
+    /// A file at the control-file path that `guestpass owner` would not
+    /// accept is never removed, even when nothing answers its port.
+    /// A host that ends removes its control file only while the file is
+    /// still its own: a host that started on the path meanwhile keeps its.
+    #[test]
+    fn a_host_removes_only_its_own_control_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("owner.json");
+        let mine = "m".repeat(43);
+        let theirs = "t".repeat(43);
+        let write = |token: &str| {
+            std::fs::write(
+                &path,
+                format!(r#"{{"url":"http://127.0.0.1:1/","token":"{token}"}}"#),
+            )
+            .unwrap()
+        };
+        write(&theirs);
+        super::remove_own_control_file(&path, &mine);
+        assert!(path.exists(), "another host's file stays");
+        write(&mine);
+        super::remove_own_control_file(&path, &mine);
+        assert!(!path.exists(), "its own file goes");
+    }
+
+    #[tokio::test]
+    async fn only_a_dead_control_file_is_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("owner.json");
+        let write = |body: &str| {
+            std::fs::write(&path, body).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        // A closed port: bind one, note it, let it go.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        write(&format!(
+            r#"{{"url":"http://127.0.0.1:{port}/api","token":"x"}}"#
+        ));
+        assert!(super::clear_stale_control_file(&path).await.is_err());
+        assert!(path.exists(), "a file that is not a descriptor stays");
+        let token = "a".repeat(43);
+        write(&format!(
+            r#"{{"url":"http://127.0.0.1:{port}/","token":"{token}"}}"#
+        ));
+        super::clear_stale_control_file(&path).await.unwrap();
+        assert!(!path.exists(), "a dead session's descriptor goes");
+        // One a session still answers at stays.
+        let live = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = live.local_addr().unwrap().port();
+        write(&format!(
+            r#"{{"url":"http://127.0.0.1:{port}/","token":"{token}"}}"#
+        ));
+        assert!(super::clear_stale_control_file(&path).await.is_err());
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn keep_listening_and_evidence_dir_presets_and_validation() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Wrapper {
+            #[command(flatten)]
+            expose: super::Expose,
+        }
+
+        let initial = Wrapper::try_parse_from([
+            "expose",
+            ".",
+            "--read",
+            "Cargo.toml",
+            "--listen",
+            "--keep-listening",
+            "--evidence-dir",
+            "/tmp/gp-records",
+        ])
+        .unwrap()
+        .expose;
+        super::validate_merged_expose(&initial).unwrap();
+        let captured = super::capture_preset(&initial).unwrap();
+        assert!(captured.keep_listening);
+        assert_eq!(
+            captured.evidence_dir,
+            Some(std::path::PathBuf::from("/tmp/gp-records"))
+        );
+
+        // Applying a keep-listening preset with a single --evidence file is refused.
+        let mut bad =
+            Wrapper::try_parse_from(["expose", ".", "--preset", "--evidence", "/tmp/single.json"])
+                .unwrap()
+                .expose;
+        super::apply_preset(&mut bad, captured);
+        assert!(super::validate_merged_expose(&bad).is_err());
+
+        // prepare_evidence_in_dir creates distinct paths and refuses symlinks (including dangling).
+        let temp = tempfile::tempdir().unwrap();
+        let records = temp.path().join("records/sub");
+        let first = super::prepare_evidence_in_dir(&records, "room1").unwrap();
+        let second = super::prepare_evidence_in_dir(&records, "room2").unwrap();
+        assert_ne!(first, second);
+        assert!(first.ends_with("sharing-room1.json"));
+        #[cfg(unix)]
+        {
+            let link = temp.path().join("link-records");
+            std::os::unix::fs::symlink(&records, &link).unwrap();
+            assert!(super::prepare_evidence_in_dir(&link, "room3").is_err());
+            // A trailing slash or `/.` still names the link, not its target.
+            for spelling in [
+                format!("{}/", link.display()),
+                format!("{}/.", link.display()),
+            ] {
+                assert!(
+                    super::prepare_evidence_in_dir(std::path::Path::new(&spelling), "room5")
+                        .is_err(),
+                    "{spelling}"
+                );
+            }
+            assert_eq!(
+                super::absolute_unresolved(std::path::Path::new("link-records/."), temp.path()),
+                link
+            );
+
+            let dangling = temp.path().join("dangling-records");
+            std::os::unix::fs::symlink(temp.path().join("missing"), &dangling).unwrap();
+            assert!(super::prepare_evidence_in_dir(&dangling, "room4").is_err());
+        }
     }
 }

@@ -57,6 +57,10 @@ pub struct PresetSpec {
     #[serde(default, skip_serializing_if = "is_false")]
     pub listen: bool,
     #[serde(default, skip_serializing_if = "is_false")]
+    pub keep_listening: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_dir: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "is_false")]
     pub telegram: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seconds: Option<u64>,
@@ -101,7 +105,14 @@ impl PresetSpec {
             parts.push(format!("upstreams: {}", up.display()));
         }
         if self.listen {
-            parts.push("listen".into());
+            parts.push(if self.keep_listening {
+                "listen (keep-listening)".into()
+            } else {
+                "listen".into()
+            });
+        }
+        if let Some(dir) = &self.evidence_dir {
+            parts.push(format!("evidence-dir: {}", dir.display()));
         }
         if self.telegram {
             parts.push("telegram".into());

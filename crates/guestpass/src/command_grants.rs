@@ -10,7 +10,7 @@ use std::{
     sync::Arc,
 };
 
-#[derive(Args, Default)]
+#[derive(Args, Clone, Default)]
 pub struct CommandGrants {
     /// Allow this exact command to connect to localhost:PORT or unix:/absolute/socket
     /// (repeatable; macOS only). 127.0.0.1 and [::1] are also accepted.

@@ -481,6 +481,9 @@ pub struct Room {
     events: Vec<SignedEvent>,
     closed: bool,
     stopping: bool,
+    /// The owner said stop or close; sealing stops a session too, and is
+    /// not this.
+    stopped_by_owner: bool,
     started: std::time::Instant,
     started_at: u64,
     pub replacements: BTreeMap<String, String>,
@@ -535,6 +538,7 @@ impl Room {
             events: vec![],
             closed: false,
             stopping: false,
+            stopped_by_owner: false,
             started: std::time::Instant::now(),
             started_at: now(),
             replacements: BTreeMap::new(),
@@ -1830,6 +1834,20 @@ impl Room {
     pub fn stop(&mut self) {
         self.stopping = true;
     }
+    /// The owner's stop or close: the session ends, and a host that starts
+    /// sessions one after another does not start the next.
+    pub fn stop_by_owner(&mut self) {
+        self.stopping = true;
+        self.stopped_by_owner = true;
+    }
+    pub fn stopped_by_owner(&self) -> bool {
+        self.stopped_by_owner
+    }
+    /// Whether this session was explicitly stopped or closed (as opposed to
+    /// reaching its natural deadline).
+    pub fn was_stopped(&self) -> bool {
+        self.closed || self.stopping
+    }
     pub fn last_sequence(&self) -> u64 {
         self.events.len().saturating_sub(1) as u64
     }
@@ -1852,6 +1870,16 @@ mod tests {
     use guestpass_authz::call_args;
     use guestpass_authz::narrow;
     use guestpass_manifest::{FileId, PolicyRef, Target};
+    #[test]
+    fn only_the_owners_stop_is_told_apart() {
+        let mut sealed = room();
+        sealed.stop();
+        sealed.close().unwrap();
+        assert!(sealed.was_stopped() && !sealed.stopped_by_owner());
+        let mut asked = room();
+        asked.stop_by_owner();
+        assert!(asked.was_stopped() && asked.stopped_by_owner());
+    }
     fn room() -> Room {
         let m = Manifest::from_groups(
             PolicyRef {

@@ -15,7 +15,7 @@ url = "2"
 qrcode = { version = "0.15", default-features = false }
 percent-encoding = "2"
 libc = "0.2"
-rustix = { version = "1", features = ["termios", "system", "process"] }
+rustix = { version = "1", features = ["termios", "system", "process", "fs"] }
 anyhow.workspace = true
 globset.workspace = true
 clap.workspace = true
