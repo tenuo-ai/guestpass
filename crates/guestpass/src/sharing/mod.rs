@@ -14,7 +14,9 @@ mod picker;
 pub mod postgres;
 pub mod presets;
 mod qr;
+pub mod recipes;
 mod remote;
+pub mod ssh;
 pub mod standby;
 pub mod support;
 pub mod systemd;
@@ -1164,6 +1166,7 @@ fn capture_preset(args: &Expose) -> Result<presets::PresetSpec> {
         evidence_dir,
         telegram: args.telegram,
         seconds: args.seconds,
+        from: None,
     })
 }
 

@@ -35,6 +35,7 @@ Run Guestpass on the **host** (the machine with the files, commands or credentia
 | [Container or VPS agent](#run-your-agent-unattended-in-a-container-with-your-laptops-tools) | Docker container or VPS | Your laptop | `guestpass pair` on the laptop, `guestpass join` in the box |
 | [Failed CI runner](#debug-the-ci-job-that-only-fails-on-the-runner) | Your laptop | The failed CI runner | The repository variable `GUESTPASS_KEY` |
 | [Remote VM or container](docs/remote-host.md) | Your laptop | A container, staging VM or headless box | `guestpass expose --admit` (no SSH shell) |
+| [Named commands on your servers](docs/servers.md) | Your laptop or a paired box | Your laptop, which runs the commands you name over your own `ssh` | `guestpass pair` and `join` for a box, or an invitation for an agent on your laptop |
 | [A person helping you](docs/multi-user-sharing.md) | Their machine | Your laptop | A link you send; you approve when the key their page shows matches the one on your dashboard |
 
 ## Use cases

@@ -64,6 +64,17 @@ pub struct PresetSpec {
     pub telegram: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seconds: Option<u64>,
+    /// The built-in recipe this preset was made from, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<RecipeRef>,
+}
+
+/// Which recipe, and which version of it, wrote a preset.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecipeRef {
+    pub recipe: String,
+    pub version: u32,
 }
 
 impl PresetSpec {
@@ -117,6 +128,9 @@ impl PresetSpec {
         if self.telegram {
             parts.push("telegram".into());
         }
+        if let Some(from) = &self.from {
+            parts.push(format!("from recipe {}@{}", from.recipe, from.version));
+        }
         if parts.is_empty() {
             "(empty)".into()
         } else {
@@ -164,6 +178,12 @@ enum PresetSubcommand {
         /// Optional preset name or project path. Defaults to the current directory.
         name: Option<String>,
     },
+    /// Make a named preset from a built-in recipe (see `guestpass recipe list`).
+    ///
+    /// Asks the recipe's questions, shows what the preset will offer, and
+    /// saves it. Answer questions ahead with --set, for example
+    /// `--set servers=web1 --set units.web1=api.service`.
+    New(super::recipes::NewArgs),
 }
 
 pub fn run(args: PresetCmd) -> Result<()> {
@@ -193,6 +213,7 @@ pub fn run(args: PresetCmd) -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&spec)?);
             Ok(())
         }
+        PresetSubcommand::New(args) => super::recipes::new_preset(&home, &cwd, args),
         PresetSubcommand::Remove { name } => {
             let removed = remove_for_cli(&home, &cwd, name.as_deref())?;
             ensure!(removed, "no matching saved preset found");
@@ -374,6 +395,12 @@ pub(super) fn save_preset(
         };
         Ok((label, true))
     })
+}
+
+/// Whether a named preset exists, for commands that would replace it.
+pub(super) fn named_exists(home: &Path, name: &str) -> Result<bool> {
+    let key = validate_preset_name(name)?;
+    Ok(load(home)?.named.contains_key(&key))
 }
 
 pub(super) fn load_preset(
