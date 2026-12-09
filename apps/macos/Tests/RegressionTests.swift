@@ -42,6 +42,8 @@ struct RegressionTests {
         check(mismatchedState.automaticInvitationIds.isEmpty, "a different claiming key is not hidden")
         let truncatedState = try activityState(#"[{"event":{"sequence":3,"time":0,"kind":"claim_requested","details":{"id":"auto","name":"my-box","holder":"key"}}},{"event":{"sequence":2,"time":0,"kind":"invited","details":{"id":"auto","name":"my-box"}}}]"#)
         check(truncatedState.activityLines.count == 2, "a truncated window keeps uncorrelated events visible")
+        let template: ManifestItem = try decode(#"{"id":8,"target":{"kind":"run","argv":["tail","-n","{n}","{file}"],"params":{"n":{"kind":"int","min":1,"max":5},"file":{"kind":"path","glob":"logs/**"}}}}"#)
+        check(template.label.contains("parameters:") && template.label.contains("\"max\" : 5") && template.label.contains("logs"), "approval labels include all template constraints")
         let items = [UInt32(3): run]
         let names = ["g1": "my-box"]
         let admitted: AuditEvent = try decode(#"{"sequence":1,"time":0,"kind":"admitted","details":{"id":"g1","name":"someone-else"}}"#)

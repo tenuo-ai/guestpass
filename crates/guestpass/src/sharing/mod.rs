@@ -374,9 +374,15 @@ fn named_items(
             let what = match &item.target {
                 Target::Read { path, .. } => format!("read {path}"),
                 Target::Run {
-                    argv, host_grants, ..
+                    argv,
+                    params,
+                    host_grants,
+                    ..
                 } => {
-                    let mut description = format!("run {}", argv.join(" "));
+                    let mut description = format!(
+                        "run {}",
+                        guestpass_manifest::format_run_command(argv, params)
+                    );
                     if let Some(grants) = host_grants {
                         description.push_str(&format!(" ({})", grants.describe()));
                     }
@@ -1028,8 +1034,10 @@ pub(super) fn validate_run_target(
 ) -> Result<Target> {
     ensure!(!argv.is_empty(), "enter a command to run");
     validate_command_isolation(tools)?;
-    Ok(guestpass_tools::pin_run(
+    let (argv, params) = guestpass_manifest::parse_command_template(&argv)?;
+    Ok(guestpass_tools::pin_run_with_params(
         argv,
+        params,
         &tools.project_root,
         tools.env.get("PATH"),
         60,
@@ -1345,8 +1353,10 @@ async fn expose_session(mut args: Expose, profile: Option<serde_json::Value>) ->
             targets.push(grant.target.clone());
             continue;
         }
-        targets.push(guestpass_tools::pin_run(
+        let (argv, params) = guestpass_manifest::parse_command_template(&argv)?;
+        targets.push(guestpass_tools::pin_run_with_params(
             argv,
+            params,
             &tools.project_root,
             tools.env.get("PATH"),
             60,

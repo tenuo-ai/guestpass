@@ -77,6 +77,7 @@ fn hash(path: &Path) -> String {
 fn item(argv: &[&str], sha: &str, cwd: &str, timeout_s: u32) -> Target {
     Target::Run {
         argv: argv.iter().map(|s| s.to_string()).collect(),
+        params: Default::default(),
         host_grants: None,
         binary_sha256: sha.into(),
         cwd: cwd.into(),
@@ -840,6 +841,262 @@ echo safe"#,
     }
 }
 
+#[tokio::test]
+async fn parameterized_run_resolves_arguments_and_blocks_secret_and_escaped_paths() {
+    use guestpass_manifest::parse_command_template;
+    use guestpass_tools::{pin_run_with_params, run_with_args};
+    use serde_json::json;
+
+    let fx = fixture();
+    std::fs::create_dir_all(fx.project.join("tests")).unwrap();
+    std::fs::write(fx.project.join("tests/unit.txt"), "hello-from-unit").unwrap();
+    std::fs::write(fx.project.join(".env"), "API_KEY=secret123").unwrap();
+    std::fs::write(fx.project.join("private.csv"), "customer,email").unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("../.env", fx.project.join("tests/link-env.txt")).unwrap();
+        std::os::unix::fs::symlink("../private.csv", fx.project.join("tests/link-never.txt"))
+            .unwrap();
+        std::os::unix::fs::symlink("/etc/hosts", fx.project.join("tests/link-outside.txt"))
+            .unwrap();
+    }
+    fx.script(
+        "tools/echo-args.sh",
+        r#"printf '%s|%s|%s\n' "$1" "$2" "$(cat "$3")""#,
+    );
+    let raw = vec![
+        "tools/echo-args.sh".into(),
+        "{n:int:1..5}".into(),
+        "{mode:enum:fast,full}".into(),
+        "{file:path:tests/**}".into(),
+    ];
+    let (argv, params) = parse_command_template(&raw).unwrap();
+    let target = pin_run_with_params(
+        argv,
+        params,
+        &fx.project,
+        None,
+        10,
+        Network::Offline,
+        Default::default(),
+    )
+    .unwrap();
+
+    let mut ctx = fx.ctx();
+    let never =
+        guestpass_sandbox::NeverShare::parse("private.csv\n", fx.project.join("never")).unwrap();
+    ctx.never = Some(std::sync::Arc::new(never));
+
+    // Unresolved template cannot be passed directly to `run`.
+    assert!(matches!(
+        run(&target, &ctx).await,
+        Err(RunError::UnresolvedTemplate)
+    ));
+
+    // Valid parameterized invocation executes in the sandbox.
+    let out = run_with_args(
+        &target,
+        &json!({"n": 3, "mode": "fast", "file": "tests/unit.txt"}),
+        &ctx,
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.exit_code, Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "3|fast|hello-from-unit"
+    );
+
+    // Out-of-range int and invalid enum are rejected.
+    assert!(
+        run_with_args(
+            &target,
+            &json!({"n": 9, "mode": "fast", "file": "tests/unit.txt"}),
+            &ctx,
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        run_with_args(
+            &target,
+            &json!({"n": 2, "mode": "other", "file": "tests/unit.txt"}),
+            &ctx,
+        )
+        .await
+        .is_err()
+    );
+
+    // Symlink to secret file, never-share file, or outside project are all blocked.
+    #[cfg(unix)]
+    {
+        assert!(matches!(
+            run_with_args(
+                &target,
+                &json!({"n": 2, "mode": "fast", "file": "tests/link-env.txt"}),
+                &ctx,
+            )
+            .await,
+            Err(RunError::SecretParam(_))
+        ));
+        assert!(matches!(
+            run_with_args(
+                &target,
+                &json!({"n": 2, "mode": "fast", "file": "tests/link-never.txt"}),
+                &ctx,
+            )
+            .await,
+            Err(RunError::SecretParam(_))
+        ));
+        assert!(matches!(
+            run_with_args(
+                &target,
+                &json!({"n": 2, "mode": "fast", "file": "tests/link-outside.txt"}),
+                &ctx,
+            )
+            .await,
+            Err(RunError::OutsideProject(_))
+        ));
+    }
+
+    // An `ident` holding a `/` is checked like a path: a program can take it as one.
+    let (argv, params) = parse_command_template(&[
+        "tools/echo-args.sh".into(),
+        "1".into(),
+        "x".into(),
+        "{name:ident}".into(),
+    ])
+    .unwrap();
+    let ident_target = pin_run_with_params(
+        argv,
+        params,
+        &fx.project,
+        None,
+        10,
+        Network::Offline,
+        Default::default(),
+    )
+    .unwrap();
+    let out = run_with_args(&ident_target, &json!({"name": "tests/unit.txt"}), &ctx)
+        .await
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "1|x|hello-from-unit"
+    );
+    #[cfg(unix)]
+    {
+        assert!(matches!(
+            run_with_args(&ident_target, &json!({"name": "tests/link-env.txt"}), &ctx).await,
+            Err(RunError::SecretParam(_))
+        ));
+        assert!(matches!(
+            run_with_args(
+                &ident_target,
+                &json!({"name": "tests/link-never.txt"}),
+                &ctx
+            )
+            .await,
+            Err(RunError::SecretParam(_))
+        ));
+    }
+    // A slash-free ident is not a path, and is not checked as one.
+    assert!(!matches!(
+        run_with_args(&ident_target, &json!({"name": "unit"}), &ctx).await,
+        Err(RunError::SecretParam(_) | RunError::OutsideProject(_))
+    ));
+}
+
+#[tokio::test]
+async fn parameterized_run_binds_files_across_parent_and_leaf_replacement() {
+    use guestpass_manifest::parse_command_template;
+    use guestpass_tools::{pin_run_with_params, run_with_args};
+    let fx = fixture();
+    std::fs::create_dir(fx.project.join("inputs")).unwrap();
+    std::fs::write(fx.project.join("inputs/file"), "checked-input").unwrap();
+    fx.script(
+        "tools/swap.sh",
+        r#"
+mv inputs moved
+ln -s /etc inputs
+rm moved/file
+ln -s /etc/hosts moved/file
+cat "$1"
+"#,
+    );
+    let (argv, params) =
+        parse_command_template(&["tools/swap.sh".into(), "{file:path}".into()]).unwrap();
+    let target = pin_run_with_params(
+        argv,
+        params,
+        &fx.project,
+        None,
+        10,
+        Network::Offline,
+        Default::default(),
+    )
+    .unwrap();
+    let out = run_with_args(
+        &target,
+        &serde_json::json!({"file":"inputs/file"}),
+        &fx.ctx(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        out.exit_code,
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, b"checked-input");
+}
+
+#[tokio::test]
+async fn parameterized_run_checks_files_relative_to_the_command_cwd() {
+    use guestpass_manifest::parse_command_template;
+    use guestpass_tools::{pin_run_with_params, run_with_args};
+    let fx = fixture();
+    std::fs::create_dir(fx.project.join("inputs")).unwrap();
+    std::fs::write(fx.project.join("file"), "wrong-root-file").unwrap();
+    std::fs::write(fx.project.join("inputs/file"), "cwd-file").unwrap();
+    fx.script("tools/read.sh", "cat \"$1\"");
+    let (argv, params) =
+        parse_command_template(&["tools/read.sh".into(), "{file:path}".into()]).unwrap();
+    let mut target = pin_run_with_params(
+        argv,
+        params,
+        &fx.project,
+        None,
+        10,
+        Network::Offline,
+        Default::default(),
+    )
+    .unwrap();
+    if let Target::Run { cwd, .. } = &mut target {
+        *cwd = "inputs".into();
+    }
+    let out = run_with_args(&target, &serde_json::json!({"file":"file"}), &fx.ctx())
+        .await
+        .unwrap();
+    assert_eq!(out.stdout, b"cwd-file");
+    let mut ctx = fx.ctx();
+    ctx.never = Some(std::sync::Arc::new(
+        guestpass_sandbox::NeverShare::parse("inputs/file\n", fx.project.join("never")).unwrap(),
+    ));
+    assert!(matches!(
+        run_with_args(&target, &serde_json::json!({"file":"file"}), &ctx).await,
+        Err(RunError::SecretParam(_))
+    ));
+    std::fs::remove_file(fx.project.join("inputs/file")).unwrap();
+    std::os::unix::fs::symlink("/etc/hosts", fx.project.join("inputs/file")).unwrap();
+    assert!(
+        run_with_args(&target, &serde_json::json!({"file":"file"}), &fx.ctx())
+            .await
+            .is_err()
+    );
+}
+
 /// Git runs as a shared command, on macOS as on Linux, without the
 /// repository's config reaching it: a token in `.git/config` (a remote URL,
 /// a CI checkout's `http.extraheader`) stays on the host.
@@ -873,7 +1130,18 @@ async fn git_runs_without_the_repository_config() {
             "http.https://github.com/.extraheader",
             "AUTHORIZATION: basic cGxhbnRlZA==",
         ],
-        &["config", "branch.main.remote", "origin"],
+        &["config", "extensions.worktreeConfig", "true"],
+        &[
+            "config",
+            "--worktree",
+            "http.extraheader",
+            "worktree-planted-token",
+        ],
+        &[
+            "config",
+            "branch.main.remote",
+            "https://alice:branch-planted-password@host/repo.git",
+        ],
         &["config", "branch.main.merge", "refs/heads/main"],
         &["add", "tools"],
         &["commit", "-q", "--allow-empty", "-m", "first"],
@@ -882,6 +1150,11 @@ async fn git_runs_without_the_repository_config() {
     }
     let path = "/usr/bin:/bin".to_string();
     let ctx = fx.ctx();
+    // Seccomp-only isolation cannot mask repository configuration. The
+    // namespace CI job explicitly runs this test with filesystem isolation.
+    if matches!(ctx.isolation, guestpass_sandbox::Isolation::Seccomp { .. }) {
+        return;
+    }
     for (argv, expect) in [
         (&["git", "log", "-n", "1", "--oneline"][..], "first"),
         (&["git", "status", "--short", "--branch"], "## main"),
@@ -909,7 +1182,13 @@ async fn git_runs_without_the_repository_config() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.exit_code, Some(0), "{argv:?}: {stderr}");
         assert!(stdout.contains(expect), "{argv:?}: {stdout}");
-        for planted in ["ghs_planted_token", "cGxhbnRlZA", "extraheader"] {
+        for planted in [
+            "ghs_planted_token",
+            "cGxhbnRlZA",
+            "extraheader",
+            "worktree-planted-token",
+            "branch-planted-password",
+        ] {
             assert!(
                 !stdout.contains(planted) && !stderr.contains(planted),
                 "{argv:?} showed {planted}"
@@ -950,4 +1229,70 @@ async fn a_git_on_the_run_path_is_not_used_outside_the_sandbox() {
         !marker.exists(),
         "the project's git ran outside the sandbox"
     );
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn git_view_selects_nested_repository_without_changing_build_environment() {
+    let fx = fixture();
+    for (dir, message) in [
+        (&fx.project, "outer-history"),
+        (&fx.project.join("sub"), "nested-history"),
+    ] {
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec![
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                message,
+            ],
+        ] {
+            assert!(
+                std::process::Command::new("/usr/bin/git")
+                    .args(args)
+                    .current_dir(dir)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+    }
+    let ctx = fx.ctx();
+    let path = "/usr/bin:/bin".to_string();
+    let target = guestpass_tools::pin_run(
+        vec![
+            "git".into(),
+            "-C".into(),
+            "sub".into(),
+            "log".into(),
+            "-1".into(),
+            "--oneline".into(),
+        ],
+        &fx.project,
+        Some(&path),
+        30,
+        Network::Offline,
+        Default::default(),
+    )
+    .unwrap();
+    let out = run(&target, &ctx).await.unwrap();
+    assert_eq!(
+        out.exit_code,
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("nested-history"));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("outer-history"));
+    let sha = fx.script(
+        "tools/env.sh",
+        "printf '%s|%s' \"${GIT_DIR-unset}\" \"${GIT_WORK_TREE-unset}\"",
+    );
+    let target = item(&["tools/env.sh"], &sha, "", 10);
+    assert_eq!(run(&target, &ctx).await.unwrap().stdout, b"unset|unset");
 }

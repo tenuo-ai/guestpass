@@ -9,7 +9,7 @@
 //!   the sandbox's keeper ends the processes that left the group;
 //! - `guestpass-sandbox` keeps the process offline and away from secrets.
 
-use guestpass_manifest::{Network, Target};
+use guestpass_manifest::{Network, ParamError, ParamSpec, Target};
 use guestpass_sandbox::{Isolation, Launcher, Policy, SandboxError, wrap_prefix_with_argv0};
 use proc_jail::{
     ArgRules, CwdPolicy, EnvPolicy, ExecError, InjectDoubleDash, ProcPolicy, ProcRequest,
@@ -111,6 +111,12 @@ pub enum RunError {
     EmptyArgv,
     #[error("the command line holds a NUL character, which no program can be given")]
     NulInArgv,
+    #[error("invalid command template or parameter: {0}")]
+    BadParam(#[from] ParamError),
+    #[error("cannot execute a parameterized command without resolving its parameters")]
+    UnresolvedTemplate,
+    #[error("path parameter `{0}` refers to a secret or never-shared file")]
+    SecretParam(String),
     #[error("{0} is outside the project")]
     OutsideProject(String),
     #[error("{0} was not found")]
@@ -147,9 +153,18 @@ pub enum RunError {
 
 /// Runs an approved `run` item.
 pub async fn run(target: &Target, ctx: &RunContext) -> Result<RunOutput, RunError> {
+    run_bound(target, ctx, &[]).await
+}
+
+async fn run_bound(
+    target: &Target,
+    ctx: &RunContext,
+    path_args: &[(usize, PathBuf)],
+) -> Result<RunOutput, RunError> {
     let Target::Run {
         host_grants,
         argv,
+        params,
         binary_sha256,
         cwd,
         timeout_s,
@@ -159,6 +174,9 @@ pub async fn run(target: &Target, ctx: &RunContext) -> Result<RunOutput, RunErro
     else {
         return Err(RunError::NotARun);
     };
+    if !params.is_empty() {
+        return Err(RunError::UnresolvedTemplate);
+    }
     if host_grants.is_some()
         && ctx
             .host_grant
@@ -204,9 +222,124 @@ pub async fn run(target: &Target, ctx: &RunContext) -> Result<RunOutput, RunErro
         *network,
         env,
         ctx.host_grant.as_deref().filter(|g| &g.target == target),
+        path_args,
         ctx,
     )
     .await
+}
+
+/// Runs an approved `run` item, resolving bounded template parameters when
+/// `params` is non-empty and verifying path parameters against secret and
+/// never-share boundaries before execution.
+pub async fn run_with_args(
+    target: &Target,
+    arguments: &serde_json::Value,
+    ctx: &RunContext,
+) -> Result<RunOutput, RunError> {
+    let Target::Run {
+        host_grants,
+        argv,
+        params,
+        binary_sha256,
+        cwd,
+        timeout_s,
+        network,
+        env,
+    } = target
+    else {
+        return Err(RunError::NotARun);
+    };
+    if params.is_empty() {
+        guestpass_manifest::resolve_run_argv(argv, params, arguments)?;
+        return run(target, ctx).await;
+    }
+    if host_grants.is_some() {
+        return Err(RunError::Sandbox(SandboxError::BadPolicy(
+            "command grants cannot be combined with template parameters".into(),
+        )));
+    }
+    let resolved_argv = guestpass_manifest::resolve_run_argv(argv, params, arguments)?;
+    // Defense in depth for `path` parameters: block secret filenames, the
+    // owner's never-share list, symlink escapes outside `project_root`, and
+    // symlinks/hardlinks pointing to secret files on disk.
+    let supplied = arguments.as_object().ok_or(ParamError::NotAnObject)?;
+    let mut path_args = Vec::new();
+    for (name, spec) in params {
+        // An `ident` may hold a `/` (`@scope/pkg`, `tests/unit`), so a
+        // program can take it as a path: it gets the same checks.
+        let looks_like_path = matches!(spec, ParamSpec::Ident)
+            && supplied
+                .get(name)
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|v| v.contains('/'));
+        if matches!(spec, ParamSpec::Path { .. }) || looks_like_path {
+            let rel_str = supplied
+                .get(name)
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| ParamError::MissingArg(name.clone()))?;
+            // A descriptor substitutes the whole operand. Reject forms whose
+            // filesystem meaning cannot be determined safely.
+            let placeholder = format!("{{{name}}}");
+            let indices: Vec<_> = argv
+                .iter()
+                .enumerate()
+                .skip(1)
+                .filter(|(_, arg)| arg.contains(&placeholder))
+                .map(|(i, arg)| {
+                    if arg != &placeholder {
+                        return Err(RunError::BadParam(ParamError::InvalidValue {
+                            name: name.clone(),
+                            reason: "file inputs must occupy a whole argument".into(),
+                        }));
+                    }
+                    Ok(i)
+                })
+                .collect::<Result<_, _>>()?;
+            let relative: PathBuf = Path::new(cwd)
+                .join(rel_str)
+                .components()
+                .filter(|part| !matches!(part, std::path::Component::CurDir))
+                .collect();
+            let rel = relative.as_path();
+            if crate::files::is_secret_path(rel)
+                || ctx.never.as_deref().is_some_and(|n| n.covers(rel))
+            {
+                return Err(RunError::SecretParam(name.clone()));
+            }
+            let joined = path_jail::join(&ctx.project_root, rel)
+                .map_err(|_| RunError::OutsideProject(rel_str.to_string()))?;
+            if let Ok(canonical_rel) = joined.strip_prefix(&ctx.project_root)
+                && (crate::files::is_secret_path(canonical_rel)
+                    || ctx
+                        .never
+                        .as_deref()
+                        .is_some_and(|n| n.covers(canonical_rel)))
+            {
+                return Err(RunError::SecretParam(name.clone()));
+            }
+            // Inspect an anchored handle, not metadata from a pathname. A
+            // hard link is refused outright, avoiding one full secret scan
+            // per parameter. run_binary still scans project secrets once.
+            guestpass_sandbox::open_command_input(&ctx.project_root, rel).map_err(|reason| {
+                RunError::BadParam(ParamError::InvalidValue {
+                    name: name.clone(),
+                    reason,
+                })
+            })?;
+            path_args.extend(indices.into_iter().map(|index| (index, relative.clone())));
+        }
+    }
+    let concrete = Target::Run {
+        host_grants: None,
+        argv: resolved_argv,
+        params: std::collections::BTreeMap::new(),
+        binary_sha256: binary_sha256.clone(),
+        cwd: cwd.clone(),
+        timeout_s: *timeout_s,
+        network: *network,
+        env: env.clone(),
+    };
+    run_bound(&concrete, ctx, &path_args).await
 }
 
 /// A `run` item for `argv` in `project`, its binary pinned by its current
@@ -219,15 +352,39 @@ pub fn pin_run(
     network: Network,
     env: std::collections::BTreeMap<String, String>,
 ) -> Result<Target, RunError> {
+    pin_run_with_params(
+        argv,
+        std::collections::BTreeMap::new(),
+        project,
+        path,
+        timeout_s,
+        network,
+        env,
+    )
+}
+
+/// A `run` item for a command template `(argv, params)` in `project`, with
+/// `argv[0]` pinned by its current SHA-256.
+pub fn pin_run_with_params(
+    argv: Vec<String>,
+    params: std::collections::BTreeMap<String, ParamSpec>,
+    project: &Path,
+    path: Option<&String>,
+    timeout_s: u32,
+    network: Network,
+    env: std::collections::BTreeMap<String, String>,
+) -> Result<Target, RunError> {
     let argv0 = argv.first().ok_or(RunError::EmptyArgv)?;
     if argv.iter().any(|arg| arg.contains('\0')) {
         return Err(RunError::NulInArgv);
     }
+    guestpass_manifest::validate_template(&argv, &params)?;
     let resolved = resolve_binary(argv0, project, path)?;
     Ok(Target::Run {
         host_grants: None,
         binary_sha256: sha256_hex(&resolved.canonical)?,
         argv,
+        params,
         cwd: ".".into(),
         timeout_s,
         network,
@@ -247,6 +404,7 @@ pub(crate) async fn run_binary(
     network: Network,
     extra_env: &std::collections::BTreeMap<String, String>,
     grant: Option<&crate::host_grant::HostGrant>,
+    path_args: &[(usize, PathBuf)],
     ctx: &RunContext,
 ) -> Result<RunOutput, RunError> {
     if let Some(grant) = &ctx.host_grant {
@@ -265,19 +423,33 @@ pub(crate) async fn run_binary(
     // Under Seatbelt git cannot open the hidden `.git/config` and stops; the
     // run's git gets a view of `.git` with a config holding no secrets.
     #[cfg(target_os = "macos")]
+    let git_repository = crate::git_view::repository(bin, args, cwd, &ctx.project_root);
+    #[cfg(target_os = "macos")]
     let git_view = matches!(ctx.isolation, Isolation::Seatbelt)
         .then(|| {
+            let repository = git_repository.as_deref()?;
             // The system's git, never one found on the run's PATH: that can
             // name a folder of the project, which a run can write to, and
             // this git runs outside the sandbox.
             let git = developer_tool("git", Path::new("/usr/bin/git"))
                 .or_else(|| Some(PathBuf::from("/usr/bin/git")).filter(|p| p.is_file()));
-            crate::git_view::GitView::prepare(&ctx.project_root, git.as_deref())
+            let hidden: Vec<_> = ctx
+                .host_grant
+                .as_ref()
+                .map(|g| g.files.iter().map(|s| s.path.clone()).collect())
+                .unwrap_or_default();
+            crate::git_view::GitView::prepare(
+                repository,
+                git.as_deref(),
+                &ctx.project_root,
+                ctx.never.as_deref(),
+                &hidden,
+            )
         })
         .flatten();
     #[cfg(target_os = "macos")]
     if let Some(view) = &git_view {
-        env.extend(view.env(&ctx.project_root));
+        env.extend(view.env(git_repository.as_deref().unwrap_or(&ctx.project_root)));
     }
     // The warrant already pins the exact argv; these rules re-check it at
     // the process boundary, so nothing but the approved arguments is passed.
@@ -360,7 +532,8 @@ pub(crate) async fn run_binary(
         home: ctx.home.clone(),
         never: ctx.never.clone(),
     };
-    let wrapped = wrap_prefix_with_argv0(&sandbox_policy, ctx.isolation, &ctx.launcher, argv0)?;
+    let mut wrapped = wrap_prefix_with_argv0(&sandbox_policy, ctx.isolation, &ctx.launcher, argv0)?;
+    wrapped.bind_read_paths(path_args)?;
     let mut prepared = prepared.wrap_with(&wrapped.program, wrapped.args.iter().cloned());
     for (key, value) in &wrapped.env {
         prepared = prepared.with_launch_env(
@@ -568,8 +741,7 @@ fn developer_tool(name: &str, canonical: &Path) -> Option<PathBuf> {
         return None;
     }
     let tool = PathBuf::from(String::from_utf8(out.stdout).ok()?.trim());
-    let tool = tool.canonicalize().ok()?;
-    (tool != canonical && tool.is_file()).then_some(tool)
+    (tool.canonicalize().ok()? != canonical && tool.is_file()).then_some(tool)
 }
 
 pub(crate) fn resolve_binary(
@@ -612,7 +784,9 @@ pub(crate) fn resolve_binary(
         #[cfg(target_os = "macos")]
         if let Some(tool) = developer_tool(argv0, &canonical) {
             return Ok(ResolvedBinary {
-                canonical: tool.clone(),
+                canonical: tool
+                    .canonicalize()
+                    .map_err(|_| RunError::NotFound(argv0.into()))?,
                 invoked: tool,
             });
         }
@@ -686,6 +860,7 @@ mod tests {
         };
         let target = Target::Run {
             argv: vec!["true".into()],
+            params: Default::default(),
             host_grants: None,
             binary_sha256: String::new(),
             cwd: ".".into(),
@@ -834,6 +1009,22 @@ mod tests {
             .map(String::from)
             .to_vec();
         assert_eq!(split_args(&args), (vec!["--debug"], 3));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn apple_cpp_driver_preserves_its_invocation_name() {
+        let project = tempfile::tempdir().expect("project");
+        let path = "/usr/bin:/bin".to_string();
+        let resolved = resolve_binary("clang++", project.path(), Some(&path)).expect("clang++");
+        assert_eq!(
+            resolved.invoked.file_name().and_then(|n| n.to_str()),
+            Some("clang++")
+        );
+        assert_eq!(
+            resolved.canonical,
+            resolved.invoked.canonicalize().expect("canonical tool")
+        );
     }
 
     #[test]

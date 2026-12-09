@@ -321,6 +321,7 @@ fn target_lines(target: &guestpass_manifest::Target) -> Vec<String> {
         Target::Run {
             host_grants,
             argv,
+            params,
             binary_sha256,
             cwd,
             timeout_s,
@@ -337,6 +338,9 @@ fn target_lines(target: &guestpass_manifest::Target) -> Vec<String> {
                     binary_sha256.chars().take(16).collect::<String>()
                 ),
             ];
+            if !params.is_empty() {
+                lines.push(format!("parameters: {}", json(params)));
+            }
             if let Some(grants) = host_grants {
                 lines.push(grants.describe());
             }

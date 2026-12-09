@@ -131,7 +131,7 @@ pub fn folded(name: &str) -> String {
 }
 
 /// Paths relative to a `.git` directory that are never readable.
-pub const GIT_SECRETS: &[&str] = &["config", "credentials"];
+pub const GIT_SECRETS: &[&str] = &["config", "config.worktree", "credentials"];
 
 /// Project entries a run may read but not modify or create: what acts
 /// later, outside the sandbox, without the owner choosing to run the

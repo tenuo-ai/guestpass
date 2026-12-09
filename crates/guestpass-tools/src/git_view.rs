@@ -16,12 +16,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Entries of `.git` the view never links: they stay out of reach.
-const NOT_LINKED: &[&str] = &["config", "credentials"];
+const NOT_LINKED: &[&str] = &["config", "config.worktree", "credentials"];
 
 /// Settings a run's git may see: how the repository is stored and which
 /// remote branch a local one follows. Not remote URLs, HTTP headers,
 /// credential helpers, includes or anything else.
-fn kept(key: &str) -> bool {
+fn kept(key: &str, value: &str) -> bool {
     const CORE: &[&str] = &[
         "core.repositoryformatversion",
         "core.bare",
@@ -34,19 +34,114 @@ fn kept(key: &str) -> bool {
         "core.eol",
         "core.quotepath",
     ];
-    if CORE.contains(&key) || key.starts_with("extensions.") {
-        return true;
+    if CORE.contains(&key) {
+        return match key {
+            "core.repositoryformatversion" => matches!(value, "0" | "1"),
+            "core.eol" => matches!(value, "lf" | "crlf" | "native"),
+            "core.autocrlf" => matches!(value, "true" | "false" | "input"),
+            "core.logallrefupdates" => matches!(value, "true" | "false" | "always"),
+            _ => matches!(
+                value,
+                "true" | "false" | "yes" | "no" | "on" | "off" | "0" | "1"
+            ),
+        };
+    }
+    if key == "extensions.objectformat" {
+        return matches!(value, "sha1" | "sha256");
+    }
+    if key == "extensions.refstorage" {
+        return matches!(value, "files" | "reftable");
     }
     // `branch.<name>.remote|merge` and `remote.<name>.fetch`: what lets
     // `git status` say how far a branch is from the one it follows.
     let Some((section, rest)) = key.split_once('.') else {
         return false;
     };
-    match section {
-        "branch" => rest.ends_with(".remote") || rest.ends_with(".merge"),
-        "remote" => rest.ends_with(".fetch"),
+    let Some((name, field)) = rest.rsplit_once('.') else {
+        return false;
+    };
+    if !safe_name(name) {
+        return false;
+    }
+    match (section, field) {
+        ("branch", "remote") => value == "." || safe_name(value),
+        ("branch", "merge") => value.starts_with("refs/") && safe_name(value),
+        ("remote", "fetch") => {
+            let value = value.strip_prefix('+').unwrap_or(value);
+            value.split_once(':').is_some_and(|(src, dst)| {
+                [src, dst]
+                    .iter()
+                    .all(|v| v.starts_with("refs/") && safe_name(&v.replace('*', "x")))
+            })
+        }
         _ => false,
     }
+}
+
+// Deliberately excludes URL/scp syntax and control characters from names
+// and tracking values; keys themselves can otherwise carry credentials.
+fn safe_name(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_./-".contains(&b))
+}
+
+/// Select only direct read-oriented Git invocations. Other commands retain
+/// normal repository discovery, including Git processes spawned by builds.
+pub(crate) fn repository(bin: &Path, args: &[String], cwd: &Path, root: &Path) -> Option<PathBuf> {
+    if bin.file_name()? != "git" {
+        return None;
+    }
+    let mut cwd = cwd.to_path_buf();
+    let mut args = args.iter();
+    let command = loop {
+        let arg = args.next()?;
+        match arg.as_str() {
+            "-C" => {
+                let dir = args.next()?;
+                if !dir.is_empty() {
+                    cwd = cwd.join(dir);
+                }
+            }
+            "-c" => {
+                args.next()?;
+            }
+            "--no-pager" | "--paginate" | "--no-optional-locks" => {}
+            arg if arg.starts_with('-') => return None,
+            arg => break arg,
+        }
+    };
+    if ![
+        "log",
+        "status",
+        "show",
+        "diff",
+        "rev-parse",
+        "describe",
+        "ls-files",
+        "ls-tree",
+        "cat-file",
+        "rev-list",
+        "shortlog",
+        "grep",
+        "blame",
+        "config",
+    ]
+    .contains(&command)
+    {
+        return None;
+    }
+    let mut dir = cwd.canonicalize().ok()?;
+    while dir.starts_with(root) {
+        if dir.join(".git").symlink_metadata().is_ok() {
+            return dir.join(".git").is_dir().then_some(dir);
+        }
+        if !dir.pop() {
+            break;
+        }
+    }
+    None
 }
 
 /// One run's git folder; removed when dropped.
@@ -60,15 +155,44 @@ impl GitView {
     /// config. `git` reads the real config, outside the sandbox and without
     /// following includes; `None` when there is nothing to do or it fails,
     /// and the run goes on as before.
-    pub(crate) fn prepare(project: &Path, git: Option<&Path>) -> Option<Self> {
+    pub(crate) fn prepare(
+        project: &Path,
+        git: Option<&Path>,
+        root: &Path,
+        never: Option<&guestpass_sandbox::NeverShare>,
+        hidden: &[PathBuf],
+    ) -> Option<Self> {
+        let explicitly_hidden = |path: &Path| {
+            hidden.iter().any(|h| path.starts_with(h))
+                || path
+                    .strip_prefix(root)
+                    .ok()
+                    .is_none_or(|rel| never.is_some_and(|n| n.covers(rel)))
+        };
         let real = project.join(".git");
         let meta = real.symlink_metadata().ok()?;
-        if !meta.is_dir() || !real.join("config").is_file() {
+        if !meta.is_dir()
+            || real
+                .strip_prefix(root)
+                .ok()
+                .is_none_or(crate::files::is_secret_path)
+            || explicitly_hidden(&real)
+            || !real.join("config").is_file()
+        {
             return None;
         }
         let dir = unique_dir()?;
         let view = GitView { dir };
-        let settings = git.and_then(|git| read_settings(git, &real.join("config")));
+        let settings = (!explicitly_hidden(&real.join("config")))
+            .then(|| {
+                let file = guestpass_sandbox::open_command_input(
+                    root,
+                    real.join("config").strip_prefix(root).ok()?,
+                )
+                .ok()?;
+                git.and_then(|git| read_settings(git, file))
+            })
+            .flatten();
         let config = render(
             &settings.unwrap_or_else(|| vec![("core.repositoryformatversion".into(), "0".into())]),
         );
@@ -76,14 +200,35 @@ impl GitView {
         for entry in std::fs::read_dir(&real).ok()?.flatten() {
             let name = entry.file_name();
             let text = name.to_string_lossy();
-            if NOT_LINKED.contains(&text.as_ref()) {
+            if NOT_LINKED.iter().any(|n| text.eq_ignore_ascii_case(n))
+                || explicitly_hidden(&entry.path())
+                || entry
+                    .path()
+                    .strip_prefix(root)
+                    .ok()
+                    .is_none_or(crate::files::is_secret_path)
+            {
                 continue;
             }
             // Git reads a `HEAD` that is a link as the name of a ref, so
             // `HEAD`, `ORIG_HEAD` and the like are copied; the rest is linked.
             let file = entry.file_type().is_ok_and(|t| t.is_file());
             if file && text.ends_with("HEAD") {
-                std::fs::copy(entry.path(), view.dir.join(&name)).ok()?;
+                let mut source = guestpass_sandbox::open_command_input(
+                    root,
+                    entry.path().strip_prefix(root).ok()?,
+                )
+                .ok()?;
+                use std::io::Read;
+                let mut bytes = Vec::new();
+                (&mut source)
+                    .take(1024 * 1024 + 1)
+                    .read_to_end(&mut bytes)
+                    .ok()?;
+                if bytes.len() > 1024 * 1024 {
+                    return None;
+                }
+                std::fs::write(view.dir.join(&name), bytes).ok()?;
             } else {
                 std::os::unix::fs::symlink(entry.path(), view.dir.join(&name)).ok()?;
             }
@@ -135,18 +280,30 @@ fn unique_dir() -> Option<PathBuf> {
 
 /// The real config's kept settings, as git itself reads them: no includes,
 /// no global or system files.
-fn read_settings(git: &Path, config: &Path) -> Option<Vec<(String, String)>> {
-    let out = std::process::Command::new(git)
+fn read_settings(git: &Path, config: std::fs::File) -> Option<Vec<(String, String)>> {
+    use std::io::{Read, Write};
+    let mut bytes = Vec::new();
+    config.take(1024 * 1024 + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > 1024 * 1024 {
+        return None;
+    }
+    let mut child = std::process::Command::new(git)
         .args(["config", "--no-includes", "--null", "--list", "--file"])
-        .arg(config)
+        .arg("/dev/stdin")
         .env_clear()
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .stdin(std::process::Stdio::null())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
-        .output()
+        .spawn()
         .ok()?;
-    if !out.status.success() {
+    let mut input = child.stdin.take()?;
+    // Drain output while feeding the bounded input: config --list may emit
+    // entries as it parses, so writing a full pipe first could deadlock.
+    let writer = std::thread::spawn(move || input.write_all(&bytes));
+    let out = child.wait_with_output().ok()?;
+    if writer.join().ok()?.is_err() || !out.status.success() {
         return None;
     }
     let text = String::from_utf8(out.stdout).ok()?;
@@ -154,7 +311,7 @@ fn read_settings(git: &Path, config: &Path) -> Option<Vec<(String, String)>> {
         text.split('\0')
             .filter_map(|entry| {
                 let (key, value) = entry.split_once('\n').unwrap_or((entry, "true"));
-                (!key.is_empty() && kept(key)).then(|| (key.to_string(), value.to_string()))
+                (!key.is_empty() && kept(key, value)).then(|| (key.to_string(), value.to_string()))
             })
             .collect(),
     )
@@ -197,6 +354,7 @@ fn render(settings: &[(String, String)]) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -210,7 +368,15 @@ mod tests {
             "branch.feature/x.merge",
             "remote.origin.fetch",
         ] {
-            assert!(kept(key), "{key}");
+            let value = match key {
+                "core.repositoryformatversion" => "0",
+                "extensions.objectformat" => "sha1",
+                "branch.main.remote" => "origin",
+                "branch.feature/x.merge" => "refs/heads/main",
+                "remote.origin.fetch" => "+refs/heads/*:refs/remotes/origin/*",
+                _ => "true",
+            };
+            assert!(kept(key, value), "{key}");
         }
         for key in [
             "remote.origin.url",
@@ -227,8 +393,116 @@ mod tests {
             "core.fsmonitor",
             "user.email",
         ] {
-            assert!(!kept(key), "{key}");
+            assert!(!kept(key, "secret"), "{key}");
         }
+    }
+
+    #[test]
+    fn tracking_settings_cannot_smuggle_urls_or_credentials() {
+        for (key, value) in [
+            ("branch.main.remote", "https://alice:password@host/repo.git"),
+            ("branch.main.remote", "alice@host:repo"),
+            (
+                "remote.https://alice:password@host/repo.git.fetch",
+                "+refs/heads/*:refs/remotes/origin/*",
+            ),
+            ("extensions.worktreeconfig", "true"),
+            ("extensions.unknown", "private-value"),
+            ("core.ignorecase", "private-value"),
+        ] {
+            assert!(!kept(key, value), "{key}");
+        }
+    }
+
+    #[test]
+    fn view_excludes_worktree_config_and_protected_sources() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let real = root.join(".git");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::write(real.join("config"), "[core]\nrepositoryformatversion = 1\n[extensions]\nworktreeConfig = true\n[branch \"main\"]\nremote = https://alice:password@host/repo.git\n").unwrap();
+        std::fs::write(
+            real.join("config.worktree"),
+            "[http]\nextraheader = planted-secret\n",
+        )
+        .unwrap();
+        std::fs::write(real.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(real.join(".env.HEAD"), "secret-head").unwrap();
+        let git = Path::new("/usr/bin/git");
+        let view = GitView::prepare(&root, Some(git), &root, None, &[]).unwrap();
+        let config = std::fs::read_to_string(view.dir.join("config")).unwrap();
+        assert!(
+            config.contains("repositoryformatversion = \"1\""),
+            "{config}"
+        );
+        assert!(!config.contains("password") && !config.contains("worktree"));
+        assert!(!view.dir.join("config.worktree").exists());
+        assert!(!view.dir.join(".env.HEAD").exists());
+        assert!(view.dir.join("HEAD").exists());
+        let never =
+            guestpass_sandbox::NeverShare::parse(".git/HEAD\n.git/config\n", root.join("never"))
+                .unwrap();
+        let view = GitView::prepare(&root, Some(git), &root, Some(&never), &[]).unwrap();
+        assert!(!view.dir.join("HEAD").exists());
+        assert!(
+            !std::fs::read_to_string(view.dir.join("config"))
+                .unwrap()
+                .contains("\"1\"")
+        );
+        let view = GitView::prepare(
+            &root,
+            Some(git),
+            &root,
+            None,
+            &[real.join("HEAD"), real.join("config")],
+        )
+        .unwrap();
+        assert!(!view.dir.join("HEAD").exists());
+        assert!(
+            !std::fs::read_to_string(view.dir.join("config"))
+                .unwrap()
+                .contains("\"1\"")
+        );
+    }
+
+    #[test]
+    fn direct_git_discovery_follows_cwd_and_c_without_affecting_builds() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        std::fs::create_dir_all(root.join("vendor/dep/.git")).unwrap();
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            repository(
+                Path::new("/bin/git"),
+                &args(&["-C", "vendor", "-C", "dep", "log"]),
+                &root,
+                &root
+            ),
+            Some(root.join("vendor/dep"))
+        );
+        assert_eq!(
+            repository(
+                Path::new("/bin/git"),
+                &args(&["log"]),
+                &root.join("vendor/dep"),
+                &root
+            ),
+            Some(root.join("vendor/dep"))
+        );
+        assert_eq!(
+            repository(Path::new("/bin/make"), &args(&[]), &root, &root),
+            None
+        );
+        assert_eq!(
+            repository(
+                Path::new("/bin/git"),
+                &args(&["submodule", "foreach", "git log"]),
+                &root,
+                &root
+            ),
+            None
+        );
     }
 
     #[test]

@@ -220,8 +220,9 @@ mod linux {
         // To remove, once the run is stopped, the protected entries it
         // created (see `guestpass-tools`' run).
         let protected = crate::ProtectedEntries::snapshot(&config.project);
-        let Some(mut command) = config.command() else {
-            return ExitCode::from(SETUP_FAILED);
+        let (mut command, _inputs) = match config.command() {
+            Ok(bound) => bound,
+            Err(error) => return config.fail(error),
         };
         command.process_group(group.as_raw());
         // A child starts with its parent's signal mask: unblocked while it
@@ -316,8 +317,9 @@ mod macos {
             Ok(keeper) => Pid::from_raw(keeper.id() as i32),
             Err(e) => return config.fail(format!("cannot start the run's keeper: {e}")),
         };
-        let Some(mut command) = config.command() else {
-            return ExitCode::from(SETUP_FAILED);
+        let (mut command, _inputs) = match config.command() {
+            Ok(bound) => bound,
+            Err(error) => return config.fail(error),
         };
         let status = match command.spawn().and_then(|mut child| child.wait()) {
             Ok(status) => status,
