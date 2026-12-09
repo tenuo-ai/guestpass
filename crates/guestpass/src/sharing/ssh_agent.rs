@@ -19,7 +19,6 @@ use guestpass_tools::ssh_sign::{
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tenuo::SigningKey;
 use tokio::net::{UnixListener, UnixStream};
 
 #[derive(Args)]
@@ -41,12 +40,67 @@ pub struct SshAgent {
     command: Vec<String>,
 }
 
-/// What every connection to the socket shares.
-struct Guest {
-    endpoint: iroh::Endpoint,
-    ticket: Ticket,
-    key: Arc<SigningKey>,
-    recent: remote::Recent,
+/// The guestpass a sign-in goes through: the one in use when it is asked
+/// for, or none.
+pub(super) type Current = Arc<
+    dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Guest>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// A guestpass in use: the same connection the agent's tools use.
+type Guest = remote::McpServer;
+
+/// Serves the socket: each client on its own task.
+pub(super) async fn serve_socket(listener: UnixListener, current: Current) {
+    loop {
+        let Ok((stream, _)) = listener.accept().await else {
+            continue;
+        };
+        let current = current.clone();
+        tokio::spawn(async move {
+            if let Err(error) = serve(stream, &current).await {
+                eprintln!("guestpass ssh-agent: {error}");
+            }
+        });
+    }
+}
+
+/// The socket at a path that stays the same from one run to the next. One
+/// left by a run that has ended is replaced; one still served is not.
+pub(super) fn listen_at(path: &Path) -> Result<UnixListener> {
+    use std::os::unix::fs::FileTypeExt;
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        ensure!(
+            meta.file_type().is_socket(),
+            "{} exists and is not a socket",
+            path.display()
+        );
+        ensure!(
+            std::os::unix::net::UnixStream::connect(path).is_err(),
+            "{} is served by another guestpass already",
+            path.display()
+        );
+        std::fs::remove_file(path)?;
+    }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)?;
+    }
+    bind(path)
+}
+
+fn bind(path: &Path) -> Result<UnixListener> {
+    let listener = UnixListener::bind(path)
+        .with_context(|| format!("could not make the socket {}", path.display()))?;
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
 }
 
 pub async fn run(args: SshAgent) -> Result<()> {
@@ -55,12 +109,12 @@ pub async fn run(args: SshAgent) -> Result<()> {
     let key = client::holder_key(&identity)?;
     let endpoint = network::endpoint().await?;
     client::take_up(&endpoint, &ticket, &key).await?;
-    let guest = Arc::new(Guest {
+    let guest = Guest {
         endpoint,
         ticket,
         key: Arc::new(key),
         recent: Default::default(),
-    });
+    };
 
     let (socket, folder) = match args.socket {
         Some(path) => {
@@ -79,12 +133,7 @@ pub async fn run(args: SshAgent) -> Result<()> {
             (folder.path().join("agent.sock"), Some(folder))
         }
     };
-    let listener = UnixListener::bind(&socket)
-        .with_context(|| format!("could not make the socket {}", socket.display()))?;
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
-    }
+    let listener = bind(&socket)?;
     match sign_in_keys(&guest).await {
         Ok(keys) if keys.is_empty() => eprintln!(
             "This guestpass offers no SSH sign-ins yet: ssh will find no key here until its owner offers some."
@@ -99,22 +148,14 @@ pub async fn run(args: SshAgent) -> Result<()> {
         Err(error) => eprintln!("guestpass: {error}"),
     }
 
-    let serving = tokio::spawn({
+    let current: Current = {
         let guest = guest.clone();
-        async move {
-            loop {
-                let Ok((stream, _)) = listener.accept().await else {
-                    continue;
-                };
-                let guest = guest.clone();
-                tokio::spawn(async move {
-                    if let Err(error) = serve(stream, &guest).await {
-                        eprintln!("guestpass ssh-agent: {error}");
-                    }
-                });
-            }
-        }
-    });
+        Arc::new(move || {
+            let guest = guest.clone();
+            Box::pin(async move { Some(guest) })
+        })
+    };
+    let serving = tokio::spawn(serve_socket(listener, current));
 
     let outcome = if let Some((program, rest)) = args.command.split_first() {
         let status = tokio::process::Command::new(program)
@@ -194,7 +235,7 @@ fn key_blob(key: &str) -> Option<Vec<u8>> {
 }
 
 /// One client of the socket, such as one `ssh` process.
-async fn serve(mut stream: UnixStream, guest: &Guest) -> Result<()> {
+async fn serve(mut stream: UnixStream, current: &Current) -> Result<()> {
     // The server `ssh` says it is connected to, and whether this
     // connection passes the agent on to another machine.
     let mut bound: Option<SessionBind> = None;
@@ -202,12 +243,15 @@ async fn serve(mut stream: UnixStream, guest: &Guest) -> Result<()> {
     while let Some((kind, body)) = read_message(&mut stream).await? {
         match kind {
             REQUEST_IDENTITIES => {
-                let keys = match sign_in_keys(guest).await {
-                    Ok(keys) => keys,
-                    Err(error) => {
-                        eprintln!("guestpass ssh-agent: no key offered: {error}");
-                        vec![]
-                    }
+                let keys = match current().await {
+                    Some(guest) => match sign_in_keys(&guest).await {
+                        Ok(keys) => keys,
+                        Err(error) => {
+                            eprintln!("guestpass ssh-agent: no key offered: {error}");
+                            vec![]
+                        }
+                    },
+                    None => vec![],
                 };
                 let mut out = vec![];
                 out.extend_from_slice(&u32::try_from(keys.len())?.to_be_bytes());
@@ -231,7 +275,12 @@ async fn serve(mut stream: UnixStream, guest: &Guest) -> Result<()> {
                 None => write_message(&mut stream, FAILURE, &[]).await?,
             },
             SIGN_REQUEST => {
-                let signed = sign(guest, bound.as_ref(), forwarded, &body).await;
+                let signed = match current().await {
+                    Some(guest) => sign(&guest, bound.as_ref(), forwarded, &body).await,
+                    None => Err(anyhow::anyhow!(
+                        "no guestpass is in use: the agent asks for one first"
+                    )),
+                };
                 match signed {
                     Ok(signature) => {
                         let mut out = vec![];

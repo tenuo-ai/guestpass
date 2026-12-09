@@ -80,6 +80,15 @@ pub(super) fn standby_server_entry(
     })
 }
 
+/// A standby entry that also serves the SSH sign-in socket at `socket`.
+pub(super) fn with_ssh_agent_socket(mut entry: Value, socket: Option<&Path>) -> Value {
+    if let (Some(socket), Some(args)) = (socket, entry["args"].as_array_mut()) {
+        args.push(json!("--ssh-agent-socket"));
+        args.push(json!(socket.to_string_lossy()));
+    }
+    entry
+}
+
 /// File identity snapshot used to detect concurrent external edits between
 /// reading an MCP config and atomically replacing it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -253,6 +262,34 @@ pub(super) fn install_mcp_server(path: &Path, server_name: &str, entry: Value) -
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_standby_entry_can_serve_the_sign_in_socket() {
+        let entry = standby_server_entry(
+            "guestpass",
+            "my-box",
+            Path::new("/home/dev/.guestpass/agent.key"),
+            None,
+            None,
+            900,
+            900,
+        );
+        assert_eq!(with_ssh_agent_socket(entry.clone(), None), entry);
+        let served = with_ssh_agent_socket(
+            entry,
+            Some(Path::new("/home/dev/.guestpass/ssh-agent.sock")),
+        );
+        let args: Vec<&str> = served["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|a| a.as_str())
+            .collect();
+        assert_eq!(
+            args[args.len() - 2..],
+            ["--ssh-agent-socket", "/home/dev/.guestpass/ssh-agent.sock"]
+        );
+    }
 
     #[test]
     fn install_creates_and_merges_without_clobbering_other_keys() {
