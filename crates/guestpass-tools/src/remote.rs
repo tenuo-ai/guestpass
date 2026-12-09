@@ -25,18 +25,23 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 pub const MAX_REMOTE_OUTPUT: usize = 64 * 1024;
 
 /// Most arguments one remote command may have.
-const MAX_REMOTE_ARGS: usize = 64;
+const MAX_REMOTE_ARGS: usize = guestpass_manifest::MAX_REMOTE_WORDS;
 
 /// The command string the server's login shell runs, the same for every
 /// call. It holds no value of the call: `/bin/sh` reads a marker, the time
 /// limit in seconds, a count and that many arguments from stdin, prints
 /// the marker on a line of its own on both streams (after a line break, in
 /// case a startup file printed text without one), and runs the arguments
-/// with an empty stdin. Where the server has `timeout`, the command is
-/// stopped there at the limit too, not only the ssh client here. One line, single quotes and
+/// with an empty stdin and its stderr sent with its stdout. Where the
+/// server has `timeout`, the command is stopped there at the limit too,
+/// not only the ssh client here.
+///
+/// What the command prints comes back on ssh's stdout only. ssh's own
+/// stderr, which a jump host or a `ProxyCommand` on this machine also
+/// writes to, is never returned to the agent. One line, single quotes and
 /// no backslash, so each login shell passes it on unchanged; tested with
 /// sh, bash, zsh, dash, ksh, csh and tcsh (and fish where installed).
-pub const BOOTSTRAP: &str = "exec /bin/sh -c 'IFS= read -r m || exit 97; IFS= read -r t || exit 97; [ \"$t\" -gt 0 ] 2>/dev/null || exit 97; IFS= read -r n || exit 97; set --; i=0; while [ \"$i\" -lt \"$n\" ]; do IFS= read -r a || exit 97; set -- \"$@\" \"$a\"; i=$((i+1)); done; echo; echo \"$m\"; echo >&2; echo \"$m\" >&2; if command -v timeout >/dev/null 2>&1; then exec timeout -k 5 -- \"$t\" \"$@\" </dev/null; fi; exec \"$@\" </dev/null'";
+pub const BOOTSTRAP: &str = "exec /bin/sh -c 'IFS= read -r m || exit 97; IFS= read -r t || exit 97; [ \"$t\" -gt 0 ] 2>/dev/null || exit 97; IFS= read -r n || exit 97; set --; i=0; while [ \"$i\" -lt \"$n\" ]; do IFS= read -r a || exit 97; set -- \"$@\" \"$a\"; i=$((i+1)); done; echo; echo \"$m\"; echo >&2; echo \"$m\" >&2; if command -v timeout >/dev/null 2>&1; then exec timeout -k 5 -- \"$t\" \"$@\" </dev/null 2>&1; fi; exec \"$@\" </dev/null 2>&1'";
 
 /// Options given on the command line, which take precedence over the
 /// owner's `~/.ssh/config`. The known-hosts options are added per call.
@@ -193,7 +198,7 @@ pub fn bootstrap_input(
     }
     if command
         .iter()
-        .any(|a| a.contains(['\n', '\r', '\0']) || a.len() > 4096)
+        .any(|a| a.contains(['\n', '\r', '\0']) || a.len() > guestpass_manifest::MAX_REMOTE_WORD)
     {
         return Err(RemoteError::Invalid(
             "an argument holds a line break or is too long".into(),
@@ -312,7 +317,7 @@ pub async fn ssh(
             .map(|mut kept| std::mem::take(&mut *kept))
             .unwrap_or_default()
     };
-    let ((out, out_cut), (err, err_cut)) = (take(&out_kept), take(&err_kept));
+    let ((out, out_cut), (err, _)) = (take(&out_kept), take(&err_kept));
     if timed_out {
         let cut = |stream: Option<Vec<u8>>| {
             let mut stream = stream.unwrap_or_default();
@@ -322,13 +327,14 @@ pub async fn ssh(
         return Ok(SshOutput {
             exit_code: None,
             stdout: cut(after_marker(&out, &marker)),
-            stderr: cut(after_marker(&err, &marker)),
+            stderr: Vec::new(),
             stopped: Some(format!("timeout after {} s", timeout.as_secs())),
         });
     }
     let code = status.and_then(|s| s.ok()).and_then(|s| s.code());
-    let (Some(mut stdout), Some(mut stderr)) =
-        (after_marker(&out, &marker), after_marker(&err, &marker))
+    // The marker on stderr shows the bootstrap ran; nothing after it is
+    // the command's.
+    let (Some(mut stdout), Some(_)) = (after_marker(&out, &marker), after_marker(&err, &marker))
     else {
         // ssh says why in its log, and the server may on stderr; that is
         // for the owner, not the agent.
@@ -346,19 +352,17 @@ pub async fn ssh(
         return Err(RemoteError::NoBootstrap(host.alias.clone()));
     };
     let mut stopped = None;
-    for (stream, cut) in [(&mut stdout, out_cut), (&mut stderr, err_cut)] {
-        if cut || stream.len() > MAX_REMOTE_OUTPUT {
-            stream.truncate(MAX_REMOTE_OUTPUT);
-            stopped = Some(format!(
-                "output over {} KiB was cut",
-                MAX_REMOTE_OUTPUT / 1024
-            ));
-        }
+    if out_cut || stdout.len() > MAX_REMOTE_OUTPUT {
+        stdout.truncate(MAX_REMOTE_OUTPUT);
+        stopped = Some(format!(
+            "output over {} KiB was cut",
+            MAX_REMOTE_OUTPUT / 1024
+        ));
     }
     Ok(SshOutput {
         exit_code: code,
         stdout,
-        stderr,
+        stderr: Vec::new(),
         stopped,
     })
 }
@@ -607,8 +611,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(out.exit_code, None);
-        assert_eq!(out.stdout, b"started\n");
-        assert_eq!(out.stderr, b"warned\n");
+        // The command's stderr comes with its stdout.
+        assert_eq!(out.stdout, b"started\nwarned\n");
+        assert!(out.stderr.is_empty());
         assert!(out.stopped.unwrap().contains("timeout"));
     }
 

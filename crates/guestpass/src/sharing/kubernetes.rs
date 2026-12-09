@@ -82,6 +82,34 @@ fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>> {
     );
     Ok(bytes)
 }
+/// A namespace: a name that is also one DNS label, at most 63 bytes and
+/// without a dot.
+pub(super) fn namespace(value: &str) -> Result<&str> {
+    name(value)?;
+    ensure!(
+        value.len() <= 63 && !value.contains('.'),
+        "a namespace is at most 63 characters, without a dot"
+    );
+    Ok(value)
+}
+
+/// An API server: an origin only, such as `https://k8s.example.com:6443`,
+/// with no path, user, query or fragment.
+pub(super) fn api_origin(value: &str) -> Result<reqwest::Url> {
+    let origin =
+        anyhow::Context::context(reqwest::Url::parse(value), "the API server must be a URL")?;
+    ensure!(
+        origin.host_str().is_some()
+            && origin.username().is_empty()
+            && origin.password().is_none()
+            && origin.path() == "/"
+            && origin.query().is_none()
+            && origin.fragment().is_none(),
+        "the API server must be an origin only, such as https://k8s.example.com:6443"
+    );
+    Ok(origin)
+}
+
 pub(super) fn name(value: &str) -> Result<&str> {
     ensure!(
         !value.is_empty()
@@ -344,7 +372,7 @@ fn summary_event(value: &Value, result: &mut Value) {
 }
 impl Connector {
     fn new(config: Kubernetes) -> Result<Self> {
-        name(&config.namespace)?;
+        namespace(&config.namespace)?;
         if let Some(deployment) = &config.deployment {
             name(deployment)?;
             ensure!(
@@ -352,20 +380,7 @@ impl Connector {
                 "application scope excludes cluster health"
             );
         }
-        ensure!(
-            config.namespace.len() <= 63 && !config.namespace.contains('.'),
-            "invalid namespace"
-        );
-        let origin = reqwest::Url::parse(&config.api_server)?;
-        ensure!(
-            origin.host_str().is_some()
-                && origin.username().is_empty()
-                && origin.password().is_none()
-                && origin.path() == "/"
-                && origin.query().is_none()
-                && origin.fragment().is_none(),
-            "API server must be an origin"
-        );
+        let origin = api_origin(&config.api_server)?;
         ensure!(
             origin.scheme() == "https"
                 || (origin.scheme() == "http"

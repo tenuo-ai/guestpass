@@ -176,15 +176,13 @@ pub fn known_host_keys(home: &Path, host: &str) -> Result<Vec<String>> {
             .map(|v| v.split_whitespace().map(String::from).collect())
             .unwrap_or_default()
     };
-    let user_files = files("userknownhostsfile");
+    // Every file ssh trusts a key from, the system's included.
     let mut found = Vec::new();
     let mut revoked = Vec::new();
-    for (file, user) in user_files.iter().map(|f| (f, true)).chain(
-        files("globalknownhostsfile")
-            .iter()
-            .map(|f| (f, false))
-            .collect::<Vec<_>>(),
-    ) {
+    for file in files("userknownhostsfile")
+        .iter()
+        .chain(files("globalknownhostsfile").iter())
+    {
         if !Path::new(file).is_file() {
             continue;
         }
@@ -197,15 +195,21 @@ pub fn known_host_keys(home: &Path, host: &str) -> Result<Vec<String>> {
             match words[..] {
                 ["@revoked", _, kind, body, ..] => revoked.push(format!("{kind} {body}")),
                 [first, ..] if first.starts_with('#') || first.starts_with('@') => {}
-                [_, kind, body, ..] if user => found.push(format!("{kind} {body}")),
+                [_, kind, body, ..] => found.push(format!("{kind} {body}")),
                 _ => {}
             }
         }
     }
     // Each key once, in the order first found; the sort below is stable.
+    // Only a key of a type ssh is set to accept for this host is pinned:
+    // one it cannot agree on with the server would fail every call.
+    let algorithms = get("hostkeyalgorithms").unwrap_or_default();
     let mut seen = std::collections::BTreeSet::new();
     found.retain(|key| {
-        guestpass_manifest::host_key_ok(key) && !revoked.contains(key) && seen.insert(key.clone())
+        guestpass_manifest::host_key_ok(key)
+            && !revoked.contains(key)
+            && accepted(key.split(' ').next().unwrap_or_default(), &algorithms)
+            && seen.insert(key.clone())
     });
     found.sort_by_key(|key| {
         let kind = key.split(' ').next().unwrap_or_default();
@@ -219,6 +223,19 @@ pub fn known_host_keys(home: &Path, host: &str) -> Result<Vec<String>> {
         "{host}'s key is not in your known_hosts: connect once with `ssh {host}`, check the fingerprint it shows, then run this again"
     );
     Ok(found)
+}
+
+/// Whether a host key of type `kind` can be used with the host key
+/// algorithms ssh is set to, as `ssh -G` lists them. An RSA key is used
+/// with `rsa-sha2-512`, `rsa-sha2-256` or `ssh-rsa`. With no list, any.
+fn accepted(kind: &str, algorithms: &str) -> bool {
+    if algorithms.trim().is_empty() {
+        return true;
+    }
+    algorithms.split(',').any(|algorithm| match kind {
+        "ssh-rsa" => matches!(algorithm, "rsa-sha2-512" | "rsa-sha2-256" | "ssh-rsa"),
+        _ => algorithm == kind,
+    })
 }
 
 /// Runs one fixed command on `host` the way a call would, for the owner
@@ -327,6 +344,32 @@ mod tests {
     }
 
     #[test]
+    fn a_command_must_fit_the_limits_a_call_has() {
+        let with = |words: usize, sudo: bool| {
+            let argv: Vec<String> = std::iter::once("echo".to_string())
+                .chain((1..words).map(|i| format!("w{i}")))
+                .collect();
+            command(
+                serde_json::json!({"name": "x", "host": "web1", "host_key": KEY,
+                "command": argv, "sudo": sudo}),
+            )
+        };
+        assert!(with(64, false).is_ok());
+        assert!(with(65, false).is_err());
+        // sudo -n -- takes three of the 64.
+        assert!(with(61, true).is_ok());
+        assert!(with(62, true).is_err());
+        let long = "x".repeat(4097);
+        assert!(
+            command(
+                serde_json::json!({"name": "x", "host": "web1", "host_key": KEY,
+            "command": ["echo", long]})
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn the_pinned_key_comes_from_known_hosts() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
@@ -373,6 +416,15 @@ mod tests {
         .unwrap();
         assert!(known_host_key(home, "web1").is_err());
         assert_eq!(known_host_key(home, "prod").unwrap(), KEY);
+    }
+
+    #[test]
+    fn a_key_ssh_cannot_use_is_not_pinned() {
+        assert!(accepted("ssh-ed25519", "ssh-ed25519,rsa-sha2-512"));
+        assert!(accepted("ssh-rsa", "rsa-sha2-512"));
+        assert!(!accepted("ssh-ed25519", "rsa-sha2-512,rsa-sha2-256"));
+        assert!(!accepted("ecdsa-sha2-nistp256", "ssh-ed25519"));
+        assert!(accepted("ecdsa-sha2-nistp256", ""));
     }
 
     #[test]
