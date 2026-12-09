@@ -115,7 +115,7 @@ To try it first, fork [tenuo-ai/guestpass-hold-demo](https://github.com/tenuo-ai
 - **GitHub issue triage bot:** Label an issue and a GitHub Action asks the reporter for a guestpass, investigates what they approve, and posts a diagnosis they review (`npx @tenuo/guestpass init`). [GitHub guide](docs/github-triage.md)
 - **Container or remote VM as host (vs. `ssh-mcp` / `docker exec`):** Expose files, logs and exact diagnostic commands inside a running container, staging VM or headless server without SSH. [Container and VM host guide](docs/remote-host.md)
 - **Kubernetes and MCP upstreams:** [Kubernetes (`k8s-tools`)](docs/kubernetes-support.md) · [MCP servers (`--upstreams`)](docs/multi-user-sharing.md#share-tools-from-an-mcp-server)
-- **macOS menu-bar app:** A companion to the CLI for pairing, presets, local MCP tool selection and approvals. Install via `brew install --cask tenuo-ai/tap/guestpass-app`, download the signed universal `.dmg` from [GitHub Releases](https://github.com/tenuo-ai/guestpass/releases), or build from source: [macOS app](apps/macos/README.md)
+- **macOS menu-bar app:** Pairing, saved projects, local MCP tool selection and approvals, with each request showing who asks, why and what it gets. Install via `brew install --cask tenuo-ai/tap/guestpass-app`, download the signed universal `.dmg` from [GitHub Releases](https://github.com/tenuo-ai/guestpass/releases) (macOS 14 or later), or [build it from source](apps/macos/README.md).
 - **Agent skill & MCP Registry:** [`skills/guestpass/SKILL.md`](skills/guestpass/SKILL.md) · [`server.json`](server.json) (`io.github.tenuo-ai/guestpass`)
 
 ---

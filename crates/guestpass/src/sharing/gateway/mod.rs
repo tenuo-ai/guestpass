@@ -1613,7 +1613,12 @@ async fn handle(
             // The recordings on the home page, of real sessions, and a still
             // frame of each. They may be kept for an hour: they change only
             // with a build.
-            "/ci-demo.gif" | "/container-demo.gif" | "/ci-demo.jpg" | "/container-demo.jpg" => {
+            "/ci-demo.gif"
+            | "/container-demo.gif"
+            | "/mac-app-demo.gif"
+            | "/ci-demo.jpg"
+            | "/container-demo.jpg"
+            | "/mac-app-demo.jpg" => {
                 let (kind, bytes): (&str, &'static [u8]) = match req.uri().path() {
                     "/ci-demo.gif" => (
                         "image/gif",
@@ -1622,6 +1627,14 @@ async fn handle(
                     "/container-demo.gif" => (
                         "image/gif",
                         include_bytes!("../../../../../docs/media/container-demo.gif"),
+                    ),
+                    "/mac-app-demo.gif" => (
+                        "image/gif",
+                        include_bytes!("../../../../../docs/media/mac-app-demo.gif"),
+                    ),
+                    "/mac-app-demo.jpg" => (
+                        "image/jpeg",
+                        include_bytes!("../../../../../docs/media/mac-app-demo.jpg"),
                     ),
                     "/ci-demo.jpg" => (
                         "image/jpeg",

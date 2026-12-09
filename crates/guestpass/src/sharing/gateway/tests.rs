@@ -2485,6 +2485,8 @@ async fn gateway_serves_head_favicon_robots_guide_js_and_html_404() {
         ("/container-demo.gif", "image/gif", &b"GIF8"[..]),
         ("/ci-demo.jpg", "image/jpeg", &[0xff, 0xd8][..]),
         ("/container-demo.jpg", "image/jpeg", &[0xff, 0xd8][..]),
+        ("/mac-app-demo.gif", "image/gif", &b"GIF8"[..]),
+        ("/mac-app-demo.jpg", "image/jpeg", &[0xff, 0xd8][..]),
     ] {
         let answer = http.get(format!("{origin}{path}")).send().await.unwrap();
         assert_eq!(answer.status(), 200, "{path}");
@@ -2492,12 +2494,12 @@ async fn gateway_serves_head_favicon_robots_guide_js_and_html_404() {
         assert!(answer.bytes().await.unwrap().starts_with(magic), "{path}");
     }
     let page = include_str!("guest.html");
-    for name in ["ci-demo", "container-demo"] {
+    for name in ["ci-demo", "container-demo", "mac-app-demo"] {
         assert!(page.contains(&format!(
             "src=\"/{name}.jpg\" data-gif=\"/{name}.gif\" data-still=\"/{name}.jpg\""
         )));
     }
-    assert_eq!(page.matches("class=\"secondary demo-toggle\"").count(), 2);
+    assert_eq!(page.matches("class=\"secondary demo-toggle\"").count(), 3);
 
     let robots = http
         .get(format!("{origin}/robots.txt"))
