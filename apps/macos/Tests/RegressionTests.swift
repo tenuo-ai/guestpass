@@ -18,6 +18,22 @@ struct RegressionTests {
             }
         }
         check(try parseCommand("python3 -c \"print(1 + 1)\"") == ["python3", "-c", "print(1 + 1)"], "quoted argv")
+        // Approvals and activity, in the words the app shows.
+        func decode<T: Decodable>(_ json: String) throws -> T { try JSONDecoder().decode(T.self, from: Data(json.utf8)) }
+        let run: ManifestItem = try decode(#"{"id":3,"target":{"kind":"run","argv":["psql","-c","select 1"],"host_grants":{"destinations":["localhost:5432"],"secret_env":["PGPASSWORD"]}}}"#)
+        check(run.label == "Run psql -c select 1, reaching localhost:5432, with secret PGPASSWORD", "a run's host access is in its label")
+        check(run.done == "ran psql -c select 1", "past tense keeps the command")
+        let items = [UInt32(3): run]
+        let names = ["g1": "my-box"]
+        let admitted: AuditEvent = try decode(#"{"sequence":1,"time":0,"kind":"admitted","details":{"id":"g1","name":"someone-else"}}"#)
+        check(admitted.line(names: names, items: items, askers: []) == "You approved my-box.", "approval names the paired agent")
+        let failed: AuditEvent = try decode(#"{"sequence":2,"time":0,"kind":"failed_or_cancelled","details":{"grant":"g1","item":3}}"#)
+        check(failed.line(names: names, items: items, askers: []) == "my-box's call to run psql -c select 1, reaching localhost:5432, with secret PGPASSWORD failed or was cancelled.", "a failed call is shown")
+        check(failed.isWarning, "a failed call is a warning")
+        let toolError: AuditEvent = try decode(#"{"sequence":3,"time":0,"kind":"completed","details":{"grant":"g1","item":3,"tool_error":true}}"#)
+        check(toolError.isWarning && toolError.line(names: names, items: items, askers: []) != nil, "a tool error is shown")
+        let completed: AuditEvent = try decode(#"{"sequence":4,"time":0,"kind":"completed","details":{"grant":"g1","item":3,"tool_error":null}}"#)
+        check(completed.line(names: names, items: items, askers: []) == nil, "a plain completion stays out")
         check(try parseCommand("cmd '' a\\ b") == ["cmd", "", "a b"], "empty/escaped argv")
         rejects { _ = try parseCommand("cmd '") }
         rejects { _ = try parseCommand("cmd | other") }

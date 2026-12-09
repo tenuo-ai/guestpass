@@ -272,10 +272,20 @@ struct ManifestItem: Decodable, Identifiable {
         case "stat": return "Check \(path)"
         case "env_info": return "See tool versions"
         case "run":
+            var text = "Run a command"
             if case .array(let argv)? = target["argv"] {
-                return "Run " + argv.compactMap(\.stringValue).joined(separator: " ")
+                text = "Run " + argv.compactMap(\.stringValue).joined(separator: " ")
             }
-            return "Run a command"
+            // What the run may reach or use on this machine besides the
+            // project, named so an approval shows it.
+            func names(_ key: String) -> [String] {
+                if case .array(let values)? = target["host_grants"]?[key] { return values.compactMap(\.stringValue) }
+                return []
+            }
+            let reach = names("destinations"), secrets = names("secret_env")
+            if !reach.isEmpty { text += ", reaching " + reach.joined(separator: ", ") }
+            if !secrets.isEmpty { text += ", with secret " + secrets.joined(separator: ", ") }
+            return text
         case "mcp":
             return "Use \(target["tool"]?.stringValue ?? "a tool") from \(target["server"]?.stringValue ?? "an MCP server")"
         default: return "Item \(id)"
@@ -286,7 +296,7 @@ struct ManifestItem: Decodable, Identifiable {
     var done: String {
         let text = label
         if text.hasPrefix("Read ") { return "read " + text.dropFirst(5) }
-        if text.hasPrefix("Run ") { return "ran " + text.dropFirst(4) }
+        if text.hasPrefix("Run ") { return "ran " + (text.dropFirst(4).components(separatedBy: ", reaching").first ?? "").components(separatedBy: ", with secret").first! }
         if text.hasPrefix("List ") { return "listed " + text.dropFirst(5) }
         if text.hasPrefix("Check ") { return "checked " + text.dropFirst(6) }
         if text.hasPrefix("See ") { return "saw " + text.dropFirst(4) }
@@ -421,7 +431,9 @@ struct AuditEvent: Decodable {
             // An agent that asked this Mac gets these steps by itself.
             if askers.contains(who) { return nil }
             return kind == "invited" ? "You made a guestpass for \(who)." : "\(who) opened their guestpass."
-        case "admitted": return "You approved \(who)."
+        case "admitted":
+            let id = details["id"]?.stringValue
+            return "You approved \(id.flatMap { names[$0] } ?? who)."
         case "admission_denied":
             if let id = details["id"]?.stringValue, let n = names[id] { return "You refused \(n)." }
             return "You refused a request."
@@ -434,13 +446,20 @@ struct AuditEvent: Decodable {
             return (details["approved"]?.boolValue ?? false) ? "You approved a call." : "You refused a call."
         case "reissued": return "You changed access."
         case "closed": return "You ended the session."
-        case "completed", "failed_or_cancelled", "gateway_custody": return nil
+        case "completed":
+            // An MCP tool that answered with an error.
+            if details["tool_error"]?.boolValue == true {
+                return "\(name("grant"))'s call to \(what(true)) returned an error."
+            }
+            return nil
+        case "failed_or_cancelled": return "\(name("grant"))'s call to \(what(true)) failed or was cancelled."
+        case "gateway_custody": return nil
         default: return nil
         }
     }
 
     var isWarning: Bool {
-        kind == "denied"
+        kind == "denied" || kind == "failed_or_cancelled" || (kind == "completed" && details["tool_error"]?.boolValue == true)
     }
 
     var formattedTime: String {

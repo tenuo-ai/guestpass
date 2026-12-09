@@ -1487,7 +1487,7 @@ struct PopoverView: View {
                                 ForEach(Array(offered.prefix(6).enumerated()), id: \.offset) { _, label in
                                     Label(label, systemImage: label.hasPrefix("Run") ? "terminal" : "doc.text")
                                         .font(.system(size: 12, design: .monospaced))
-                                        .lineLimit(1)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
                                 if offered.count > 6 {
                                     Text("and \(offered.count - 6) more")
