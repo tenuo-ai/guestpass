@@ -1,15 +1,13 @@
 //! Built-in recipes: starting points that write an ordinary named preset.
 //!
-//! A recipe asks a few questions, writes the tool configuration it needs
-//! under `~/.guestpass/`, and saves a preset that `guestpass expose
+//! A recipe asks a few questions and saves a preset that `guestpass expose
 //! --preset NAME` runs. It adds no enforcement: what it writes is checked
-//! by the same code that checks hand-written presets and upstream files.
+//! by the same code that checks a hand-written preset.
 use super::presets::{self, PresetSpec, RecipeRef};
-use super::ssh;
+use super::servers::{self, ServerCommand};
 use super::trust;
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Subcommand};
-use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -26,67 +24,145 @@ pub struct Recipe {
     pub questions: &'static [(&'static str, &'static str)],
 }
 
-pub const RECIPES: [Recipe; 3] = [
-    Recipe {
-        id: "servers",
-        version: 1,
-        title: "My servers, by named commands",
-        does: "Your agent can run the commands you name on your servers. Commands that change a server wait for your OK.",
-        never: "No shell. Your SSH key stays on this machine. Every call is in the record.",
-        questions: &[
-            (
-                "servers",
-                "SSH hosts, comma-separated (Host aliases from ~/.ssh/config, hostnames or user@host)",
-            ),
-            (
-                "commands",
-                "commands to offer, comma-separated (default: status,processes,logs,service_status)",
-            ),
-            (
-                "units.NAME / containers.NAME",
-                "systemd units or Docker containers the commands may name, per server",
-            ),
-        ],
+pub const RECIPES: [Recipe; 1] = [Recipe {
+    id: "servers",
+    version: 1,
+    title: "Check and fix my servers",
+    does: "Your agent can read logs and status on your servers and restart what you list. Restarts wait for your OK.",
+    never: "No shell. Your SSH key stays on this machine. Every call is in the record.",
+    questions: &[
+        (
+            "servers",
+            "SSH hosts, comma-separated (Host names from ~/.ssh/config, or host names)",
+        ),
+        (
+            "commands",
+            "commands to offer, comma-separated (default: status,processes,logs,service_status)",
+        ),
+        (
+            "units.HOST / containers.HOST",
+            "systemd units or Docker containers the commands may name, per server (asked with what is running there)",
+        ),
+        (
+            "approve",
+            "where calls that wait are answered: telegram or terminal (default: Telegram when linked)",
+        ),
+    ],
+}];
+
+/// What a command may name on a server.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Names {
+    None,
+    Units,
+    Containers,
+}
+
+/// One command the `servers` recipe offers.
+struct Offer {
+    id: &'static str,
+    /// The words run on the server. `{unit}`, `{container}` and `{lines}`
+    /// become bounded parameters.
+    runs: &'static [&'static str],
+    names: Names,
+    sudo: bool,
+    ask: bool,
+}
+
+const OFFERS: &[Offer] = &[
+    Offer {
+        id: "status",
+        runs: &["sh", "-c", "uptime; df -h; free -m"],
+        names: Names::None,
+        sudo: false,
+        ask: false,
     },
-    Recipe {
-        id: "postgres-readonly",
-        version: 1,
-        title: "Staging database, read-only",
-        does: "Your agent can look at the schema and run read-only queries you approve one at a time.",
-        never: "No writes through this tool. Every query waits for your OK. The password stays on this machine.",
-        questions: &[
-            ("host", "database host"),
-            ("port", "port (default 5432)"),
-            ("database", "database name"),
-            (
-                "user",
-                "a role made for reading (superusers and BYPASSRLS roles are refused)",
-            ),
-            (
-                "password-file",
-                "a file only you can read that holds the role's password",
-            ),
-        ],
+    Offer {
+        id: "processes",
+        runs: &["sh", "-c", "ps aux --sort=-%cpu | head -n 51"],
+        names: Names::None,
+        sudo: false,
+        ask: false,
     },
-    Recipe {
-        id: "k8s-readonly",
-        version: 1,
-        title: "Kubernetes, read-only, one deployment",
-        does: "Your agent can see one deployment's status and events in one namespace.",
-        never: "No Secrets, no exec, no changes. The cluster token stays on this machine.",
-        questions: &[
-            ("namespace", "namespace"),
-            ("deployment", "deployment"),
-            ("api-server", "API server URL (https://...)"),
-            (
-                "token-file",
-                "file holding a read-only service-account token",
-            ),
-            ("ca-file", "cluster CA file (empty to use the system roots)"),
-            ("logs", "offer bounded pod logs too? yes or no (default no)"),
-        ],
+    Offer {
+        id: "logs",
+        runs: &["journalctl", "-u", "{unit}", "-n", "{lines}", "--no-pager"],
+        names: Names::Units,
+        sudo: false,
+        ask: false,
+    },
+    Offer {
+        id: "service_status",
+        runs: &["systemctl", "status", "{unit}", "--no-pager"],
+        names: Names::Units,
+        sudo: false,
+        ask: false,
+    },
+    Offer {
+        id: "container_logs",
+        runs: &["docker", "logs", "--tail", "{lines}", "{container}"],
+        names: Names::Containers,
+        sudo: false,
+        ask: false,
+    },
+    Offer {
+        id: "restart",
+        runs: &["systemctl", "restart", "{unit}"],
+        names: Names::Units,
+        sudo: true,
+        ask: true,
+    },
+    Offer {
+        id: "container_restart",
+        runs: &["docker", "restart", "{container}"],
+        names: Names::Containers,
+        sudo: false,
+        ask: true,
+    },
+    Offer {
+        id: "reboot",
+        runs: &["systemctl", "reboot"],
+        names: Names::None,
+        sudo: true,
+        ask: true,
     },
 ];
+
+const DEFAULT_COMMANDS: &str = "status,processes,logs,service_status";
+const MAX_SERVERS: usize = 16;
+const MAX_NAMES: usize = 32;
+
+impl Offer {
+    fn shown(&self) -> String {
+        let words = self
+            .runs
+            .iter()
+            .map(|w| match w.contains([' ', ';', '|']) {
+                true => format!("'{w}'"),
+                false => w.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        if self.sudo {
+            format!("sudo -n {words}")
+        } else {
+            words
+        }
+    }
+
+    /// The command with its parameters bounded to `names`.
+    fn command(&self, names: &[String]) -> Vec<String> {
+        self.runs
+            .iter()
+            .map(|word| match *word {
+                "{unit}" => format!("{{unit:enum:{}}}", names.join(",")),
+                "{container}" => format!("{{container:enum:{}}}", names.join(",")),
+                "{lines}" => "{lines:int:1..2000}".into(),
+                other => other.into(),
+            })
+            .collect()
+    }
+}
 
 pub fn find(id: &str) -> Option<&'static Recipe> {
     RECIPES.iter().find(|r| r.id == id)
@@ -130,12 +206,12 @@ pub fn run(args: RecipeCmd) -> Result<()> {
             }
             if recipe.id == "servers" {
                 println!("Commands:");
-                for command in ssh::Command::ALL {
+                for offer in OFFERS {
                     println!(
                         "  {:<18} {}{}",
-                        command.id(),
-                        command.shown(),
-                        if command.changes_server() {
+                        offer.id,
+                        offer.shown(),
+                        if offer.ask {
                             "   (waits for your OK)"
                         } else {
                             ""
@@ -166,23 +242,31 @@ pub struct NewArgs {
     /// Save without asking for confirmation. Needed without a terminal.
     #[arg(long)]
     yes: bool,
-    /// Replace a preset, and its files, that already have this name.
+    /// Replace a preset that already has this name.
     #[arg(long)]
     replace: bool,
 }
 
 type Ask<'a> = Box<dyn FnMut(&str) -> Result<String> + 'a>;
+/// Runs one fixed command on a server for the owner: (host, key, words).
+type Look<'a> = Box<dyn FnMut(&str, &str, &[&str]) -> Result<String> + 'a>;
 
 /// Answers from `--set`, then from the terminal when there is one.
 struct Answers<'a> {
     set: BTreeMap<String, String>,
     ask: Option<Ask<'a>>,
+    /// Looks at what runs on a server, when there is a terminal to show it.
+    look: Option<Look<'a>>,
 }
 
 impl Answers<'_> {
+    fn given(&mut self, key: &str) -> Option<String> {
+        self.set.remove(key).map(|v| v.trim().to_string())
+    }
+
     fn get(&mut self, key: &str, question: &str, default: Option<&str>) -> Result<String> {
-        if let Some(value) = self.set.remove(key) {
-            return Ok(value.trim().to_string());
+        if let Some(value) = self.given(key) {
+            return Ok(value);
         }
         if let Some(ask) = self.ask.as_mut() {
             let prompt = match default {
@@ -222,15 +306,9 @@ fn list(value: &str) -> Vec<String> {
 
 /// What a recipe produces before anything is written.
 pub(super) struct Plan {
-    /// Files under `~/.guestpass/`, as (folder, content).
-    files: Vec<(&'static str, Value)>,
-    /// The upstreams file's `mcpServers`, with `CONFIG:folder` standing for
-    /// the path of the file written to that folder.
-    servers: Value,
+    servers: Vec<ServerCommand>,
     /// Lines for the review screen.
     review: Vec<String>,
-    /// Whether some tool waits for the owner at each call.
-    asks: bool,
 }
 
 /// Where the owner answers calls that wait.
@@ -239,13 +317,12 @@ enum Approve {
     Terminal(PathBuf),
 }
 
+/// Telegram when it is linked, else the terminal; `approve` says otherwise.
 fn approval(home: &Path, name: &str, answers: &mut Answers) -> Result<Approve> {
     let linked = super::telegram::load(home)?.is_some();
-    let choice = answers.get(
-        "approve",
-        "Where do you approve calls that wait: telegram or terminal",
-        Some(if linked { "telegram" } else { "terminal" }),
-    )?;
+    let choice = answers
+        .given("approve")
+        .unwrap_or_else(|| if linked { "telegram" } else { "terminal" }.into());
     match choice.to_ascii_lowercase().as_str() {
         "telegram" => {
             ensure!(
@@ -278,8 +355,11 @@ pub fn new_preset(home: &Path, cwd: &Path, args: NewArgs) -> Result<()> {
             Ok(line)
         }) as Ask
     });
+    let look: Option<Look> = interactive.then(|| {
+        Box::new(|host: &str, key: &str, words: &[&str]| servers::look(host, key, words)) as Look
+    });
     let confirm = !args.yes;
-    let label = make(home, cwd, &args, ask, |review| {
+    let label = make(home, cwd, &args, ask, look, |review| {
         eprintln!();
         for line in review {
             eprintln!("{line}");
@@ -310,6 +390,7 @@ fn make(
     cwd: &Path,
     args: &NewArgs,
     ask: Option<Ask>,
+    look: Option<Look>,
     review: impl FnOnce(&[String]) -> Result<bool>,
 ) -> Result<Option<String>> {
     let recipe = find(&args.from).with_context(|| unknown(&args.from))?;
@@ -329,21 +410,23 @@ fn make(
             "--set {key} is given twice"
         );
     }
-    let mut answers = Answers { set, ask };
+    let mut answers = Answers { set, ask, look };
     let mut plan = match recipe.id {
-        "servers" => servers(home, &mut answers)?,
-        "postgres-readonly" => postgres(&mut answers)?,
-        "k8s-readonly" => kubernetes(&mut answers)?,
+        "servers" => servers_plan(home, &mut answers)?,
         _ => bail!(unknown(recipe.id)),
     };
-    let approve = match plan.asks {
+    let approve = match plan.servers.iter().any(|c| c.ask) {
         true => Some(approval(home, &args.name, &mut answers)?),
-        false => None,
+        false => {
+            answers.given("approve");
+            None
+        }
     };
     answers.finish()?;
     match &approve {
         Some(Approve::Telegram) => {
-            plan.review.push("Calls that wait for your OK go to your Telegram bot.".into());
+            plan.review
+                .push("Calls that wait for your OK go to your Telegram bot.".into());
         }
         Some(Approve::Terminal(path)) => plan.review.push(format!(
             "Calls that wait for your OK are answered with `guestpass owner --control-file {}` (status, then approve-call or deny-call).",
@@ -363,21 +446,6 @@ fn make(
         return Ok(None);
     }
 
-    let base = trust::store_dir(home)?;
-    let mut servers = plan.servers.to_string();
-    for (folder, content) in &plan.files {
-        let path = write_private(&base, folder, &args.name, content, args.replace)?;
-        let path = serde_json::to_string(&path.to_string_lossy())?;
-        servers = servers.replace(&format!("\"CONFIG:{folder}\""), &path);
-    }
-    let servers: Value = serde_json::from_str(&servers)?;
-    let upstreams = write_private(
-        &base,
-        "upstreams",
-        &args.name,
-        &json!({ "mcpServers": servers }),
-        args.replace,
-    )?;
     let telegram = matches!(approve, Some(Approve::Telegram));
     let control_file = match approve {
         Some(Approve::Terminal(path)) => {
@@ -394,7 +462,7 @@ fn make(
     let spec = PresetSpec {
         project_path: Some(cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf())),
         no_auto: true,
-        upstreams: Some(upstreams),
+        servers: plan.servers,
         telegram,
         control_file,
         from: Some(RecipeRef {
@@ -411,63 +479,7 @@ fn make(
     )?))
 }
 
-/// Writes `~/.guestpass/FOLDER/NAME.json`, readable only by its owner.
-fn write_private(
-    base: &Path,
-    folder: &str,
-    name: &str,
-    content: &Value,
-    replace: bool,
-) -> Result<PathBuf> {
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-    let dir = base.join(folder);
-    match std::fs::symlink_metadata(&dir) {
-        Ok(meta) => ensure!(
-            meta.is_dir(),
-            "{} must be a folder, not a link",
-            dir.display()
-        ),
-        Err(_) => std::fs::DirBuilder::new().mode(0o700).create(&dir)?,
-    }
-    let path = dir.join(format!("{name}.json"));
-    ensure!(
-        replace || std::fs::symlink_metadata(&path).is_err(),
-        "{} exists; add --replace to overwrite it",
-        path.display()
-    );
-    let tmp = dir.join(format!(
-        ".{name}.{}.tmp",
-        guestpass_session::room::random_id()
-    ));
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)?;
-    let mut text = serde_json::to_string_pretty(content)?;
-    text.push('\n');
-    file.write_all(text.as_bytes())?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&tmp, &path)?;
-    Ok(path)
-}
-
-/// The command upstream servers start: `guestpass` when it is on PATH, so
-/// an upgrade keeps working, else this program.
-fn program() -> String {
-    let on_path = std::env::var_os("PATH").is_some_and(|paths| {
-        std::env::split_paths(&paths).any(|dir| dir.join("guestpass").is_file())
-    });
-    if on_path {
-        return "guestpass".into();
-    }
-    std::env::current_exe()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| "guestpass".into())
-}
-
-/// `Host` aliases in `~/.ssh/config` that name one machine (no patterns).
+/// `Host` names in `~/.ssh/config` that name one machine (no patterns).
 fn ssh_aliases(home: &Path) -> Vec<String> {
     let Ok(text) = std::fs::read_to_string(home.join(".ssh").join("config")) else {
         return vec![];
@@ -477,7 +489,8 @@ fn ssh_aliases(home: &Path) -> Vec<String> {
         let mut words = line.split_whitespace();
         if words.next().is_some_and(|w| w.eq_ignore_ascii_case("host")) {
             for alias in words {
-                if ssh::host_ok(alias) && !aliases.iter().any(|a| a == alias) {
+                if guestpass_manifest::remote_alias_ok(alias) && !aliases.iter().any(|a| a == alias)
+                {
                     aliases.push(alias.to_string());
                 }
             }
@@ -486,35 +499,104 @@ fn ssh_aliases(home: &Path) -> Vec<String> {
     aliases
 }
 
-/// A server's short name for tool names: `deploy@web1.example.com` gives `web1`.
-fn short_name(host: &str, taken: &BTreeMap<String, ssh::Server>) -> String {
-    let after_user = host.rsplit('@').next().unwrap_or(host);
-    let first = after_user.split(['.', ':']).next().unwrap_or(after_user);
-    let mut name: String = first
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .take(28)
-        .collect();
-    name = name.trim_matches('-').to_string();
-    if name.is_empty() {
-        name = "server".into();
-    }
-    let mut candidate = name.clone();
-    let mut n = 2;
-    while taken.contains_key(&candidate) {
-        candidate = format!("{name}-{n}");
-        n += 1;
-    }
-    candidate
+/// A unit or container name a command may take: read by the program as
+/// one word, never as an option.
+fn word_ok(word: &str) -> bool {
+    !word.is_empty()
+        && word.len() <= 128
+        && !word.starts_with('-')
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'@' | b'.' | b'_' | b':' | b'-'))
 }
 
-fn servers(home: &Path, answers: &mut Answers) -> Result<Plan> {
+/// What runs on `host` that a command could name, for the owner to pick
+/// from: running services, or containers. Empty when it cannot be seen.
+fn running(answers: &mut Answers, host: &str, key: &str, names: Names) -> Vec<String> {
+    let Some(look) = answers.look.as_mut() else {
+        return vec![];
+    };
+    let words: &[&str] = match names {
+        Names::Units => &[
+            "systemctl",
+            "list-units",
+            "--type=service",
+            "--state=running",
+            "--no-legend",
+            "--plain",
+        ],
+        Names::Containers => &["docker", "ps", "--format", "{{.Names}}"],
+        Names::None => return vec![],
+    };
+    match look(host, key, words) {
+        Ok(text) => text
+            .lines()
+            .filter_map(|line| line.split_whitespace().next())
+            .filter(|w| word_ok(w))
+            .map(String::from)
+            .take(200)
+            .collect(),
+        Err(e) => {
+            eprintln!("Could not list what runs on {host}: {e}");
+            vec![]
+        }
+    }
+}
+
+/// The names the owner picks for `host`: from `--set`, or by name or
+/// number from what runs there.
+fn pick(answers: &mut Answers, host: &str, key: &str, names: Names) -> Result<Vec<String>> {
+    let (set_key, what) = match names {
+        Names::Units => (format!("units.{host}"), "systemd units"),
+        Names::Containers => (format!("containers.{host}"), "Docker containers"),
+        Names::None => return Ok(vec![]),
+    };
+    let answer = match answers.given(&set_key) {
+        Some(value) => value,
+        None if answers.ask.is_none() => String::new(),
+        None => {
+            let found = running(answers, host, key, names);
+            if !found.is_empty() {
+                eprintln!("\nRunning on {host}:");
+                for (n, name) in found.iter().enumerate() {
+                    eprintln!("  {:>3}  {name}", n + 1);
+                }
+            }
+            let answer = answers.get(
+                &set_key,
+                &format!(
+                    "{what} on {host} the agent may name: names or numbers, comma-separated (Enter for none)"
+                ),
+                Some(""),
+            )?;
+            list(&answer)
+                .into_iter()
+                .map(|word| match word.parse::<usize>() {
+                    Ok(n) if (1..=found.len()).contains(&n) => found[n - 1].clone(),
+                    _ => word,
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        }
+    };
+    let mut picked: Vec<String> = Vec::new();
+    for word in list(&answer) {
+        ensure!(
+            word_ok(&word),
+            "\"{word}\" is not a unit or container name: letters, digits and @._:- only, not starting with -"
+        );
+        if !picked.contains(&word) {
+            picked.push(word);
+        }
+    }
+    ensure!(
+        picked.len() <= MAX_NAMES,
+        "at most {MAX_NAMES} {what} per server"
+    );
+    Ok(picked)
+}
+
+fn servers_plan(home: &Path, answers: &mut Answers) -> Result<Plan> {
     let aliases = ssh_aliases(home);
     let question = if aliases.is_empty() {
         "SSH hosts, comma-separated".to_string()
@@ -524,244 +606,98 @@ fn servers(home: &Path, answers: &mut Answers) -> Result<Plan> {
             aliases.join(", ")
         )
     };
-    let hosts = list(&answers.get("servers", &question, None)?);
+    let mut hosts = list(&answers.get("servers", &question, None)?);
+    hosts.dedup();
     ensure!(!hosts.is_empty(), "name at least one SSH host");
-    ensure!(
-        hosts.len() <= ssh::MAX_SERVERS,
-        "at most {} servers",
-        ssh::MAX_SERVERS
-    );
-    let ids: Vec<_> = ssh::Command::ALL.iter().map(|c| c.id()).collect();
+    ensure!(hosts.len() <= MAX_SERVERS, "at most {MAX_SERVERS} servers");
+    let ids: Vec<_> = OFFERS.iter().map(|o| o.id).collect();
     let chosen = answers.get(
         "commands",
         &format!("Commands to offer ({})", ids.join(", ")),
-        Some("status,processes,logs,service_status"),
+        Some(DEFAULT_COMMANDS),
     )?;
-    let mut commands = vec![];
+    let mut offers: Vec<&Offer> = vec![];
     for id in list(&chosen) {
-        let command = ssh::Command::parse(&id)
+        let offer = OFFERS
+            .iter()
+            .find(|o| o.id == id)
             .with_context(|| format!("no command \"{id}\"; the commands are {}", ids.join(", ")))?;
-        if !commands.contains(&command) {
-            commands.push(command);
+        if !offers.iter().any(|o| o.id == offer.id) {
+            offers.push(offer);
         }
     }
-    ensure!(!commands.is_empty(), "choose at least one command");
+    ensure!(!offers.is_empty(), "choose at least one command");
 
-    let mut config = ssh::Config {
-        servers: BTreeMap::new(),
-    };
-    for host in hosts {
-        ensure!(
-            ssh::host_ok(&host),
-            "\"{host}\" is not an SSH alias, hostname or user@host"
-        );
-        let name = short_name(&host, &config.servers);
-        let mut server = ssh::Server {
-            host: host.clone(),
-            commands: commands.clone(),
-            units: vec![],
-            containers: vec![],
-        };
-        if commands.iter().any(|c| c.needs_units()) {
-            server.units = list(&answers.get(
-                &format!("units.{name}"),
-                &format!("systemd units on {host} the agent may name, comma-separated"),
-                None,
-            )?);
-        }
-        if commands.iter().any(|c| c.needs_containers()) {
-            server.containers = list(&answers.get(
-                &format!("containers.{name}"),
-                &format!("Docker containers on {host} the agent may name, comma-separated"),
-                None,
-            )?);
-        }
-        config.servers.insert(name, server);
-    }
-    config.validate()?;
-
+    let mut commands = Vec::new();
     let mut review = vec!["The agent gets these tools:".to_string()];
-    for (name, server) in &config.servers {
-        for command in &server.commands {
-            let mut line = format!(
-                "  {:<28} {}",
-                ssh::tool_name(name, *command),
-                command.shown()
-            );
-            if command.needs_units() {
-                line.push_str(&format!("  (UNIT: {})", server.units.join(", ")));
+    let mut left_out = Vec::new();
+    for host in &hosts {
+        let key = servers::known_host_key(home, host)?;
+        let mut names = BTreeMap::new();
+        for kind in [Names::Units, Names::Containers] {
+            if offers.iter().any(|o| o.names == kind) {
+                names.insert(kind as u8, pick(answers, host, &key, kind)?);
             }
-            if command.needs_containers() {
-                line.push_str(&format!("  (CONTAINER: {})", server.containers.join(", ")));
+        }
+        for offer in &offers {
+            let these = names.get(&(offer.names as u8)).cloned().unwrap_or_default();
+            if offer.names != Names::None && these.is_empty() {
+                left_out.push(format!("{host}_{}", offer.id));
+                continue;
             }
-            if command.changes_server() {
+            let command = ServerCommand {
+                name: offer.id.into(),
+                host: host.clone(),
+                host_key: key.clone(),
+                command: offer.command(&these),
+                sudo: offer.sudo,
+                ask: offer.ask,
+                timeout_s: None,
+            };
+            command.target()?;
+            let mut line = format!("  {:<28} {}", format!("{host}_{}", offer.id), offer.shown());
+            match offer.names {
+                Names::Units => line.push_str(&format!("  (UNIT: {})", these.join(", "))),
+                Names::Containers => line.push_str(&format!("  (CONTAINER: {})", these.join(", "))),
+                Names::None => {}
+            }
+            if offer.ask {
                 line.push_str("  waits for your OK");
             }
             review.push(line);
+            commands.push(command);
         }
     }
-    review.push(String::new());
-    review.push(
-        "Each runs with your own ssh client and ~/.ssh/config, with agent and port forwarding off and only hosts already in known_hosts.".into(),
+    ensure!(
+        !commands.is_empty(),
+        "no command is left: name the units or containers the commands may use"
     );
-    if commands
-        .iter()
-        .any(|c| matches!(c, ssh::Command::Restart | ssh::Command::Reboot))
-    {
+    if !left_out.is_empty() {
+        review.push(format!(
+            "Left out, with no units or containers named: {}",
+            left_out.join(", ")
+        ));
+    }
+    review.push(String::new());
+    for host in &hosts {
+        if let Some(command) = commands.iter().find(|c| &c.host == host) {
+            review.push(format!(
+                "{host} must present the key {} from your known_hosts.",
+                guestpass_manifest::host_key_fingerprint(&command.host_key).unwrap_or_default()
+            ));
+        }
+    }
+    review.push(
+        "Each runs with your own ssh and ~/.ssh/config, with agent and port forwarding off.".into(),
+    );
+    if commands.iter().any(|c| c.sudo) {
         review.push(
             "restart and reboot use `sudo -n`: they work only where the server's sudoers allows that command without a password.".into(),
         );
     }
     Ok(Plan {
-        servers: json!({"servers": {
-            "command": program(),
-            "args": ["ssh-tools", "--config", "CONFIG:servers"],
-            "ask": config.changing_tools(),
-        }}),
-        asks: !config.changing_tools().is_empty(),
-        files: vec![("servers", serde_json::to_value(&config)?)],
+        servers: commands,
         review,
-    })
-}
-
-/// A file that exists and only its owner can read.
-fn private_file(path: &str, what: &str) -> Result<PathBuf> {
-    use std::os::unix::fs::MetadataExt;
-    let path = PathBuf::from(path);
-    let path = path
-        .canonicalize()
-        .with_context(|| format!("{what} {} does not exist", path.display()))?;
-    let meta = std::fs::metadata(&path)?;
-    ensure!(
-        meta.is_file() && meta.mode() & 0o077 == 0,
-        "{what} {} must be a file only you can read (chmod 600)",
-        path.display()
-    );
-    Ok(path)
-}
-
-fn plain(value: &str, what: &str) -> Result<String> {
-    ensure!(
-        !value.is_empty()
-            && value.len() <= 255
-            && !value.starts_with('-')
-            && !value.chars().any(|c| c.is_whitespace() || c.is_control()),
-        "{what} must be 1..255 characters, without spaces, and not start with '-'"
-    );
-    Ok(value.to_string())
-}
-
-fn postgres(answers: &mut Answers) -> Result<Plan> {
-    let host = plain(&answers.get("host", "Database host", None)?, "host")?;
-    let port: u16 = answers
-        .get("port", "Port", Some("5432"))?
-        .parse()
-        .context("port must be a number")?;
-    let database = plain(&answers.get("database", "Database", None)?, "database")?;
-    let user = plain(
-        &answers.get("user", "Role made for reading (not a superuser)", None)?,
-        "role",
-    )?;
-    let password = private_file(
-        &answers.get(
-            "password-file",
-            "File only you can read, holding the role's password",
-            None,
-        )?,
-        "password file",
-    )?;
-    let review = vec![
-        "The agent gets these tools:".to_string(),
-        format!("  postgres_schema              columns of the tables {user} can see in {database}"),
-        "  postgres_query               one read-only query, bounded rows and time  waits for your OK".into(),
-        String::new(),
-        format!("Connects to {host}:{port} as {user}; what the role can read is set by its grants. See docs/postgres-support.md for a reader role."),
-    ];
-    Ok(Plan {
-        servers: json!({"postgres": {
-            "command": program(),
-            "args": [
-                "postgres-tools",
-                "--host", host,
-                "--port", port.to_string(),
-                "--database", database,
-                "--user", user,
-                "--password-file", password.to_string_lossy(),
-            ],
-            "ask": ["postgres_query"],
-        }}),
-        files: vec![],
-        review,
-        asks: true,
-    })
-}
-
-fn kubernetes(answers: &mut Answers) -> Result<Plan> {
-    let namespace = answers.get("namespace", "Namespace", None)?;
-    super::kubernetes::name(&namespace)?;
-    let deployment = answers.get("deployment", "Deployment", None)?;
-    super::kubernetes::name(&deployment)?;
-    let api = answers.get("api-server", "API server URL", None)?;
-    let url = reqwest::Url::parse(&api).context("the API server must be a URL")?;
-    ensure!(url.scheme() == "https", "the API server must use https");
-    let token = private_file(
-        &answers.get(
-            "token-file",
-            "File holding a read-only service-account token",
-            None,
-        )?,
-        "token file",
-    )?;
-    let ca = answers.get(
-        "ca-file",
-        "Cluster CA file (empty to use the system roots)",
-        Some(""),
-    )?;
-    let logs = match answers
-        .get("logs", "Offer bounded pod logs too? (yes/no)", Some("no"))?
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "yes" | "y" => true,
-        "no" | "n" => false,
-        other => bail!("logs takes yes or no, not \"{other}\""),
-    };
-    let mut args = vec![
-        "k8s-tools".to_string(),
-        "--namespace".into(),
-        namespace.clone(),
-        "--deployment".into(),
-        deployment.clone(),
-        "--api-server".into(),
-        api,
-        "--token-file".into(),
-        token.to_string_lossy().into_owned(),
-    ];
-    if !ca.is_empty() {
-        let ca = PathBuf::from(&ca)
-            .canonicalize()
-            .with_context(|| format!("CA file {ca} does not exist"))?;
-        args.push("--ca-file".into());
-        args.push(ca.to_string_lossy().into_owned());
-    }
-    let mut tools = vec!["k8s_list", "k8s_get", "k8s_events"];
-    if logs {
-        args.push("--allow-logs".into());
-        tools.push("k8s_pod_logs");
-    }
-    let review = vec![
-        "The agent gets these tools:".to_string(),
-        format!("  {}", tools.join(", ")),
-        String::new(),
-        format!(
-            "Deployment {deployment} in namespace {namespace}; what the token can read is set by its RBAC role."
-        ),
-    ];
-    Ok(Plan {
-        servers: json!({"k8s": {"command": program(), "args": args, "tools": tools}}),
-        files: vec![],
-        review,
-        asks: false,
     })
 }
 
@@ -769,42 +705,55 @@ fn kubernetes(answers: &mut Answers) -> Result<Plan> {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use guestpass_manifest::Target;
 
-    fn args(name: &str, from: &str, set: &[&str]) -> NewArgs {
+    const KEY: &str =
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
+
+    fn args(name: &str, set: &[&str]) -> NewArgs {
         NewArgs {
             name: name.into(),
-            from: from.into(),
+            from: "servers".into(),
             set: set.iter().map(|s| s.to_string()).collect(),
             yes: true,
             replace: false,
         }
     }
 
+    /// A home whose SSH configuration knows web1 and db, with their keys.
     fn home() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
         let cwd = dir.path().join("project");
-        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
         std::fs::create_dir_all(&cwd).unwrap();
+        let known = home.join(".ssh/known_hosts");
+        std::fs::write(&known, format!("10.0.0.5 {KEY}\n10.0.0.6 {KEY}\n")).unwrap();
+        std::fs::write(
+            home.join(".ssh/config"),
+            format!(
+                "Host web1\n  HostName 10.0.0.5\n  UserKnownHostsFile {k}\nHost db\n  HostName 10.0.0.6\n  UserKnownHostsFile {k}\nHost new\n  HostName 10.0.0.9\n  UserKnownHostsFile {k}\n",
+                k = known.display()
+            ),
+        )
+        .unwrap();
         (dir, home, cwd)
     }
 
     #[test]
-    fn servers_recipe_writes_tools_that_ask_before_changes() {
+    fn servers_recipe_saves_remote_items_that_ask_before_changes() {
         let (_dir, home, cwd) = home();
         let a = args(
             "ops",
-            "servers",
             &[
-                "servers=deploy@web1.example.com, db",
+                "servers=web1, db",
                 "commands=status,logs,restart",
                 "units.web1=api.service",
                 "units.db=postgresql",
-                "approve=terminal",
             ],
         );
         let mut reviewed = vec![];
-        let label = make(&home, &cwd, &a, None, |lines| {
+        let label = make(&home, &cwd, &a, None, None, |lines| {
             reviewed = lines.to_vec();
             Ok(true)
         })
@@ -815,39 +764,39 @@ mod tests {
                 .iter()
                 .any(|l| l.contains("web1_restart") && l.contains("waits for your OK"))
         );
-
-        let config = ssh::Config::load(&home.join(".guestpass/servers/ops.json")).unwrap();
-        assert_eq!(config.servers["web1"].host, "deploy@web1.example.com");
-        assert_eq!(config.servers["db"].units, ["postgresql"]);
-
-        let upstreams: Value = serde_json::from_slice(
-            &std::fs::read(home.join(".guestpass/upstreams/ops.json")).unwrap(),
-        )
-        .unwrap();
-        let entry = &upstreams["mcpServers"]["servers"];
-        assert_eq!(entry["args"][0], "ssh-tools");
-        assert!(
-            entry["args"][2]
-                .as_str()
-                .unwrap()
-                .ends_with("servers/ops.json")
-        );
-        assert_eq!(entry["ask"], json!(["db_restart", "web1_restart"]));
+        assert!(reviewed.iter().any(|l| l.contains("SHA256:")));
 
         let (_, spec) = presets::load_preset(&home, &cwd, Some("ops")).unwrap();
         assert!(spec.no_auto);
+        assert!(spec.upstreams.is_none());
+        // Telegram is not linked, so calls that wait are answered in a terminal.
         assert!(spec.control_file.unwrap().ends_with("control/ops.json"));
         assert!(!spec.telegram);
         assert_eq!(spec.from.unwrap().recipe, "servers");
-
-        use std::os::unix::fs::MetadataExt;
-        let mode = std::fs::metadata(home.join(".guestpass/upstreams/ops.json"))
-            .unwrap()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(spec.servers.len(), 6);
+        let restart = spec
+            .servers
+            .iter()
+            .find(|c| c.host == "web1" && c.name == "restart")
+            .unwrap();
+        assert!(restart.ask && restart.sudo);
+        assert_eq!(restart.host_key, KEY);
+        let Target::Remote { argv, params, .. } = restart.target().unwrap() else {
+            panic!("not remote");
+        };
+        assert_eq!(argv, ["systemctl", "restart", "{unit}"]);
+        assert_eq!(
+            params["unit"],
+            guestpass_manifest::ParamSpec::Enum {
+                values: vec!["api.service".into()]
+            }
+        );
+        // Nothing else is written: the preset holds it all.
+        assert!(!home.join(".guestpass/upstreams").exists());
+        assert!(!home.join(".guestpass/servers").exists());
 
         // Same name again needs --replace.
-        assert!(make(&home, &cwd, &a, None, |_| Ok(true)).is_err());
+        assert!(make(&home, &cwd, &a, None, None, |_| Ok(true)).is_err());
     }
 
     #[test]
@@ -856,7 +805,11 @@ mod tests {
         for set in [
             &["servers=web1", "commands=shell"][..],
             &["servers=web1;id", "commands=status"],
+            &["servers=deploy@web1", "commands=status"],
+            &["servers=-oProxyCommand=id", "commands=status"],
             &["servers=web1", "commands=logs", "units.web1=api;reboot"],
+            &["servers=web1", "commands=logs", "units.web1=-x"],
+            // Only commands that need units, and none named.
             &["servers=web1", "commands=logs"],
             &["servers=web1", "commands=status", "extra=1"],
             &[
@@ -871,173 +824,98 @@ mod tests {
                 "units.web1=api",
                 "approve=phone",
             ],
-            &["servers=web1", "commands=status", "approve=terminal"],
+            // A host whose key was never accepted.
+            &["servers=new", "commands=status"],
         ] {
-            let a = args("bad", "servers", set);
+            let a = args("bad", set);
             assert!(
-                make(&home, &cwd, &a, None, |_| Ok(true)).is_err(),
+                make(&home, &cwd, &a, None, None, |_| Ok(true)).is_err(),
                 "{set:?}"
             );
         }
-        assert!(!home.join(".guestpass/upstreams/bad.json").exists());
+        assert!(!presets::named_exists(&home, "bad").unwrap());
     }
 
     #[test]
     fn declining_the_review_writes_nothing() {
         let (_dir, home, cwd) = home();
-        let a = args("ops", "servers", &["servers=web1", "commands=status"]);
-        assert_eq!(make(&home, &cwd, &a, None, |_| Ok(false)).unwrap(), None);
-        assert!(!home.join(".guestpass/servers/ops.json").exists());
+        let a = args("ops", &["servers=web1", "commands=status"]);
+        assert_eq!(
+            make(&home, &cwd, &a, None, None, |_| Ok(false)).unwrap(),
+            None
+        );
         assert!(!presets::named_exists(&home, "ops").unwrap());
     }
 
+    /// With a terminal, the owner answers only the host, takes the default
+    /// commands and picks units by number from what runs there.
     #[test]
-    fn questions_come_from_the_terminal_when_not_set() {
+    fn units_are_picked_from_what_runs_on_the_server() {
         let (_dir, home, cwd) = home();
         let mut asked = vec![];
         let ask: Ask = Box::new(|prompt: &str| {
             asked.push(prompt.to_string());
             Ok(if prompt.starts_with("SSH hosts") {
                 "web1\n".into()
+            } else if prompt.starts_with("systemd units on web1") {
+                "2, nginx.service\n".into()
             } else {
                 "\n".into()
             })
         });
-        let a = args("ops", "servers", &[]);
-        let label = make(&home, &cwd, &a, Some(ask), |_| Ok(true));
-        // The default commands include logs, which needs units: an empty
-        // answer has no default, so the recipe stops and writes nothing.
-        assert!(label.is_err());
-        drop(label);
-        assert!(!home.join(".guestpass/servers/ops.json").exists());
-    }
-
-    #[test]
-    fn postgres_recipe_needs_a_private_password_file() {
-        use std::os::unix::fs::PermissionsExt;
-        let (dir, home, cwd) = home();
-        let password = dir.path().join("pw");
-        std::fs::write(&password, "secret\n").unwrap();
-        std::fs::set_permissions(&password, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let file = format!("password-file={}", password.display());
-        let set = [
-            "approve=terminal",
-            "host=db.internal",
-            "database=app",
-            "user=reader",
-            file.as_str(),
-        ];
+        let mut looked = vec![];
+        let look: Look = Box::new(|host: &str, key: &str, words: &[&str]| {
+            looked.push((host.to_string(), key.to_string(), words.join(" ")));
+            Ok("api.service loaded active running API\nworker.service loaded active running Jobs\n-bad.service x\n".into())
+        });
+        let a = args("ops", &[]);
+        make(&home, &cwd, &a, Some(ask), Some(look), |_| Ok(true)).unwrap();
+        assert_eq!(asked.len(), 3, "{asked:?}");
+        assert_eq!(looked.len(), 1);
+        assert_eq!(looked[0].0, "web1");
+        assert_eq!(looked[0].1, KEY);
+        assert!(looked[0].2.starts_with("systemctl list-units"));
+        let (_, spec) = presets::load_preset(&home, &cwd, Some("ops")).unwrap();
+        // No command waits, so no approval place is set.
+        assert!(spec.control_file.is_none() && !spec.telegram);
+        let logs = spec.servers.iter().find(|c| c.name == "logs").unwrap();
         assert!(
-            make(
-                &home,
-                &cwd,
-                &args("db", "postgres-readonly", &set),
-                None,
-                |_| Ok(true)
-            )
-            .is_err()
+            logs.command
+                .contains(&"{unit:enum:worker.service,nginx.service}".to_string()),
+            "{:?}",
+            logs.command
         );
-        std::fs::set_permissions(&password, std::fs::Permissions::from_mode(0o600)).unwrap();
-        make(
-            &home,
-            &cwd,
-            &args("db", "postgres-readonly", &set),
-            None,
-            |_| Ok(true),
-        )
-        .unwrap();
-        let upstreams: Value = serde_json::from_slice(
-            &std::fs::read(home.join(".guestpass/upstreams/db.json")).unwrap(),
-        )
-        .unwrap();
-        let entry = &upstreams["mcpServers"]["postgres"];
-        assert_eq!(entry["ask"], json!(["postgres_query"]));
-        assert_eq!(entry["args"][2], "db.internal");
-        assert!(!upstreams.to_string().contains("secret"));
     }
 
     #[test]
-    fn kubernetes_recipe_checks_names_and_scheme() {
-        use std::os::unix::fs::PermissionsExt;
-        let (dir, home, cwd) = home();
-        let token = dir.path().join("token");
-        std::fs::write(&token, "t").unwrap();
-        std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let file = format!("token-file={}", token.display());
-        let good = [
-            "namespace=staging",
-            "deployment=api",
-            "api-server=https://k8s.example.com:6443",
-            file.as_str(),
-            "logs=yes",
-        ];
-        make(&home, &cwd, &args("k", "k8s-readonly", &good), None, |_| {
+    fn commands_without_names_are_left_out_not_failed() {
+        let (_dir, home, cwd) = home();
+        let a = args("ops", &["servers=web1", "commands=status,logs"]);
+        let mut reviewed = vec![];
+        make(&home, &cwd, &a, None, None, |lines| {
+            reviewed = lines.to_vec();
             Ok(true)
         })
         .unwrap();
-        let upstreams: Value = serde_json::from_slice(
-            &std::fs::read(home.join(".guestpass/upstreams/k.json")).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            upstreams["mcpServers"]["k8s"]["tools"],
-            json!(["k8s_list", "k8s_get", "k8s_events", "k8s_pod_logs"])
-        );
-        let mut http = good;
-        http[2] = "api-server=http://k8s.example.com";
         assert!(
-            make(
-                &home,
-                &cwd,
-                &args("k2", "k8s-readonly", &http),
-                None,
-                |_| Ok(true)
-            )
-            .is_err()
+            reviewed
+                .iter()
+                .any(|l| l.contains("Left out") && l.contains("web1_logs"))
         );
-        let mut bad_ns = good;
-        bad_ns[0] = "namespace=Staging;x";
-        assert!(
-            make(
-                &home,
-                &cwd,
-                &args("k3", "k8s-readonly", &bad_ns),
-                None,
-                |_| Ok(true)
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn short_names_fit_tool_names() {
-        let taken = BTreeMap::new();
-        assert_eq!(short_name("deploy@web1.example.com", &taken), "web1");
-        assert_eq!(short_name("10.0.0.5", &taken), "10");
-        assert_eq!(short_name("My_Box", &taken), "my-box");
-        let mut taken = BTreeMap::new();
-        taken.insert(
-            "web1".into(),
-            ssh::Server {
-                host: "web1".into(),
-                commands: vec![ssh::Command::Status],
-                units: vec![],
-                containers: vec![],
-            },
-        );
-        assert_eq!(short_name("web1.other.com", &taken), "web1-2");
-        assert!(ssh::server_name_ok(&short_name("web1.other.com", &taken)));
+        let (_, spec) = presets::load_preset(&home, &cwd, Some("ops")).unwrap();
+        assert_eq!(spec.servers.len(), 1);
     }
 
     #[test]
     fn aliases_skip_patterns() {
-        let (_dir, home, _) = home();
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
         std::fs::create_dir_all(home.join(".ssh")).unwrap();
         std::fs::write(
             home.join(".ssh/config"),
             "Host web1 web2\n  HostName 10.0.0.1\nHost *.internal\nhost db\nMatch all\n",
         )
         .unwrap();
-        assert_eq!(ssh_aliases(&home), ["web1", "web2", "db"]);
+        assert_eq!(ssh_aliases(home), ["web1", "web2", "db"]);
     }
 }

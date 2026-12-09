@@ -1032,7 +1032,9 @@ fn identity(project: &std::path::Path, target: &Target) -> Option<FileId> {
         Target::Read { file_id, .. } => return Some(*file_id),
         Target::Stat { path } => std::fs::symlink_metadata(project.join(path)),
         Target::List { path, .. } => std::fs::metadata(project.join(path)),
-        Target::Mcp { .. } | Target::EnvInfo | Target::Run { .. } => return None,
+        Target::Mcp { .. } | Target::EnvInfo | Target::Run { .. } | Target::Remote { .. } => {
+            return None;
+        }
     };
     meta.ok().map(|m| FileId {
         dev: m.dev(),
@@ -1075,7 +1077,9 @@ fn same_subject(a: &Target, b: &Target) -> bool {
             Target::Read { path, .. } | Target::Stat { path } | Target::List { path, .. } => {
                 Some(path)
             }
-            Target::Mcp { .. } | Target::EnvInfo | Target::Run { .. } => None,
+            Target::Mcp { .. } | Target::EnvInfo | Target::Run { .. } | Target::Remote { .. } => {
+                None
+            }
         }
     }
     match (a, b) {
@@ -3329,7 +3333,7 @@ selectors:
         match t {
             Target::Read { path, .. } | Target::Stat { path } | Target::List { path, .. } => path,
             Target::Run { argv, .. } => &argv[argv.len() - 1],
-            Target::Mcp { .. } | Target::EnvInfo => "",
+            Target::Mcp { .. } | Target::EnvInfo | Target::Remote { .. } => "",
         }
     }
 

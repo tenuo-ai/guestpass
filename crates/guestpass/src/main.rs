@@ -94,7 +94,7 @@ Every command: guestpass --help";
     name = "guestpass",
     disable_version_flag = true,
     about = "Your agent can use another machine: listed files, exact offline commands and local MCP tools.\nCredentials stay on that machine, and every session produces a signed record.",
-    after_help = "More commands, each with its own --help:\n  With a repository's triage bot:  share, report, local, receipt, verify, init, check, policy\n  On servers and Kubernetes:       owner, bridge, support, session-report, k8s-tools, postgres-tools, ssh-tools\n  Keys and phone approvals:        trust, telegram\n  Asking with a key of your own:   request, standby\n\nGuides: https://guest.tenuo.ai/guides"
+    after_help = "More commands, each with its own --help:\n  With a repository's triage bot:  share, report, local, receipt, verify, init, check, policy\n  On servers and Kubernetes:       owner, bridge, support, session-report, k8s-tools, postgres-tools\n  Keys and phone approvals:        trust, telegram\n  Asking with a key of your own:   request, standby\n\nGuides: https://guest.tenuo.ai/guides"
 )]
 struct Cli {
     /// Print the version and protocol.
@@ -132,8 +132,8 @@ enum Command {
     Join(sharing::pair::Join),
     /// Manage saved sharing presets in `~/.guestpass/presets.json`.
     Preset(sharing::presets::PresetCmd),
-    /// List built-in recipes: starting points for a preset, such as named
-    /// commands on your servers. Make one with `guestpass preset new NAME --from ID`.
+    /// List built-in recipes: starting points for a preset, such as
+    /// checking and fixing your servers. Make one with `guestpass preset new NAME --from ID`.
     Recipe(sharing::recipes::RecipeCmd),
     /// Try both sides of a session on a sample project. Nothing is sent.
     ///
@@ -240,9 +240,6 @@ enum Command {
     /// Bounded read-only Postgres tools with host-held credentials, over stdio MCP.
     #[command(hide = true)]
     PostgresTools(sharing::postgres::Postgres),
-    /// Named commands on your servers over your own SSH client, over stdio MCP.
-    #[command(hide = true)]
-    SshTools(sharing::ssh::SshTools),
     /// Print the AppArmor profile that lets this guestpass build the
     /// sandbox for shared commands, where AppArmor keeps user namespaces
     /// from programs without a profile (Ubuntu 23.10 and later). An
@@ -392,7 +389,6 @@ async fn cli_main() -> ExitCode {
         Some(Command::SessionReport(args)) => sharing::support::report(args),
         Some(Command::K8sTools(args)) => sharing::kubernetes::run(args).await,
         Some(Command::PostgresTools(args)) => sharing::postgres::run(args).await,
-        Some(Command::SshTools(args)) => sharing::ssh::run(args).await,
         Some(Command::ApparmorProfile) => sharing::apparmor::run(),
         Some(Command::SystemdUnit(args)) => sharing::systemd::run(args),
         Some(Command::Owner(args)) => sharing::control::run(args).await,

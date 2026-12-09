@@ -129,6 +129,17 @@ pub(super) fn items(status: &Value) -> Result<Vec<Item>> {
 pub(super) fn name(item: &Item) -> String {
     let suffix = match &item.target {
         Target::Mcp { tool, .. } => tool.clone(),
+        // `web1_logs`: the server, then what the command does.
+        Target::Remote { name, host, .. } => format!("{}_{name}", host.alias)
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect(),
         _ => item.target.tool().name().into(),
     };
     format!(
@@ -235,6 +246,11 @@ pub(super) fn validate_arguments(
             }
             Ok(())
         }
+        Target::Remote { argv, params, .. } if !params.is_empty() => {
+            guestpass_manifest::resolve_run_argv(argv, params, arguments)
+                .map_err(|e| format!("Invalid arguments: {e}"))?;
+            Ok(())
+        }
         _ => {
             if !supplied.is_empty() {
                 return Err("Invalid arguments: this tool takes no arguments.".into());
@@ -269,6 +285,10 @@ pub(super) fn outside_pass(item: &Item, parts: bool, arguments: &Value) -> bool 
                 Err(_) => true,
             }
         }
+        Target::Remote { argv, params, .. } if !params.is_empty() => matches!(
+            guestpass_manifest::resolve_run_argv(argv, params, arguments),
+            Err(e) if !matches!(e, guestpass_manifest::ParamError::MissingArg(_))
+        ),
         _ => !supplied.is_empty(),
     }
 }
@@ -461,7 +481,7 @@ pub(super) fn definition(item: &Item, parts: bool) -> Value {
             }
             d
         }
-        Target::Run { params, .. } if !params.is_empty() => json!({
+        Target::Run { params, .. } | Target::Remote { params, .. } if !params.is_empty() => json!({
             "name": name(item),
             "description": tool_description(&item.target),
             "inputSchema": guestpass_manifest::run_input_schema(params)

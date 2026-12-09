@@ -210,6 +210,7 @@ fn name(target: &Target) -> String {
             path.clone()
         }
         Target::Run { argv, .. } => argv.join(" "),
+        Target::Remote { argv, host, .. } => format!("{} on {}", argv.join(" "), host.alias),
     }
 }
 
@@ -219,7 +220,7 @@ fn refers(span: &str, target: &Target) -> bool {
     let span = squash(span);
     let span = span.strip_prefix("./").unwrap_or(&span);
     match target {
-        Target::Mcp { .. } => false,
+        Target::Mcp { .. } | Target::Remote { .. } => false,
         Target::EnvInfo => span == "env_info",
         Target::List { path, .. } => span == path || (path == "." && span.is_empty()),
         Target::Read { path, .. } | Target::Stat { path } => span == path,

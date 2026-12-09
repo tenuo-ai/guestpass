@@ -114,6 +114,163 @@ pub enum Target {
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         env: BTreeMap<String, String>,
     },
+    /// A command run on a server over the owner's own SSH (spec §12). The
+    /// server is named by its host key; nothing is installed on it.
+    Remote {
+        /// The short name the agent sees, such as `logs` or `restart`.
+        name: String,
+        host: RemoteHost,
+        /// Run on the server exactly as given, after bounded parameters are
+        /// filled in. No shell on the server parses any of it.
+        argv: Vec<String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        params: BTreeMap<String, ParamSpec>,
+        /// Run under `sudo -n`: the server's `sudoers` decides.
+        #[serde(default, skip_serializing_if = "is_false")]
+        sudo: bool,
+        timeout_s: u32,
+    },
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// A server a remote item runs on: the name the owner's SSH configuration
+/// knows it by, and the one host key it must present.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteHost {
+    pub alias: String,
+    /// One public key as `known_hosts` writes it: `ssh-ed25519 AAAA…`.
+    pub host_key: String,
+}
+
+/// Longest remote item name.
+pub const MAX_REMOTE_NAME: usize = 32;
+
+/// Why a remote item cannot be offered, or `None` when it can.
+pub fn remote_problem(target: &Target) -> Option<String> {
+    let Target::Remote {
+        name,
+        host,
+        argv,
+        params,
+        timeout_s,
+        ..
+    } = target
+    else {
+        return Some("not a remote item".into());
+    };
+    if name.is_empty()
+        || name.len() > MAX_REMOTE_NAME
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    {
+        return Some(format!(
+            "the name `{name}` must be 1 to {MAX_REMOTE_NAME} lowercase letters, digits or `_`"
+        ));
+    }
+    if !remote_alias_ok(&host.alias) {
+        return Some(format!(
+            "the host `{}` must be a name from your SSH configuration: letters, digits, `.`, `_` or `-`, not starting with `-`",
+            host.alias
+        ));
+    }
+    if !host_key_ok(&host.host_key) {
+        return Some(format!(
+            "the host key for `{}` must be one key, such as `ssh-ed25519 AAAA…`",
+            host.alias
+        ));
+    }
+    if argv.is_empty() {
+        return Some("the command is empty".into());
+    }
+    if argv.iter().any(|a| !is_one_line(a) || a.contains('\0')) {
+        return Some("a command argument holds a line break or a hidden character".into());
+    }
+    // A value the agent picks is never read as an option.
+    if params.values().any(
+        |p| matches!(p, ParamSpec::Enum { values } if values.iter().any(|v| v.starts_with('-'))),
+    ) {
+        return Some(
+            "a listed value starts with `-`, so a program could read it as an option".into(),
+        );
+    }
+    if params.values().any(|p| matches!(p, ParamSpec::Path { .. })) {
+        return Some(
+            "file parameters are checked on this machine, so a server command cannot take one"
+                .into(),
+        );
+    }
+    if let Err(e) = validate_template(argv, params) {
+        return Some(e.to_string());
+    }
+    if *timeout_s == 0 || *timeout_s > MAX_REMOTE_TIMEOUT_SECS {
+        return Some(format!(
+            "the time limit must be 1 to {MAX_REMOTE_TIMEOUT_SECS} seconds"
+        ));
+    }
+    None
+}
+
+/// Longest a remote command may take, connection included.
+pub const MAX_REMOTE_TIMEOUT_SECS: u32 = 120;
+
+/// Whether `alias` can be passed to `ssh` as a host name and nothing else.
+pub fn remote_alias_ok(alias: &str) -> bool {
+    !alias.is_empty()
+        && alias.len() <= 253
+        && !alias.starts_with(['-', '.'])
+        && alias
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Whether `key` is one public key: a key type and its base64 body.
+pub fn host_key_ok(key: &str) -> bool {
+    let mut parts = key.split(' ');
+    let (Some(kind), Some(body), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    !kind.is_empty()
+        && kind.len() <= 64
+        && kind
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'@' | b'.'))
+        && (16..=8192).contains(&body.len())
+        && data_encoding::BASE64.decode(body.as_bytes()).is_ok()
+}
+
+/// A host key's fingerprint as `ssh-keygen -l` prints it: `SHA256:…`.
+pub fn host_key_fingerprint(key: &str) -> Option<String> {
+    let body = key.split(' ').nth(1)?;
+    let raw = data_encoding::BASE64.decode(body.as_bytes()).ok()?;
+    Some(format!(
+        "SHA256:{}",
+        data_encoding::BASE64_NOPAD.encode(&Sha256::digest(&raw))
+    ))
+}
+
+/// A remote item in a few words: where it runs, and the command with its
+/// parameters shown as `{name}`. `None` for any other item.
+pub fn remote_summary(target: &Target) -> Option<String> {
+    let Target::Remote {
+        host,
+        argv,
+        params,
+        sudo,
+        ..
+    } = target
+    else {
+        return None;
+    };
+    Some(format!(
+        "on {}{}: {}",
+        host.alias,
+        if *sudo { " as root" } else { "" },
+        format_run_command(argv, params)
+    ))
 }
 
 /// Variables a run item may set: settings that change what a tool prints
@@ -249,7 +406,7 @@ impl Target {
             Target::List { .. } => Tool::ListDir,
             Target::Read { .. } => Tool::ReadFile,
             Target::Stat { .. } => Tool::Stat,
-            Target::Run { .. } => Tool::Run,
+            Target::Run { .. } | Target::Remote { .. } => Tool::Run,
         }
     }
 }

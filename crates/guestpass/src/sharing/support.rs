@@ -128,6 +128,7 @@ pub async fn run(args: Support) -> Result<()> {
             project: args.work_dir,
             reads: vec![],
             runs: vec![],
+            servers: vec![],
             read_dirs: Vec::new(),
             lists: Vec::new(),
             env_info: false,

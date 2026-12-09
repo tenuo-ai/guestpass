@@ -364,7 +364,7 @@ pub fn call_args(item: &Item) -> HashMap<String, ConstraintValue> {
         Target::List { path, .. } | Target::Read { path, .. } | Target::Stat { path } => {
             args.insert(PATH_ARG.into(), ConstraintValue::String(path.clone()));
         }
-        Target::Run { argv, .. } => {
+        Target::Run { argv, .. } | Target::Remote { argv, .. } => {
             args.insert(
                 ARGV_ARG.into(),
                 ConstraintValue::List(argv.iter().cloned().map(ConstraintValue::String).collect()),
@@ -372,6 +372,29 @@ pub fn call_args(item: &Item) -> HashMap<String, ConstraintValue> {
         }
     }
     args
+}
+
+/// A command template whose call arguments fill in bounded parameters: its
+/// argv, its parameters, and whether it also holds command grants (which
+/// cannot be combined with parameters). `None` for any other item,
+/// including commands without parameters.
+fn template(
+    target: &Target,
+) -> Option<(
+    &[String],
+    &std::collections::BTreeMap<String, guestpass_manifest::ParamSpec>,
+    bool,
+)> {
+    match target {
+        Target::Run {
+            argv,
+            params,
+            host_grants,
+            ..
+        } if !params.is_empty() => Some((argv, params, host_grants.is_some())),
+        Target::Remote { argv, params, .. } if !params.is_empty() => Some((argv, params, false)),
+        _ => None,
+    }
 }
 
 /// The one argument a read takes: where in the file's text to start.
@@ -411,15 +434,8 @@ pub fn call_args_with(
         let canonical =
             serde_jcs::to_string(arguments).map_err(|_| Denial::TargetMismatch(item.id))?;
         args.insert("arguments".into(), ConstraintValue::String(canonical));
-    } else if let Target::Run {
-        argv,
-        params,
-        host_grants,
-        ..
-    } = &item.target
-        && !params.is_empty()
-    {
-        if host_grants.is_some() {
+    } else if let Some((argv, params, granted)) = template(&item.target) {
+        if granted {
             return Err(Denial::TargetMismatch(item.id));
         }
         let resolved = guestpass_manifest::resolve_run_argv(argv, params, arguments)
@@ -571,15 +587,8 @@ impl Session {
             let arguments =
                 serde_json::from_str(encoded).map_err(|_| Denial::TargetMismatch(id))?;
             call_args_with(item, &arguments)?
-        } else if let Target::Run {
-            argv,
-            params,
-            host_grants,
-            ..
-        } = &item.target
-            && !params.is_empty()
-        {
-            if host_grants.is_some() {
+        } else if let Some((argv, params, granted)) = template(&item.target) {
+            if granted {
                 return Err(Denial::TargetMismatch(id));
             }
             let Some(ConstraintValue::List(values)) = args.get(ARGV_ARG) else {

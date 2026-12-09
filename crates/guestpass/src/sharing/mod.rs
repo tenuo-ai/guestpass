@@ -16,7 +16,7 @@ pub mod presets;
 mod qr;
 pub mod recipes;
 mod remote;
-pub mod ssh;
+pub mod servers;
 pub mod standby;
 pub mod support;
 pub mod systemd;
@@ -65,6 +65,12 @@ pub struct Expose {
     /// '["npm","run","build"]'. Repeatable. Runs offline in the sandbox.
     #[arg(long = "run-json", value_name = "JSON")]
     runs: Vec<String>,
+    /// A command to offer on a server, run with your own ssh: a JSON
+    /// object with name, host, host_key and command, and optionally sudo,
+    /// ask and timeout_s. Repeatable. `guestpass preset new NAME --from
+    /// servers` writes these for you.
+    #[arg(long = "server-json", value_name = "JSON", value_parser = servers::ServerCommand::parse)]
+    servers: Vec<servers::ServerCommand>,
     /// Do not offer the project's configuration files on their own: only
     /// what you name is offered.
     #[arg(long)]
@@ -405,6 +411,10 @@ fn named_items(
                 Target::List { path, .. } => format!("list {path}"),
                 Target::Stat { path, .. } => format!("stat {path}"),
                 Target::EnvInfo => "tool versions".to_string(),
+                target @ Target::Remote { .. } => format!(
+                    "run {}",
+                    guestpass_manifest::remote_summary(target).unwrap_or_default()
+                ),
             };
             (item.id, what)
         })
@@ -1085,6 +1095,11 @@ fn apply_preset(args: &mut Expose, spec: presets::PresetSpec) {
     extend_unique(&mut args.read_dirs, spec.read_dirs);
     extend_unique(&mut args.lists, spec.lists);
     extend_unique(&mut args.runs, spec.runs);
+    for command in spec.servers {
+        if !args.servers.contains(&command) {
+            args.servers.push(command);
+        }
+    }
     args.env_info |= spec.env_info;
     args.no_auto |= spec.no_auto;
     args.listen |= spec.listen;
@@ -1147,6 +1162,7 @@ fn capture_preset(args: &Expose) -> Result<presets::PresetSpec> {
         lists: args.lists.clone(),
         env_info: args.env_info,
         runs: args.runs.clone(),
+        servers: args.servers.clone(),
         command: args.command.clone(),
         no_auto: args.no_auto,
         upstreams,
@@ -1430,8 +1446,11 @@ async fn expose_session_once(
         // listed files and the exact listed commands, sandboxed. No
         // upstream server is reached for a stranger.
         ensure!(
-            args.upstreams.is_none() && args.github.is_none() && profile.is_none(),
-            "a public demo shares files and exact commands: use --read, --run-json, or -- <command>, without --upstreams or --github"
+            args.upstreams.is_none()
+                && args.github.is_none()
+                && args.servers.is_empty()
+                && profile.is_none(),
+            "a public demo shares files and exact commands: use --read, --run-json, or -- <command>, without --upstreams, --server-json or --github"
         );
         ensure!(
             !args.reads.is_empty() || !run_argvs.is_empty(),
@@ -1451,6 +1470,7 @@ async fn expose_session_once(
         || !args.lists.is_empty()
         || args.env_info
         || !run_argvs.is_empty()
+        || !args.servers.is_empty()
         || args.upstreams.is_some()
         || args.github.is_some();
     let auto_reads = args.reads.is_empty()
@@ -1458,6 +1478,7 @@ async fn expose_session_once(
         && args.lists.is_empty()
         && !args.env_info
         && args.upstreams.is_none()
+        && args.servers.is_empty()
         && args.github.is_none()
         && args.public_demo.is_none()
         && !args.no_auto
@@ -1579,6 +1600,24 @@ async fn expose_session_once(
             BTreeMap::new(),
         )?);
     }
+    // Each runs with the owner's own ssh, outside the sandbox: the server
+    // decides what its account may do.
+    let mut server_asks = Vec::new();
+    if !args.servers.is_empty() {
+        let mut hosts: Vec<&str> = args.servers.iter().map(|c| c.host.as_str()).collect();
+        hosts.dedup();
+        eprintln!(
+            "Server commands run with your own ssh on {}, each server checked against the key you pinned. Your SSH key stays on this machine.",
+            hosts.join(", ")
+        );
+    }
+    for command in &args.servers {
+        let target = command.target()?;
+        if command.ask {
+            server_asks.push(target.clone());
+        }
+        targets.push(target);
+    }
     let mut upstreams = if let Some(path) = args.upstreams {
         eprintln!(
             "Connecting to owner-configured MCP servers. Upstream programs run with your configured credentials, outside the diagnostic sandbox."
@@ -1666,6 +1705,7 @@ async fn expose_session_once(
             guestpass_manifest::Target::Mcp { server, tool, .. } => {
                 upstreams.ask.iter().any(|(s, t)| s == server && t == tool)
             }
+            target @ guestpass_manifest::Target::Remote { .. } => server_asks.contains(target),
             _ => false,
         })
         .map(|item| item.id)
@@ -1685,7 +1725,7 @@ async fn expose_session_once(
     // dashboard does not show waiting calls.
     ensure!(
         asks.is_empty() || phone.is_some() || args.control_file.is_some(),
-        "a tool under \"ask\" waits for your answer at each call, and this session has nowhere for you to give it: start it with --telegram, or with --control-file FILE to answer with `guestpass owner`"
+        "a tool under \"ask\" or a server command with \"ask\" waits for your answer at each call, and this session has nowhere for you to give it: start it with --telegram, or with --control-file FILE to answer with `guestpass owner`"
     );
     if !asks.is_empty() || phone.is_some() {
         eprintln!(

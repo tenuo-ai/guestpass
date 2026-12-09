@@ -349,6 +349,34 @@ fn target_lines(target: &guestpass_manifest::Target) -> Vec<String> {
             }
             lines
         }
+        Target::Remote {
+            name,
+            host,
+            argv,
+            params,
+            sudo,
+            timeout_s,
+        } => {
+            let mut lines = vec![
+                format!("command: {}", json(argv)),
+                format!("runs on: {} over SSH", json(&host.alias)),
+                format!(
+                    "server key: {}",
+                    guestpass_manifest::host_key_fingerprint(&host.host_key)
+                        .unwrap_or_else(|| "unreadable".into())
+                ),
+                format!(
+                    "as root: {}",
+                    if *sudo { "yes, with sudo -n" } else { "no" }
+                ),
+                format!("time limit: {timeout_s} s"),
+                format!("name: {}", json(name)),
+            ];
+            if !params.is_empty() {
+                lines.push(format!("parameters: {}", json(params)));
+            }
+            lines
+        }
         Target::Read {
             path, max_bytes, ..
         } => vec![
@@ -449,6 +477,11 @@ fn message(call: &Call) -> (Text, bool) {
         }
         Some(Target::Run { .. }) => {
             text.say("Allow this command to run?");
+        }
+        Some(Target::Remote { host, .. }) => {
+            text.say("Allow this command to run on ")
+                .quote(&host.alias, 64)
+                .say("?");
         }
         Some(Target::Read { .. }) => {
             text.say("Allow this file to be read?");

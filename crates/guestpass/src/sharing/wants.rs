@@ -60,6 +60,10 @@ fn describe(target: &Target) -> String {
         Target::Stat { path } => format!("stat {path}"),
         Target::EnvInfo => "tool versions".into(),
         Target::Mcp { server, tool, .. } => format!("tool {server}/{tool}"),
+        target @ Target::Remote { .. } => format!(
+            "run {}",
+            guestpass_manifest::remote_summary(target).unwrap_or_default()
+        ),
     }
 }
 

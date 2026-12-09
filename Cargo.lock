@@ -1413,6 +1413,7 @@ dependencies = [
 name = "guestpass-manifest"
 version = "0.1.14"
 dependencies = [
+ "data-encoding",
  "serde",
  "serde_jcs",
  "serde_json",

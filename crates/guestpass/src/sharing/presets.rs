@@ -34,6 +34,9 @@ pub struct PresetSpec {
     pub env_info: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub runs: Vec<String>,
+    /// Commands on servers, run with the owner's own ssh.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub servers: Vec<super::servers::ServerCommand>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub command: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -94,6 +97,15 @@ impl PresetSpec {
         }
         if !self.runs.is_empty() {
             parts.push(format!("{} run-json command(s)", self.runs.len()));
+        }
+        if !self.servers.is_empty() {
+            let mut hosts: Vec<&str> = self.servers.iter().map(|c| c.host.as_str()).collect();
+            hosts.dedup();
+            parts.push(format!(
+                "{} server command(s) on {}",
+                self.servers.len(),
+                hosts.join(", ")
+            ));
         }
         if !self.command.is_empty() {
             parts.push(format!("command: {}", self.command.join(" ")));

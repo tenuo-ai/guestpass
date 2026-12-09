@@ -204,6 +204,14 @@ pub fn describe(target: &Target) -> String {
         Target::Read { path, .. } => format!("read {path}"),
         Target::Stat { path } => format!("stat {path}"),
         Target::Run { argv, .. } => format!("run {}", argv.join(" ")),
+        Target::Remote {
+            host, argv, sudo, ..
+        } => format!(
+            "run on {}{}: {}",
+            host.alias,
+            if *sudo { " as root" } else { "" },
+            argv.join(" ")
+        ),
     }
 }
 

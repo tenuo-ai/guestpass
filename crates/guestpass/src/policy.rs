@@ -157,5 +157,9 @@ pub fn describe(target: &Target) -> String {
             let rendered = guestpass_manifest::format_run_command(argv, params);
             format!("run    {rendered} (offline, {timeout_s} s{env})")
         }
+        target @ Target::Remote { timeout_s, .. } => format!(
+            "run    {} (over SSH, {timeout_s} s)",
+            guestpass_manifest::remote_summary(target).unwrap_or_default()
+        ),
     }
 }
