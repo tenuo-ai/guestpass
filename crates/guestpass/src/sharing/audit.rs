@@ -634,10 +634,16 @@ pub(super) fn discover_codex_servers(
     cwd: &Path,
 ) -> Result<(Vec<DiscoveredServer>, PathBuf)> {
     let path = home.join(".codex/config.toml");
-    if std::fs::symlink_metadata(&path).is_err() {
-        bail!(
-            "no ~/.codex/config.toml found; add a stdio MCP server to Codex first, or run `guestpass tap -- <server-cmd>`"
-        );
+    match std::fs::symlink_metadata(&path) {
+        Ok(_) => {}
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            bail!(
+                "no ~/.codex/config.toml found; add a stdio MCP server to Codex first, or run `guestpass tap -- <server-cmd>`"
+            );
+        }
+        Err(err) => {
+            return Err(err).with_context(|| format!("could not read {}", path.display()));
+        }
     }
     ensure!(
         config_is_owner_controlled(&path, cwd, home),

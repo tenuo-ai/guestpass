@@ -1177,6 +1177,24 @@ assert "ok:get_issue" in out
         "missing codex config stderr:\n{missing_err}"
     );
 
+    // Non-NotFound metadata errors (e.g. symlink loop on ~/.codex) must not be
+    // masked as "no ~/.codex/config.toml found".
+    let loop_home = dir.path().join("loop_codex_home");
+    std::fs::create_dir_all(&loop_home).unwrap();
+    std::os::unix::fs::symlink(loop_home.join(".codex"), loop_home.join(".codex")).unwrap();
+    let looped = Command::new(GUESTPASS)
+        .args(["tap", "--codex"])
+        .env("HOME", &loop_home)
+        .output()
+        .unwrap();
+    let looped_err = String::from_utf8_lossy(&looped.stderr);
+    assert!(
+        !looped.status.success()
+            && looped_err.contains("could not read")
+            && !looped_err.contains("no ~/.codex/config.toml found"),
+        "symlink-loop codex stderr:\n{looped_err}"
+    );
+
     // When all Codex stdio servers have names Codex cannot override with -c,
     // name them instead of saying none were found.
     let weird_home = dir.path().join("weird_codex_home");
