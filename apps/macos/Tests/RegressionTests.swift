@@ -369,23 +369,50 @@ print('Installed',file=sys.stderr,flush=True)
         check(savedInitial, "initial save succeeds with #42 PR")
         let initialPreset = editApp.presets.first { $0.key == "old-name" }!
         check(initialPreset.spec.pr == 42, "leading # stripped from PR number")
+        let literalWords = ["cmd", "", "a\nb", "a\tb", "a'b", "\\", "$x", "`id`"]
+        check(try parseCommand(editableCommand(literalWords)) == literalWords, "editable command preserves every literal argument")
+        let hashPR = editApp.saveNewPreset(projectPath: editHome.path, named: "old-name", reads: [], listRoot: false, envInfo: false, commandText: "", githubRepo: "owner/repo", githubPR: "#", allowComments: false, replacing: initialPreset)
+        check(!hashPR, "bare # cannot clear PR scope")
+        editApp.activePresetId = initialPreset.id
+        let activeEdit = editApp.saveNewPreset(projectPath: editHome.path, named: "renamed", reads: [], listRoot: false, envInfo: false, commandText: "", githubRepo: "", githubPR: "", allowComments: false, replacing: initialPreset)
+        check(!activeEdit && editApp.activePresetId == initialPreset.id, "active preset cannot be renamed")
+        editApp.activePresetId = nil
         let badPR = editApp.saveNewPreset(projectPath: editHome.path, named: "old-name", reads: ["README.md"], listRoot: true, envInfo: false, commandText: "npm test", githubRepo: "owner/repo", githubPR: "not-a-number", allowComments: false, replacing: initialPreset)
         check(!badPR && editApp.sessionError != nil, "non-numeric PR is rejected")
         let editStoreFile = editHome.appendingPathComponent(".guestpass/presets.json")
         var editDoc = try JSONSerialization.jsonObject(with: Data(contentsOf: editStoreFile)) as! [String: Any]
         var namedMap = editDoc["named"] as! [String: [String: Any]]
+        namedMap["occupied"] = ["reads": ["keep.txt"]]
+        namedMap["old-name"]?["keep_listening"] = true
+        namedMap["old-name"]?["evidence_dir"] = "/private/records"
+        namedMap["old-name"]?.removeValue(forKey: "listen")
         namedMap["old-name"]?["seconds"] = 1800
         namedMap["old-name"]?["read_dirs"] = ["src"]
         editDoc["named"] = namedMap
         try writePrivateAtomically(JSONSerialization.data(withJSONObject: editDoc), to: editStoreFile)
         editApp.loadPresets()
         let enrichedPreset = editApp.presets.first { $0.key == "old-name" }!
+        let beforeCollision = try Data(contentsOf: editStoreFile)
+        let collision = editApp.saveNewPreset(projectPath: editHome.path, named: "occupied", reads: [], listRoot: false, envInfo: false, commandText: "", githubRepo: "", githubPR: "", allowComments: false, replacing: enrichedPreset)
+        check(!collision, "renaming onto another preset is rejected")
+        check(try Data(contentsOf: editStoreFile) == beforeCollision, "collision leaves both presets unchanged")
         let renamed = editApp.saveNewPreset(projectPath: editHome.path, named: "new-name", reads: ["README.md", "Cargo.toml"], listRoot: true, envInfo: true, commandText: "npm test", githubRepo: "owner/repo", githubPR: "42", allowComments: false, replacing: enrichedPreset)
         check(renamed && editApp.sessionError == nil, "rename edit succeeds")
         check(editApp.presets.first { $0.key == "old-name" } == nil, "old preset key removed on rename")
         let updatedPreset = editApp.presets.first { $0.key == "new-name" }!
         check(updatedPreset.spec.reads == ["README.md", "Cargo.toml"], "edited reads saved")
         check(updatedPreset.spec.seconds == 1800 && updatedPreset.spec.readDirs == ["src"], "non-GUI fields preserved across edit")
+
+        let preservedDoc = try JSONSerialization.jsonObject(with: Data(contentsOf: editStoreFile)) as! [String: Any]
+        let preserved = (preservedDoc["named"] as! [String: [String: Any]])["new-name"]!
+        check(preserved["keep_listening"] as? Bool == true && preserved["evidence_dir"] as? String == "/private/records", "CLI-only fields survive edits")
+        check(preserved["listen"] == nil, "editing does not enable listening")
+        let cancelTransition = GuestpassController(homeURL: root, loadSystemState: false)
+        cancelTransition.binaryPath = host.path
+        cancelTransition.stopSessionAndStartPairing()
+        cancelTransition.cancelPairing()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        check({ if case .idle = cancelTransition.pairState { return true }; return false }(), "cancel invalidates pending stop-and-pair")
 
         // Stopping a session archives its activity lines for post-session inspection.
         editApp.activePresetId = updatedPreset.id
