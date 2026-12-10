@@ -708,6 +708,13 @@ impl State {
         }
     }
     async fn current(&self, id: &str, access: &Access) -> Result<Value> {
+        // Past the session's end, the host that may be gone is not asked.
+        if access.recent.ended() {
+            let _ = access
+                .ended
+                .compare_exchange(0, now(), Ordering::Relaxed, Ordering::Relaxed);
+            return Err(remote::AccessEnded("session_ended").into());
+        }
         match remote::status_fresh(&self.endpoint, &access.ticket, &access.key, &access.recent)
             .await
         {

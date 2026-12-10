@@ -293,7 +293,6 @@ fn a_guest_is_told_why_a_call_failed_and_when_the_session_is_over() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let started = Instant::now();
     let host_out = lines(host.stdout.take().unwrap());
     let host_err = lines(host.stderr.take().unwrap());
     let mut host = Running(host);
@@ -343,10 +342,10 @@ fn a_guest_is_told_why_a_call_failed_and_when_the_session_is_over() {
     );
     guest.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
     let until = Instant::now() + Duration::from_secs(60);
-    let item = loop {
+    let (item, ends) = loop {
         let (status, _) = guest.tool("guestpass_status", json!({}));
         if let Some(id) = status["items"][0]["id"].as_u64() {
-            break id;
+            break (id, status["deadline"].as_u64().unwrap());
         }
         assert!(Instant::now() < until, "nothing was granted: {status}");
         std::thread::sleep(Duration::from_millis(300));
@@ -362,13 +361,16 @@ fn a_guest_is_told_why_a_call_failed_and_when_the_session_is_over() {
     assert!(said.contains("no longer on the machine"), "{said}");
     assert!(!said.contains(&*base.to_string_lossy()), "{said}");
 
-    // Past the deadline the guest is told at once.
-    let deadline = started + Duration::from_secs(seconds + 2);
-    std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+    // Past the session's end, as the host gave it, the guest is told at once.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    std::thread::sleep(Duration::from_secs(ends.saturating_sub(now) + 2));
     let asked = Instant::now();
     let (after, refused) = guest.tool("guestpass_call", json!({"item": item}));
     assert!(refused, "{after}");
-    assert!(after.to_string().contains("expired"), "{after}");
+    assert!(after.to_string().contains("session has ended"), "{after}");
     assert!(
         asked.elapsed() < Duration::from_secs(5),
         "answered after {:?}: {after}",

@@ -297,6 +297,20 @@ impl std::error::Error for Failed {}
 /// What a call is told when the host did not answer: nothing says whether
 /// the call reached it.
 pub(super) const NO_ANSWER: &str = "The machine that shares this guestpass did not answer. Its session may have ended or it went offline, and this call may or may not have run. Ask its owner before trying again.";
+/// As [`NO_ANSWER`], when the host did not answer before the call was
+/// sent.
+pub(super) const NOT_SENT: &str = "The machine that shares this guestpass did not answer, so the call was not sent. Its session may have ended or it went offline. Ask its owner.";
+/// Whether a request failed without any answer from the host: every
+/// answer it gives is one of these.
+pub(super) fn unanswered(error: &anyhow::Error) -> bool {
+    !(error.is::<Refused>()
+        || error.is::<NotRun>()
+        || error.is::<Busy>()
+        || error.is::<Waits>()
+        || error.is::<OwnerSaidNo>()
+        || error.is::<Failed>()
+        || error.is::<super::remote::AccessEnded>())
+}
 const REFUSED: &str =
     "Request refused, expired, revoked, or failed. Ask the owner to check the session.";
 pub(super) const BUSY: &str = "The host is running as many calls as it takes at once. Make this call again in a moment, with fewer calls at a time. Your access has not changed.";
@@ -607,6 +621,9 @@ async fn dispatch(host: &Host, holder: &B64, request: Request) -> Result<Value> 
             // person at the guest's keyboard, asked by its guestpass.
             Ok(
                 json!({"grant":grant, "items":items, "manifest":scoped, "read_parts":true,
+                       // When the session ends, which nothing extends: past
+                       // it, the guest's side answers without asking.
+                       "deadline":room.deadline,
                        "can_request":(host.owner.is_some() || host.asks_guest) && grant.parent.is_none(),
                        "request_answered_by": if host.owner.is_some() { "owner" } else { "guest_user" }}),
             )

@@ -750,9 +750,9 @@ pub(super) async fn handle_control_asking(
     }
     // Past the grant's end, nothing is asked of a host that may be gone.
     if remote.recent.ended() {
-        return Err(super::remote::AccessEnded("access_expired").into());
+        return Err(super::remote::AccessEnded("session_ended").into());
     }
-    let status = network::rpc(
+    let status = match network::rpc(
         &remote.endpoint,
         &remote.ticket,
         &remote.key,
@@ -760,7 +760,17 @@ pub(super) async fn handle_control_asking(
             grant: remote.ticket.id.clone(),
         },
     )
-    .await?;
+    .await
+    {
+        Ok(status) => status,
+        // No answer at all: said as such, and nothing was sent.
+        Err(error) if network::unanswered(&error) => {
+            return Ok(
+                json!({"content":[{"type":"text","text":network::NOT_SENT}],"isError":true}),
+            );
+        }
+        Err(error) => return Err(error),
+    };
     remote.recent.put(&status);
     if name == "guestpass_status" {
         return Ok(content(status));
@@ -833,9 +843,7 @@ pub(super) async fn handle_control_asking(
                 Err(error) if error.is::<network::OwnerSaidNo>() => Ok(failed(&error.to_string())),
                 Err(error) if error.is::<network::Failed>() => Ok(failed(&error.to_string())),
                 // No answer at all: the host may be gone.
-                Err(error) if !error.is::<network::Refused>() && !error.is::<network::NotRun>() => {
-                    Ok(failed(network::NO_ANSWER))
-                }
+                Err(error) if network::unanswered(&error) => Ok(failed(network::NO_ANSWER)),
                 Err(_) => Ok(failed(
                     "Call refused or failed. Access may have expired, been revoked, or the upstream tool changed.",
                 )),
