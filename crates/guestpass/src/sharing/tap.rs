@@ -9,7 +9,7 @@
 
 use super::audit::{
     DiscoveredServer, discover_claude_code_servers, ensure_private_dir, is_confident_readonly,
-    is_jsonrpc_response, sanitize_server_name, shell_quote, use_color,
+    is_jsonrpc_response, sanitize_server_name, use_color,
 };
 use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
@@ -534,23 +534,18 @@ impl TapRecorder {
             );
         }
 
-        let expose_hint = |path_display: &str| {
-            let quoted = shell_quote(path_display);
-            if ask_tools.is_empty() {
-                format!("guestpass expose . --no-auto --upstreams {quoted} --listen")
-            } else {
-                format!(
-                    "guestpass expose . --no-auto --upstreams {quoted} --listen --control-file ~/.guestpass/control.json\n  (or replace --control-file with --telegram to approve gated calls on your phone)"
-                )
-            }
-        };
+        let gated = !ask_tools.is_empty();
 
         let default_out = format!("~/.guestpass/tap/{}-scoped.json", self.server_name);
         if let Some(policy) = self.generated_policy() {
             if let Some(path) = out_path {
                 let _ = writeln!(s);
                 let _ = writeln!(s, "Wrote least-privilege config to {}", path.display());
-                let _ = writeln!(s, "Use with: {}", expose_hint(&path.to_string_lossy()));
+                let _ = write!(
+                    s,
+                    "{}",
+                    super::audit::use_with(&path.to_string_lossy(), gated)
+                );
                 let _ = writeln!(
                     s,
                     "  Note: if this server needs per-server env vars from your MCP client config, add an \"env\" object to that private file."
@@ -565,18 +560,16 @@ impl TapRecorder {
                     if let Ok(pretty) = serde_json::to_string_pretty(&policy) {
                         let _ = writeln!(s, "{pretty}");
                     }
-                    let _ = writeln!(
-                        s,
-                        "Save with --out {default_out}, then run: {}",
-                        expose_hint(&default_out)
-                    );
+                    let _ = writeln!(s, "Save with --out {default_out}. Then:");
+                    let _ = write!(s, "{}", super::audit::use_with(&default_out, gated));
                 } else {
                     // Do not echo raw launch arguments to terminal/log output; direct user to private --out file.
                     let _ = writeln!(
                         s,
                         "Re-run with --out {default_out} to write a private (chmod 600) least-privilege config without echoing launch arguments here."
                     );
-                    let _ = writeln!(s, "Then run: {}", expose_hint(&default_out));
+                    let _ = writeln!(s, "Then:");
+                    let _ = write!(s, "{}", super::audit::use_with(&default_out, gated));
                 }
             }
         }
@@ -810,7 +803,6 @@ async fn run_claude_tap(args: Tap) -> Result<()> {
 
         written_any = true;
         let display_out = format!("~/.guestpass/tap/{}-scoped.json", w.slug);
-        let quoted_out = shell_quote(&display_out);
         eprintln!(
             "  {}: {} tool{} ({} gated under \"ask\") -> {display_out}",
             w.name,
@@ -818,14 +810,8 @@ async fn run_claude_tap(args: Tap) -> Result<()> {
             if tool_count == 1 { "" } else { "s" },
             ask_count
         );
-        if ask_count > 0 {
-            eprintln!(
-                "    Use with: guestpass expose . --no-auto --upstreams {quoted_out} --listen --control-file ~/.guestpass/control.json"
-            );
-        } else {
-            eprintln!(
-                "    Use with: guestpass expose . --no-auto --upstreams {quoted_out} --listen"
-            );
+        for line in super::audit::use_with(&display_out, ask_count > 0).lines() {
+            eprintln!("    {line}");
         }
     }
     if !written_any {

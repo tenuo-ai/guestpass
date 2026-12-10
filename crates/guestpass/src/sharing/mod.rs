@@ -2099,11 +2099,26 @@ async fn expose_session_once(
                 "No --via set: guests connect with the guestpass CLI. Pass --via https://guest.tenuo.ai for browser links and QR codes."
             );
         }
+        // The key `guestpass identity` keeps, when it is one let in: then
+        // the agent is on this machine, and its connect line can be given
+        // whole.
+        let own_key = trust::home_dir()
+            .ok()
+            .map(|home| home.join(".guestpass").join("ci.key"))
+            .filter(|path| path.is_file())
+            .and_then(|path| load_private_identity(&path).ok())
+            .map(|key| public(&key.public_key()).0);
         for (key, ticket) in &admitted {
             eprintln!(
                 "The guest with key {key} is let in without asking, until the session ends. No other key can use this:"
             );
             println!("guestpass connect {ticket}");
+            if own_key.as_deref() == Some(key.as_str()) {
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+                eprintln!(
+                    "That key is this machine's own. To start Claude Code with only these tools, run in another terminal:\n  guestpass connect {ticket} --identity ~/.guestpass/ci.key --claude"
+                );
+            }
         }
         if host.asks_guest {
             eprintln!(
@@ -2122,6 +2137,11 @@ async fn expose_session_once(
             eprintln!(
                 "Waiting for requests from the {kept} agent key(s) this machine keeps (paired with `guestpass pair` or added with `guestpass trust`). Each request waits for your answer; any other key is refused.\nThis machine's address, for them to ask at:"
             );
+            if kept == 0 {
+                eprintln!(
+                    "No agent key is kept here yet, so no agent can ask. Pair one first: `guestpass pair` here, then `guestpass join CODE` where the agent runs. For an agent on this machine, use --admit \"$(guestpass identity 2>/dev/null)\" in place of --listen."
+                );
+            }
             let _ = std::io::Write::flush(&mut std::io::stderr());
             println!("{}", host.endpoint);
         }

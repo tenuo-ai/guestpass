@@ -380,6 +380,66 @@ fn audit_is_static_by_default_maps_recipes_probes_on_opt_in_and_never_leaks_secr
         probed_stdout.contains("--control-file ~/.guestpass/control.json"),
         "private control file path:\n{probed_stdout}"
     );
+    // Nothing is paired in this home: the next step is an agent on this
+    // machine, which needs nothing paired, and not --listen, which would
+    // wait for an agent that cannot ask.
+    assert!(
+        probed_stdout.contains("Use with Claude Code on this machine")
+            && probed_stdout.contains("--admit \"$(guestpass identity 2>/dev/null)\"")
+            && !probed_stdout.contains("Use with your paired agent"),
+        "unpaired next step:\n{probed_stdout}"
+    );
+    // With an agent key kept, the next step is the address it asks at.
+    let box_key = Command::new(GUESTPASS)
+        .args(["identity", "--out"])
+        .arg(dir.path().join("box.key"))
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    let box_public = String::from_utf8_lossy(&box_key.stdout)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let trusted = Command::new(GUESTPASS)
+        .args(["trust", "add", "box", &box_public])
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    assert!(
+        trusted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&trusted.stderr)
+    );
+    {
+        let paired = Command::new(GUESTPASS)
+            .args([
+                "audit",
+                "--dir",
+                project.to_str().unwrap(),
+                "--generate",
+                "github",
+                "--out",
+                dir.path().join("github-paired.json").to_str().unwrap(),
+            ])
+            .env("HOME", &home)
+            .env("KUBECONFIG", &custom_kube)
+            .output()
+            .unwrap();
+        let paired_stdout = String::from_utf8_lossy(&paired.stdout);
+        assert!(
+            paired_stdout.contains("Use with your paired agent")
+                && paired_stdout.contains("--listen"),
+            "paired next step:\n{paired_stdout}"
+        );
+        let removed = Command::new(GUESTPASS)
+            .args(["trust", "remove", "box"])
+            .env("HOME", &home)
+            .output()
+            .unwrap();
+        assert!(removed.status.success());
+    }
 
     for (idx, forbidden) in [
         gh_secret,

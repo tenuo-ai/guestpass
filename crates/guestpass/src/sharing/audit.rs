@@ -177,19 +177,10 @@ pub async fn run(args: Audit) -> Result<()> {
                 plural(written.total_tools),
                 written.ask_tools,
             );
-            let quoted_out = shell_quote(&out_path.to_string_lossy());
-            if written.ask_tools > 0 {
-                println!(
-                    "Use with: guestpass expose . --no-auto --upstreams {quoted_out} --listen --control-file ~/.guestpass/control.json"
-                );
-                println!(
-                    "          (or pass --telegram instead of --control-file to approve calls on your phone)"
-                );
-            } else {
-                println!(
-                    "Use with: guestpass expose . --no-auto --upstreams {quoted_out} --listen"
-                );
-            }
+            print!(
+                "{}",
+                use_with(&out_path.to_string_lossy(), written.ask_tools > 0)
+            );
         }
         return Ok(());
     }
@@ -1948,6 +1939,48 @@ fn display_path(path: &Path, home: &Path) -> String {
 
 pub(super) fn use_color(is_tty: bool) -> bool {
     is_tty && std::env::var_os("NO_COLOR").is_none()
+}
+
+/// How to use an `--upstreams` file from here, for this machine as it is
+/// now: with an agent it has paired, the address that agent asks at; with
+/// none, an agent on this machine, which needs nothing paired. `upstreams`
+/// is the file as the user would type it; `gated` when some tools wait for
+/// approval. Each line ends with a line break.
+pub(super) fn use_with(upstreams: &str, gated: bool) -> String {
+    let quoted = shell_quote(upstreams);
+    let control = if gated {
+        " --control-file ~/.guestpass/control.json"
+    } else {
+        ""
+    };
+    let paired = super::trust::home_dir()
+        .map(|home| !super::trust::load_best_effort(&home).is_empty())
+        .unwrap_or(false);
+    let mut out = String::new();
+    if paired {
+        out.push_str(&format!(
+            "Use with your paired agent: guestpass expose . --no-auto --upstreams {quoted}{control} --listen\n"
+        ));
+    } else {
+        out.push_str("Use with Claude Code on this machine:\n");
+        out.push_str(&format!(
+            "  1. guestpass expose . --no-auto --upstreams {quoted}{control} --admit \"$(guestpass identity 2>/dev/null)\"\n"
+        ));
+        out.push_str(
+            "  2. In another terminal, run the connect line it prints; it starts Claude Code with only these tools.\n",
+        );
+    }
+    if gated {
+        out.push_str(
+            "  Calls marked \"ask\" wait for you: guestpass owner --control-file ~/.guestpass/control.json status, then approve-call ID (or use --telegram instead of --control-file).\n",
+        );
+    }
+    if !paired {
+        out.push_str(
+            "  For an agent in a container or VPS instead: guestpass pair here, guestpass join CODE there, then --listen in place of --admit.\n",
+        );
+    }
+    out
 }
 
 pub(super) fn shell_quote(arg: &str) -> String {
