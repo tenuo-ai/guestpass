@@ -2295,12 +2295,48 @@ fn guest_html_includes_copy_controls_and_current_cli_syntax() {
     let html = include_str!("guest.html");
     assert!(html.contains("id=\"copy-holder\""));
     assert!(html.contains("id=\"copy-request\""));
+    assert!(html.contains("id=\"copy-oauth-request\""));
+    assert!(html.contains("id=\"connect-first\""));
+    assert!(html.contains("id=\"oauth-connect-machine\""));
+    assert!(html.contains("id=\"oauth-demo\""));
     assert!(html.contains("id=\"copy-claude\""));
     assert!(html.contains("id=\"copy-config\""));
     assert!(html.contains("rel=\"icon\""));
     assert!(html.contains("og:title"));
     assert!(!html.contains("--run-json"));
     assert!(html.contains("--open"));
+}
+
+#[tokio::test]
+async fn oauth_protected_resource_metadata_is_served_at_mcp_and_root_paths() {
+    let relay = endpoint(MemoryLookup::new()).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let origin = format!("http://{address}");
+    let (auth, _, auth_task) = auth_fixture().await;
+    let state = Arc::new(State::new(origin.clone(), relay.clone(), auth).unwrap());
+    let gateway_task = tokio::spawn(async move {
+        let _ = serve(listener, state).await;
+    });
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    for path in [
+        "/.well-known/oauth-protected-resource/mcp",
+        "/.well-known/oauth-protected-resource",
+    ] {
+        let resp = http.get(format!("{origin}{path}")).send().await.unwrap();
+        assert_eq!(resp.status(), 200, "{path}");
+        let body: Value = resp.json().await.unwrap();
+        assert_eq!(body["resource"], format!("{origin}/mcp"), "{path}");
+        assert_eq!(body["scopes_supported"], json!(["guestpass"]), "{path}");
+        assert_eq!(
+            body["bearer_methods_supported"],
+            json!(["header"]),
+            "{path}"
+        );
+    }
+    gateway_task.abort();
+    auth_task.abort();
+    relay.close().await;
 }
 
 /// A request whose body never comes is answered when its time is up, and

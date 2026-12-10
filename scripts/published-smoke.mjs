@@ -12,6 +12,7 @@ export const registryURL = 'https://registry.modelcontextprotocol.io/v0.1/server
 const npmRegistry = 'https://registry.npmjs.org';
 const serverName = 'io.github.tenuo-ai/guestpass';
 const packageName = '@tenuo/guestpass';
+const remoteURL = 'https://guest.tenuo.ai/mcp';
 
 function equal(label, actual, expected) {
   if (actual !== expected) throw new Error(`${label}: expected ${JSON.stringify(expected)}, actual ${JSON.stringify(actual) ?? 'missing'}`);
@@ -25,6 +26,9 @@ export function checkManifest(server, version) {
   equal('npm identifier', packages[0].identifier, packageName);
   equal('npm registry', packages[0].registryBaseUrl, npmRegistry);
   equal('npm version', packages[0].version, version);
+  const remotes = server?.remotes?.filter(r => r.type === 'streamable-http') ?? [];
+  equal('streamable-http remote count', remotes.length, 1);
+  equal('streamable-http remote url', remotes[0].url, remoteURL);
 }
 
 export function checkRegistry(record, version) {
