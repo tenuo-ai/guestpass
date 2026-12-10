@@ -210,9 +210,6 @@ impl TapRecorder {
         if !is_jsonrpc_response(&msg) {
             return None;
         }
-        if !is_jsonrpc_response(&msg) {
-            return None;
-        }
         let id_key = msg
             .get("id")
             .filter(|v| !v.is_null())
@@ -334,6 +331,9 @@ impl TapRecorder {
         }
         let mut server_obj = Map::new();
         server_obj.insert("command".into(), Value::String(self.command.clone()));
+        if let Ok(cwd) = std::env::current_dir() {
+            server_obj.insert("cwd".into(), json!(cwd));
+        }
         if !self.args.is_empty() {
             server_obj.insert(
                 "args".into(),
@@ -370,12 +370,6 @@ impl TapRecorder {
         let _ = writeln!(s, "── guestpass tap summary: {} ──", self.server_name);
         if self.observed.is_empty() {
             let _ = writeln!(s, "No tool calls were observed during this session.");
-            if dropped_logs > 0 {
-                let _ = writeln!(
-                    s,
-                    "({dropped_logs} log lines dropped while output was slow)"
-                );
-            }
             if dropped_logs > 0 {
                 let _ = writeln!(
                     s,

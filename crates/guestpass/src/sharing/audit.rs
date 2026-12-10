@@ -222,6 +222,10 @@ fn generate_starter_policy(
         srv.owner_controlled || probe_project,
         "`{target_name}` comes from checkout-controlled .mcp.json; re-run with --probe-project to explicitly opt in"
     );
+    ensure!(
+        matches!(srv.probe_status, ProbeStatus::Probed),
+        "server `{target_name}` must be successfully probed before generating an allowlist"
+    );
     let raw = srv
         .raw_server
         .as_ref()
@@ -230,6 +234,9 @@ fn generate_starter_policy(
     let mut server_obj = Map::new();
     if let Some(cmd) = &raw.command {
         server_obj.insert("command".into(), Value::String(cmd.clone()));
+        if let Some(dir) = &raw.launch_dir {
+            server_obj.insert("cwd".into(), json!(dir));
+        }
         if !raw.args.is_empty() {
             server_obj.insert(
                 "args".into(),
@@ -267,12 +274,11 @@ fn generate_starter_policy(
     all_tools.sort();
     all_tools.dedup();
 
-    if !all_tools.is_empty() {
-        server_obj.insert(
-            "tools".into(),
-            Value::Array(all_tools.iter().cloned().map(Value::String).collect()),
-        );
-    }
+    // An empty catalog must remain an explicit deny-all allowlist.
+    server_obj.insert(
+        "tools".into(),
+        Value::Array(all_tools.iter().cloned().map(Value::String).collect()),
+    );
     if !srv.mutating_tools.is_empty() {
         server_obj.insert(
             "ask".into(),
@@ -580,7 +586,7 @@ fn discover_servers(
                     .unwrap_or(proj_path.as_str());
                 let label = format!("{source_label} ({folder})");
                 let proj_dir = PathBuf::from(proj_path);
-                let launch = proj_dir.is_dir().then_some(proj_dir);
+                let launch = (proj_dir.is_absolute() && proj_dir.is_dir()).then_some(proj_dir);
                 collect_server_map(
                     servers,
                     &label,
@@ -1305,8 +1311,8 @@ async fn probe_stdio_tools(
                     .get("nextCursor")
                     .and_then(Value::as_str)
                     .filter(|c| !c.is_empty())
-                    && pages < MAX_PROBE_PAGES
                 {
+                    ensure!(pages < MAX_PROBE_PAGES, "tools/list exceeded page limit");
                     expected_list_id += 1;
                     let next_req = json!({
                         "jsonrpc": "2.0",

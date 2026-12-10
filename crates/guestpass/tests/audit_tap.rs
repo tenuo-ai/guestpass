@@ -286,6 +286,7 @@ fn audit_scans_clients_ambient_host_generates_policy_and_never_leaks_secrets() {
         json!(["create_issue_comment", "manage_account"])
     );
     assert_eq!(srv["env"]["GITHUB_PERSONAL_ACCESS_TOKEN"], gh_secret);
+    assert_eq!(srv["cwd"], json!(home));
 
     // Explicit `--config .mcp.json` must STILL refuse probing checkout file without `--probe-project`
     let explicit_proj = Command::new(GUESTPASS)
@@ -443,6 +444,7 @@ fn tap_forwards_stdio_redacts_values_excludes_unknown_tools_and_preserves_exit_s
     let policy: Value = serde_json::from_slice(&std::fs::read(&out_path).unwrap()).unwrap();
     let srv = &policy["mcpServers"]["github"];
     assert_eq!(srv["command"], "python3");
+    assert_eq!(srv["cwd"], json!(std::env::current_dir().unwrap()));
     assert_eq!(srv["tools"], json!(["create_issue_comment", "get_issue"]));
     assert_eq!(srv["ask"], json!(["create_issue_comment"]));
 
@@ -508,4 +510,61 @@ fn tap_forwards_stdio_redacts_values_excludes_unknown_tools_and_preserves_exit_s
     let out2 = child2.wait_with_output().unwrap();
     assert!(!out2.status.success(), "symlink --out must fail");
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched");
+}
+
+#[test]
+fn audit_generation_requires_complete_catalog_and_preserves_empty_allowlist() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("catalog.py");
+    std::fs::write(
+        &script,
+        r#"
+import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg: continue
+    result = {} if msg.get("method") == "initialize" else {"tools": []}
+    if msg.get("method") == "tools/list" and sys.argv[1] == "endless":
+        result["nextCursor"] = "again"
+    print(json.dumps({"jsonrpc":"2.0", "id":msg["id"], "result":result}), flush=True)
+"#,
+    )
+    .unwrap();
+    let cfg = dir.path().join("config.json");
+    for mode in ["static", "endless", "empty"] {
+        std::fs::write(
+            &cfg,
+            serde_json::to_vec(&json!({"mcpServers":{"test":{
+                "command":"python3", "args":[script, mode]
+            }}}))
+            .unwrap(),
+        )
+        .unwrap();
+        let out = dir.path().join(format!("{mode}.json"));
+        let mut cmd = Command::new(GUESTPASS);
+        cmd.env("HOME", dir.path())
+            .args(["audit", "--config"])
+            .arg(&cfg)
+            .args(["--generate", "test", "--out"])
+            .arg(&out);
+        if mode == "static" {
+            cmd.arg("--no-probe");
+        }
+        let result = cmd.output().unwrap();
+        if mode == "empty" {
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            let policy: Value = serde_json::from_slice(&std::fs::read(out).unwrap()).unwrap();
+            assert_eq!(policy["mcpServers"]["test"]["tools"], json!([]));
+        } else {
+            assert!(
+                !result.status.success(),
+                "{mode} must not generate an unbounded policy"
+            );
+            assert!(!out.exists());
+        }
+    }
 }
