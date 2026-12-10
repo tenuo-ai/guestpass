@@ -310,8 +310,14 @@ fn audit_is_static_by_default_maps_recipes_probes_on_opt_in_and_never_leaks_secr
             && !static_stdout.contains("CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH"),
         "flag env var must not false-positive:\n{static_stdout}"
     );
+    // The commands it suggests write under ~/.guestpass. (A path it
+    // reports, such as this test's KUBECONFIG, may be anywhere: on Linux
+    // the test's own folders are under /tmp.)
     assert!(
-        !static_stdout.contains("/tmp/"),
+        static_stdout
+            .lines()
+            .filter(|line| line.trim_start().starts_with("guestpass "))
+            .all(|line| !line.contains("/tmp/")),
         "suggested paths must live under ~/.guestpass, not /tmp:\n{static_stdout}"
     );
 

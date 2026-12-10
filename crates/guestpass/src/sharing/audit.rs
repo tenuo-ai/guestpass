@@ -71,7 +71,9 @@ pub struct AuditReport {
 
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct AmbientHostAudit {
-    pub shell_secret_env_vars: Vec<String>,
+    /// Names (never values) of shell variables that look like keys.
+    #[serde(rename = "shell_secret_env_vars")]
+    pub shell_key_env_names: Vec<String>,
     pub ssh_private_keys: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kube_active_context: Option<String>,
@@ -97,7 +99,8 @@ pub struct AuditSummary {
     pub mutating_tools: usize,
     pub plaintext_credentials: usize,
     pub broad_paths: usize,
-    pub ambient_shell_secrets: usize,
+    #[serde(rename = "ambient_shell_secrets")]
+    pub ambient_shell_key_names: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -466,7 +469,7 @@ pub(crate) async fn run_audit(args: &Audit, home: &Path, cwd: &Path) -> Result<A
         mutating_tools: servers.iter().map(|s| s.mutating_tools.len()).sum(),
         plaintext_credentials: servers.iter().map(|s| s.credential_findings.len()).sum(),
         broad_paths: servers.iter().map(|s| s.broad_path_findings.len()).sum(),
-        ambient_shell_secrets: ambient_host.shell_secret_env_vars.len(),
+        ambient_shell_key_names: ambient_host.shell_key_env_names.len(),
     };
 
     Ok(AuditReport {
@@ -1512,15 +1515,15 @@ fn find_broad_paths(args: &[String], home: &Path) -> Vec<String> {
 }
 
 fn inspect_ambient_host(home: &Path, cwd: &Path) -> (AmbientHostAudit, Vec<String>) {
-    let mut shell_secret_env_vars: Vec<String> = std::env::vars_os()
+    let mut shell_key_env_names: Vec<String> = std::env::vars_os()
         .filter_map(|(k, v)| {
             let ks = k.to_str()?;
             let vs = v.to_str()?;
             is_secret_shell_env(ks, vs).then(|| ks.to_string())
         })
         .collect();
-    shell_secret_env_vars.sort();
-    shell_secret_env_vars.dedup();
+    shell_key_env_names.sort();
+    shell_key_env_names.dedup();
 
     let ssh_private_keys = count_ssh_private_keys(&home.join(".ssh"));
     let (kube_active_context, kube_config_source) = read_active_kube_context(home);
@@ -1535,7 +1538,7 @@ fn inspect_ambient_host(home: &Path, cwd: &Path) -> (AmbientHostAudit, Vec<Strin
     .any(|f| home.join(".azure").join(f).exists());
     let gh_authenticated = home.join(".config/gh/hosts.yml").exists();
     let pgpass_exists = home.join(".pgpass").exists();
-    let postgres_env = shell_secret_env_vars
+    let postgres_env = shell_key_env_names
         .iter()
         .any(|k| matches!(k.as_str(), "DATABASE_URL" | "POSTGRES_URL" | "PGPASSWORD"));
     let postgres_config_present = pgpass_exists || postgres_env;
@@ -1604,7 +1607,7 @@ fn inspect_ambient_host(home: &Path, cwd: &Path) -> (AmbientHostAudit, Vec<Strin
 
     (
         AmbientHostAudit {
-            shell_secret_env_vars,
+            shell_key_env_names,
             ssh_private_keys,
             kube_active_context,
             kube_config_source,
@@ -2028,7 +2031,7 @@ pub(crate) fn render_report(report: &AuditReport, color: bool, show_next_steps: 
 
     // 2. Host tools & credentials paired directly with their Guestpass recipes
     let amb = &report.ambient_host;
-    let has_ambient = !amb.shell_secret_env_vars.is_empty()
+    let has_ambient = !amb.shell_key_env_names.is_empty()
         || amb.ssh_private_keys > 0
         || amb.kube_active_context.is_some()
         || amb.gcp_project.is_some()
@@ -2109,13 +2112,13 @@ pub(crate) fn render_report(report: &AuditReport, color: bool, show_next_steps: 
         if amb.azure_authenticated {
             let _ = writeln!(out, "  Azure:       CLI session cached {d}(~/.azure){x}");
         }
-        if !amb.shell_secret_env_vars.is_empty() {
+        if !amb.shell_key_env_names.is_empty() {
             let _ = writeln!(
                 out,
                 "  shell env:   {y}{}{x} key/token variable{} ({})",
-                amb.shell_secret_env_vars.len(),
-                plural(amb.shell_secret_env_vars.len()),
-                sample_names(&amb.shell_secret_env_vars, 4)
+                amb.shell_key_env_names.len(),
+                plural(amb.shell_key_env_names.len()),
+                sample_names(&amb.shell_key_env_names, 4)
             );
         }
         let mut tokens_and_files = amb.cli_tokens.clone();
@@ -2154,11 +2157,11 @@ pub(crate) fn render_report(report: &AuditReport, color: bool, show_next_steps: 
             plural(report.summary.plaintext_credentials)
         ));
     }
-    if report.summary.ambient_shell_secrets > 0 {
+    if report.summary.ambient_shell_key_names > 0 {
         parts.push(format!(
             "{y}{} shell key/token var{}{x}",
-            report.summary.ambient_shell_secrets,
-            plural(report.summary.ambient_shell_secrets)
+            report.summary.ambient_shell_key_names,
+            plural(report.summary.ambient_shell_key_names)
         ));
     }
     let mut clouds = Vec::new();
@@ -2219,7 +2222,7 @@ pub(crate) fn render_report(report: &AuditReport, color: bool, show_next_steps: 
             s.owner_controlled && s.command.is_some() && s.source.starts_with("Claude Code")
         });
 
-        if let Some(top) = pick_highest_risk_trusted_stdio_server(&report.servers) {
+        if let Some(top) = first_server_to_scope(&report.servers) {
             let slug = sanitize_server_name(&top.name);
             let mut step = 1usize;
             let _ = writeln!(out);
@@ -2265,7 +2268,7 @@ pub(crate) fn render_report(report: &AuditReport, color: bool, show_next_steps: 
     out
 }
 
-fn pick_highest_risk_trusted_stdio_server(servers: &[ServerAudit]) -> Option<&ServerAudit> {
+fn first_server_to_scope(servers: &[ServerAudit]) -> Option<&ServerAudit> {
     servers
         .iter()
         .filter(|s| {
