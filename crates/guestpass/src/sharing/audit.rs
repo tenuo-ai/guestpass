@@ -2281,12 +2281,18 @@ pub(crate) fn render_report(report: &AuditReport, color: bool, show_next_steps: 
                 report.summary.total_tools,
                 report.summary.mutating_tools
             ));
-        } else {
+        } else if report.summary.stdio_servers > 0 {
             parts.push(format!(
                 "{} MCP server{} found ({} stdio, not started)",
                 report.summary.total_servers,
                 plural(report.summary.total_servers),
                 report.summary.stdio_servers
+            ));
+        } else {
+            parts.push(format!(
+                "{} MCP server{} found",
+                report.summary.total_servers,
+                plural(report.summary.total_servers)
             ));
         }
     }
@@ -2335,7 +2341,15 @@ pub(crate) fn render_report(report: &AuditReport, color: bool, show_next_steps: 
         ));
     }
     if parts.is_empty() {
-        parts.push("no local MCP servers or host credential stores detected".into());
+        if report.scoped_via_guestpass > 0 {
+            parts.push(format!(
+                "{} local MCP server{} already routed through guestpass",
+                report.scoped_via_guestpass,
+                plural(report.scoped_via_guestpass)
+            ));
+        } else {
+            parts.push("no local MCP servers or host credential stores detected".into());
+        }
     }
     let _ = writeln!(out, "{b}Summary:{x} {}", parts.join(" · "));
     if report.scoped_via_guestpass > 0 && !report.servers.is_empty() {
@@ -2400,9 +2414,10 @@ pub(crate) fn render_report(report: &AuditReport, color: bool, show_next_steps: 
                 let _ = writeln!(out, "     guestpass tap --codex");
                 step += 1;
             }
+            let lead = if step == 1 { "Generate" } else { "Or generate" };
             let _ = writeln!(
                 out,
-                "  {step}. Or generate a starter approval-gated config for `{}` right now:",
+                "  {step}. {lead} a starter approval-gated config for `{}` right now:",
                 top.name
             );
             let _ = writeln!(
