@@ -2047,32 +2047,14 @@ pub(super) fn use_with(upstreams: &str, gated: bool, agent: &str) -> String {
     let paired = super::trust::home_dir()
         .map(|home| !super::trust::load_best_effort(&home).is_empty())
         .unwrap_or(false);
-    let mut out = String::new();
     if paired {
-        out.push_str(&format!(
-            "Use with your paired agent: guestpass expose . --no-auto --upstreams {quoted}{control} --listen\n"
-        ));
-    } else {
-        out.push_str(&format!("Use with {agent} on this machine:\n"));
-        out.push_str(&format!(
-            "  1. guestpass expose . --no-auto --upstreams {quoted}{control} --admit \"$(guestpass identity 2>/dev/null)\"\n"
-        ));
-        out.push_str(&match agent {
-            "Codex" => "  2. In another terminal, run the connect line it prints; it starts Codex with these tools in place of its other MCP servers.\n".to_string(),
-            _ => format!("  2. In another terminal, run the connect line it prints; it starts {agent} with only these tools.\n"),
-        });
-    }
-    if gated {
-        out.push_str(
-            "  Calls marked \"ask\" wait for you: guestpass owner --control-file ~/.guestpass/control.json status, then approve-call ID (or use --telegram instead of --control-file).\n",
+        return format!(
+            "Use it with your paired agent:\n  guestpass expose . --no-auto --upstreams {quoted}{control} --listen\n"
         );
     }
-    if !paired {
-        out.push_str(
-            "  For an agent in a container or VPS instead: guestpass pair here, guestpass join CODE there, then --listen in place of --admit.\n",
-        );
-    }
-    out
+    format!(
+        "Try it with {agent} here:\n  guestpass expose . --no-auto --upstreams {quoted}{control} --admit \"$(guestpass identity 2>/dev/null)\"\nFor an agent on another machine, pair it first: guestpass pair\n"
+    )
 }
 
 pub(super) fn shell_quote(arg: &str) -> String {
@@ -2102,376 +2084,229 @@ pub(crate) fn render_report(report: &AuditReport, color: bool, show_next_steps: 
         ("", "", "", "", "", "")
     };
     let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "{b}What your agents can use from this machine{x} {d}(without copying credentials into a box):{x}"
-    );
+    let _ = writeln!(out, "{b}What an agent on this machine can reach{x}");
 
-    // 1. Local MCP servers
+    // 1. Local MCP servers, one line each.
     let _ = writeln!(out);
-    if report.servers.is_empty() {
-        if report.scoped_via_guestpass > 0 {
-            let _ = writeln!(
-                out,
-                "  {g}All {} local MCP server{} already routed through guestpass.{x}",
-                report.scoped_via_guestpass,
-                plural(report.scoped_via_guestpass)
-            );
-        } else {
-            let _ = writeln!(
-                out,
-                "  No local MCP servers found in Claude Code, Claude Desktop, Codex CLI, Gemini CLI, Cursor, Windsurf, VS Code, or project configs."
-            );
-        }
+    if report.servers.is_empty() && report.scoped_via_guestpass == 0 {
+        let _ = writeln!(out, "No local MCP servers found.");
     } else {
-        let _ = writeln!(out, "{b}Local MCP servers:{x}");
+        let _ = writeln!(out, "{b}MCP servers{x}");
+        let width = report
+            .servers
+            .iter()
+            .map(|s| s.name.chars().count())
+            .max()
+            .unwrap_or(0)
+            .min(24);
         for srv in &report.servers {
-            let status_desc = match &srv.probe_status {
+            let client = srv.source.split(" (").next().unwrap_or(&srv.source);
+            let tools = match &srv.probe_status {
                 ProbeStatus::Probed if srv.mutating_tools.is_empty() => {
-                    format!("{g}{} tools (all read-only){x}", srv.total_tools)
+                    format!("{g}{} tools, all read-only{x}", srv.total_tools)
                 }
                 ProbeStatus::Probed => format!(
-                    "{} tools · {r}{} mutating/unannotated{x} ({})",
+                    "{} tools, {r}{} can change things{x}",
                     srv.total_tools,
-                    srv.mutating_tools.len(),
-                    sample_names(&srv.mutating_tools, 4)
+                    srv.mutating_tools.len()
                 ),
-                ProbeStatus::Skipped { reason } => format!("{d}{} · {reason}{x}", srv.transport),
+                ProbeStatus::Skipped { .. } if srv.app_bundled => {
+                    format!("{d}part of an installed app, left alone{x}")
+                }
+                ProbeStatus::Skipped { .. } => format!("{d}{}{x}", srv.transport),
                 ProbeStatus::Failed { error } => format!("{y}probe failed: {error}{x}"),
             };
-            let _ = writeln!(out, "  {b}{}{x} {d}({}){x}", srv.name, srv.source);
-            let _ = writeln!(out, "    tools:  {status_desc}");
+            let mut line = format!("  {b}{:<width$}{x}  {client} · {tools}", srv.name);
             if !srv.credential_findings.is_empty() {
-                let _ = writeln!(
-                    out,
-                    "    creds:  {y}{}{x} in {} {d}(stays on this machine with guestpass){x}",
-                    srv.credential_findings.join(", "),
-                    srv.config_path
+                let _ = write!(
+                    line,
+                    " · {y}{}{x} in config",
+                    srv.credential_findings.join(", ")
                 );
             }
             if !srv.broad_path_findings.is_empty() {
-                let _ = writeln!(
-                    out,
-                    "    scope:  {r}{}{x}",
-                    srv.broad_path_findings.join("; ")
-                );
+                let _ = write!(line, " · {r}{}{x}", srv.broad_path_findings.join("; "));
             }
+            let _ = writeln!(out, "{line}");
+        }
+        if report.scoped_via_guestpass > 0 {
+            let _ = writeln!(
+                out,
+                "  {g}{}{} already go{} through guestpass{x}",
+                report.scoped_via_guestpass,
+                if report.servers.is_empty() {
+                    ""
+                } else {
+                    " more"
+                },
+                if report.scoped_via_guestpass == 1 {
+                    "es"
+                } else {
+                    ""
+                }
+            );
         }
     }
 
-    // 2. Host tools & credentials paired directly with their Guestpass recipes
+    // 2. Host access: what a recipe can share, then the rest in one line.
     let amb = &report.ambient_host;
-    let has_ambient = !amb.shell_key_env_names.is_empty()
-        || amb.ssh_private_keys > 0
-        || amb.kube_active_context.is_some()
-        || amb.gcp_project.is_some()
-        || amb.gcp_adc
-        || amb.aws_profiles > 0
-        || amb.azure_authenticated
-        || amb.postgres_config_present
-        || !amb.cli_tokens.is_empty()
-        || !amb.other_credential_files.is_empty();
     let has_recipe_host = amb.ssh_private_keys > 0
         || amb.kube_active_context.is_some()
         || amb.postgres_config_present;
-    if has_recipe_host {
+    if has_recipe_host || has_other_host(amb) {
         let _ = writeln!(out);
-        let _ = writeln!(
-            out,
-            "{b}Host tools and credentials available to share cleanly:{x}"
-        );
+        let _ = writeln!(out, "{b}Host access{x}");
         if let Some(ctx) = &amb.kube_active_context {
-            let src = amb
-                .kube_config_source
-                .as_deref()
-                .unwrap_or("~/.kube/config");
             let _ = writeln!(
                 out,
-                "  kubectl:     active context {y}{ctx}{x} {d}({src}){x}"
-            );
-            let _ = writeln!(
-                out,
-                "               → share read-only: guestpass preset new k8s --from k8s-readonly"
-            );
-        }
-        if amb.postgres_config_present {
-            let _ = writeln!(
-                out,
-                "  Postgres:    credentials on this machine {d}(~/.pgpass or DATABASE_URL){x}"
-            );
-            let _ = writeln!(
-                out,
-                "               → share read-only: guestpass preset new db --from postgres-readonly"
+                "  kubectl   context {y}{ctx}{x} {d}· recipe k8s-readonly{x}"
             );
         }
         if amb.ssh_private_keys > 0 {
             let _ = writeln!(
                 out,
-                "  SSH:         {} private key{} {d}(~/.ssh){x}",
+                "  SSH       {} private key{} {d}· recipe servers, or expose --ssh-sign-in{x}",
                 amb.ssh_private_keys,
                 plural(amb.ssh_private_keys)
             );
+        }
+        if amb.postgres_config_present {
             let _ = writeln!(
                 out,
-                "               → share named commands: guestpass preset new ops --from servers"
-            );
-            let _ = writeln!(
-                out,
-                "               → or host-bound sign-in: guestpass expose . --listen --ssh-sign-in HOST --control-file ~/.guestpass/control.json"
+                "  Postgres  credentials found {d}· recipe postgres-readonly{x}"
             );
         }
-    }
-    if has_other_host(amb) {
-        let _ = writeln!(out);
-        let _ = writeln!(
-            out,
-            "{b}Also on this machine{x} {d}(no recipe shares these yet):{x}"
-        );
+        let mut other = Vec::new();
         if amb.gcp_project.is_some() || amb.gcp_adc {
-            let mut gcp_parts = Vec::new();
-            if let Some(proj) = &amb.gcp_project {
-                gcp_parts.push(format!("active project {y}{proj}{x}"));
-            }
-            if amb.gcp_adc {
-                gcp_parts.push(format!("{r}Application Default Credentials{x}"));
-            }
-            let _ = writeln!(
-                out,
-                "  GCP:         {} {d}(~/.config/gcloud){x}",
-                gcp_parts.join(" + ")
-            );
+            other.push("GCP".to_string());
         }
         if amb.aws_profiles > 0 {
-            let _ = writeln!(
-                out,
-                "  AWS:         {} profile{} configured {d}(~/.aws){x}",
-                amb.aws_profiles,
-                plural(amb.aws_profiles)
-            );
+            other.push("AWS".into());
         }
         if amb.azure_authenticated {
-            let _ = writeln!(out, "  Azure:       CLI session cached {d}(~/.azure){x}");
+            other.push("Azure".into());
         }
         if !amb.shell_key_env_names.is_empty() {
+            other.push(format!(
+                "{} shell key{}",
+                amb.shell_key_env_names.len(),
+                plural(amb.shell_key_env_names.len())
+            ));
+        }
+        other.extend(
+            amb.cli_tokens
+                .iter()
+                .map(|t| t.split(" (").next().unwrap_or(t).to_string()),
+        );
+        other.extend(amb.other_credential_files.iter().cloned());
+        if !other.is_empty() {
             let _ = writeln!(
                 out,
-                "  shell env:   {y}{}{x} key/token variable{} ({})",
-                amb.shell_key_env_names.len(),
-                plural(amb.shell_key_env_names.len()),
-                sample_names(&amb.shell_key_env_names, 4)
+                "  Also      {} {d}(no recipe yet){x}",
+                other.join(", ")
             );
-        }
-        let mut tokens_and_files = amb.cli_tokens.clone();
-        tokens_and_files.extend(amb.other_credential_files.iter().cloned());
-        if !tokens_and_files.is_empty() {
-            let _ = writeln!(out, "  CLI tokens:  {}", tokens_and_files.join(", "));
         }
     }
 
-    // 3. Summary
-    let _ = writeln!(out);
-    let mut parts = Vec::new();
-    if report.summary.total_servers > 0 {
-        if report.summary.probed_servers > 0 {
-            parts.push(format!(
-                "{}/{} server{} probed · {} tools ({r}{} mutating/unannotated{x})",
-                report.summary.probed_servers,
-                report.summary.total_servers,
-                plural(report.summary.total_servers),
-                report.summary.total_tools,
-                report.summary.mutating_tools
-            ));
-        } else if report.summary.stdio_servers > 0 {
-            parts.push(format!(
-                "{} MCP server{} found ({} stdio, not started)",
-                report.summary.total_servers,
-                plural(report.summary.total_servers),
-                report.summary.stdio_servers
+    // 3. At most two next steps.
+    if !show_next_steps {
+        return out;
+    }
+    let mut steps: Vec<(String, String)> = Vec::new();
+    let own_stdio = |client: &str| {
+        report.servers.iter().any(|s| {
+            s.owner_controlled
+                && s.command.is_some()
+                && !s.app_bundled
+                && s.source.starts_with(client)
+        })
+    };
+    if own_stdio("Claude Code") {
+        steps.push((
+            "Watch a Claude Code session and keep only the tools it uses:".into(),
+            "guestpass tap --claude".into(),
+        ));
+    }
+    if own_stdio("Codex CLI") {
+        steps.push((
+            "Watch a Codex session and keep only the tools it uses:".into(),
+            "guestpass tap --codex".into(),
+        ));
+    }
+    if let Some(top) = first_server_to_scope(&report.servers) {
+        let unprobed = report.servers.iter().any(|s| {
+            s.owner_controlled
+                && s.command.is_some()
+                && !s.app_bundled
+                && matches!(s.probe_status, ProbeStatus::Skipped { .. })
+        });
+        if unprobed {
+            steps.push((
+                "List each server's tools (starts them briefly):".into(),
+                "guestpass audit --probe".into(),
             ));
         } else {
-            parts.push(format!(
-                "{} MCP server{} found",
-                report.summary.total_servers,
-                plural(report.summary.total_servers)
+            let slug = sanitize_server_name(&top.name);
+            steps.push((
+                format!(
+                    "Write a config for `{}` that asks before changes:",
+                    top.name
+                ),
+                format!(
+                    "guestpass audit --generate {} --out {}",
+                    shell_quote(&top.name),
+                    shell_quote(&format!("~/.guestpass/upstreams/{slug}.json"))
+                ),
             ));
         }
+        steps.truncate(2);
+        let _ = writeln!(out);
+        let _ = writeln!(out, "{b}Next{x}");
+        for (what, command) in steps {
+            let _ = writeln!(out, "  {what}");
+            let _ = writeln!(out, "    {command}");
+        }
+        return out;
     }
-    if report.summary.plaintext_credentials > 0 {
-        parts.push(format!(
-            "{y}{} credential{} in MCP configs{x}",
-            report.summary.plaintext_credentials,
-            plural(report.summary.plaintext_credentials)
-        ));
-    }
-    if report.summary.ambient_shell_key_names > 0 {
-        parts.push(format!(
-            "{y}{} shell key/token var{}{x}",
-            report.summary.ambient_shell_key_names,
-            plural(report.summary.ambient_shell_key_names)
-        ));
-    }
-    let mut clouds = Vec::new();
-    if amb.gcp_project.is_some() || amb.gcp_adc {
-        clouds.push("GCP");
-    }
+
+    // No MCP server to scope: offer the recipes that fit, without assuming
+    // the owner wants an agent to use any of them.
+    let mut offers = Vec::new();
     if amb.kube_active_context.is_some() {
-        clouds.push("kubectl");
-    }
-    if amb.aws_profiles > 0 {
-        clouds.push("AWS");
-    }
-    if amb.azure_authenticated {
-        clouds.push("Azure");
-    }
-    if !clouds.is_empty() {
-        parts.push(format!("{y}{}{x}", clouds.join(" + ")));
+        offers.push((
+            "Check one Kubernetes deployment, read-only:",
+            "guestpass preset new k8s --from k8s-readonly",
+        ));
     }
     if amb.ssh_private_keys > 0 {
-        parts.push(format!(
-            "{} SSH key{}",
-            amb.ssh_private_keys,
-            plural(amb.ssh_private_keys)
+        offers.push((
+            "Run named commands on your servers, no shell:",
+            "guestpass preset new ops --from servers",
         ));
     }
-    let cli_count = amb.cli_tokens.len() + amb.other_credential_files.len();
-    if cli_count > 0 {
-        parts.push(format!(
-            "{cli_count} CLI/DB token store{}",
-            plural(cli_count)
+    if amb.postgres_config_present {
+        offers.push((
+            "Run read-only queries you approve one by one:",
+            "guestpass preset new db --from postgres-readonly",
         ));
     }
-    if parts.is_empty() {
-        if report.scoped_via_guestpass > 0 {
-            parts.push(format!(
-                "{} local MCP server{} already routed through guestpass",
-                report.scoped_via_guestpass,
-                plural(report.scoped_via_guestpass)
-            ));
-        } else {
-            parts.push("no local MCP servers or host credential stores detected".into());
-        }
-    }
-    let _ = writeln!(out, "{b}Summary:{x} {}", parts.join(" · "));
-    if report.scoped_via_guestpass > 0 && !report.servers.is_empty() {
+    let _ = writeln!(out);
+    if offers.is_empty() {
         let _ = writeln!(
             out,
-            "         {g}{} server{} already routed through guestpass.{x}",
-            report.scoped_via_guestpass,
-            plural(report.scoped_via_guestpass)
+            "{b}Next{x}  Try a session on a sample project: guestpass demo"
+        );
+    } else {
+        let _ = writeln!(out, "{b}Next{x}, only if you want an agent to:");
+        for (what, command) in offers {
+            let _ = writeln!(out, "  {what}");
+            let _ = writeln!(out, "    {command}");
+        }
+        let _ = writeln!(
+            out,
+            "  Or try a session on a sample project: guestpass demo"
         );
     }
-
-    // 4. Tailored next steps (hidden when --generate just wrote a policy)
-    if show_next_steps {
-        let unprobed_owner_stdio = report
-            .servers
-            .iter()
-            .filter(|s| {
-                s.owner_controlled
-                    && s.command.is_some()
-                    && !s.app_bundled
-                    && matches!(s.probe_status, ProbeStatus::Skipped { .. })
-            })
-            .count();
-        let has_stdio_from = |client: &str| {
-            report.servers.iter().any(|s| {
-                s.owner_controlled
-                    && s.command.is_some()
-                    && !s.app_bundled
-                    && s.source.starts_with(client)
-            })
-        };
-        let has_claude_stdio = has_stdio_from("Claude Code");
-        let has_codex_stdio = has_stdio_from("Codex CLI");
-
-        if let Some(top) = first_server_to_scope(&report.servers) {
-            let slug = sanitize_server_name(&top.name);
-            let mut step = 1usize;
-            let _ = writeln!(out);
-            let _ = writeln!(out, "{b}Next steps:{x}");
-            if unprobed_owner_stdio > 0 {
-                let _ = writeln!(
-                    out,
-                    "  {step}. Inspect tools on your {unprobed_owner_stdio} local stdio server{} (starts them briefly):",
-                    plural(unprobed_owner_stdio)
-                );
-                let _ = writeln!(out, "     guestpass audit --probe");
-                step += 1;
-            }
-            if has_claude_stdio {
-                let _ = writeln!(
-                    out,
-                    "  {step}. Watch a real Claude Code session and auto-generate least-privilege configs (without editing ~/.claude.json):"
-                );
-                let _ = writeln!(out, "     guestpass tap --claude");
-                step += 1;
-            }
-            if has_codex_stdio {
-                let _ = writeln!(
-                    out,
-                    "  {step}. Watch a real Codex session and auto-generate least-privilege configs (without editing ~/.codex/config.toml):"
-                );
-                let _ = writeln!(out, "     guestpass tap --codex");
-                step += 1;
-            }
-            let lead = if step == 1 { "Generate" } else { "Or generate" };
-            let _ = writeln!(
-                out,
-                "  {step}. {lead} a starter approval-gated config for `{}` right now:",
-                top.name
-            );
-            let _ = writeln!(
-                out,
-                "     guestpass audit --generate {} --out {}",
-                shell_quote(&top.name),
-                shell_quote(&format!("~/.guestpass/upstreams/{slug}.json"))
-            );
-        } else if has_ambient {
-            // Offered, not recommended: having kubectl or SSH set up says
-            // nothing about whether the owner wants an agent to use it.
-            let mut offers = Vec::new();
-            if amb.kube_active_context.is_some() {
-                offers.push((
-                    "check one Kubernetes deployment, read-only",
-                    "guestpass preset new k8s --from k8s-readonly",
-                ));
-            }
-            if amb.ssh_private_keys > 0 {
-                offers.push((
-                    "run named commands on your servers, with no shell",
-                    "guestpass preset new ops --from servers",
-                ));
-            }
-            if amb.postgres_config_present {
-                offers.push((
-                    "run read-only queries you approve one by one",
-                    "guestpass preset new db --from postgres-readonly",
-                ));
-            }
-            let _ = writeln!(out);
-            if offers.is_empty() {
-                let _ = writeln!(out, "{b}Next step:{x}");
-                let _ = writeln!(
-                    out,
-                    "  See all built-in recipes (`guestpass recipe list`), or try a local sandboxed session in 30s (`guestpass demo`)."
-                );
-            } else {
-                let _ = writeln!(
-                    out,
-                    "{b}Next step{x}, only if you want an agent to do one of these:"
-                );
-                for (what, command) in offers {
-                    let _ = writeln!(out, "  To let an agent {what}:");
-                    let _ = writeln!(out, "     {command}");
-                }
-                let _ = writeln!(
-                    out,
-                    "  None of these? `guestpass demo` shows a session on a sample project, and `guestpass recipe list` shows every recipe."
-                );
-            }
-        }
-    }
-
     out
 }
 
@@ -2510,14 +2345,6 @@ fn first_server_to_scope(servers: &[ServerAudit]) -> Option<&ServerAudit> {
                 s.total_tools,
             )
         })
-}
-
-fn sample_names(names: &[String], max: usize) -> String {
-    if names.len() <= max {
-        names.join(", ")
-    } else {
-        format!("{}, +{} more", names[..max].join(", "), names.len() - max)
-    }
 }
 
 pub(super) fn sanitize_server_name(raw: &str) -> String {
@@ -2651,17 +2478,15 @@ http_headers = { Authorization = "Bearer tok_123" }
             },
         };
         let text = render_report(&report, false, true);
-        let shareable = text.find("available to share cleanly").unwrap();
-        let other = text.find("Also on this machine").unwrap();
-        let gcp = text.find("GCP:").unwrap();
-        let ssh = text.find("SSH:").unwrap();
-        assert!(shareable < ssh && ssh < other && other < gcp, "{text}");
-        // Only GCP: no empty "share cleanly" heading.
+        let ssh = text.find("SSH ").unwrap();
+        let other = text.find("Also      GCP (no recipe yet)").unwrap();
+        assert!(ssh < other, "{text}");
+        // Only GCP: no recipe line.
         let mut only_gcp = report.clone();
         only_gcp.ambient_host.ssh_private_keys = 0;
         let text = render_report(&only_gcp, false, true);
         assert!(
-            !text.contains("share cleanly") && text.contains("GCP:"),
+            !text.contains("· recipe") && text.contains("GCP (no recipe yet)"),
             "{text}"
         );
     }
@@ -2689,9 +2514,9 @@ http_headers = { Authorization = "Bearer tok_123" }
             },
         };
         let text = render_report(&report, false, true);
-        let steps = &text[text.find("Next step").unwrap_or(0)..];
+        let steps = &text[text.find("Next").unwrap_or(0)..];
         assert!(
-            steps.starts_with("Next step, only if you want an agent")
+            steps.starts_with("Next, only if you want an agent")
                 && steps.contains("guestpass preset new k8s --from k8s-readonly")
                 && !steps.contains("--from servers")
                 && steps.contains("guestpass demo"),
@@ -2710,9 +2535,13 @@ http_headers = { Authorization = "Bearer tok_123" }
         report.ambient_host.aws_profiles = 1;
         let text = render_report(&report, false, true);
         assert!(
-            text.contains("guestpass recipe list") && !text.contains("only if you want"),
+            text.contains("guestpass demo") && !text.contains("only if you want"),
             "{text}"
         );
+        // Every server already goes through guestpass: no "more".
+        report.scoped_via_guestpass = 2;
+        let text = render_report(&report, false, true);
+        assert!(text.contains("  2 already go through guestpass"), "{text}");
     }
 
     #[test]

@@ -2098,11 +2098,6 @@ async fn expose_session_once(
             );
         }
     } else if args.public_demo.is_none() && !args.demo {
-        if host.gateway.is_none() && host.listen.is_none() {
-            eprintln!(
-                "No --via set: guests connect with the guestpass CLI. Pass --via https://guest.tenuo.ai for browser links and QR codes."
-            );
-        }
         // The key `guestpass identity` keeps, when it is one let in: then
         // the agent is on this machine, and its connect line can be given
         // whole.
@@ -2112,24 +2107,50 @@ async fn expose_session_once(
             .filter(|path| path.is_file())
             .and_then(|path| load_private_identity(&path).ok())
             .map(|key| public(&key.public_key()).0);
-        for (key, ticket) in &admitted {
+        let is_own = |key: &str| own_key.as_deref() == Some(key);
+        let only_local = !admitted.is_empty() && admitted.iter().all(|(key, _)| is_own(key));
+        if host.gateway.is_none() && host.listen.is_none() && !only_local {
             eprintln!(
-                "The guest with key {key} is let in without asking, until the session ends. No other key can use this:"
+                "No --via set: guests connect with the guestpass CLI. Pass --via https://guest.tenuo.ai for browser links and QR codes."
             );
-            println!("guestpass connect {ticket}");
-            if own_key.as_deref() == Some(key.as_str()) {
+        }
+        for (key, ticket) in &admitted {
+            if !is_own(key) {
+                eprintln!(
+                    "The guest with key {key} is let in without asking, until the session ends. No other key can use this:"
+                );
+                println!("guestpass connect {ticket}");
+                continue;
+            }
+            // This machine's own key: the whole line, for the agent here.
+            let codex = client::on_path("codex");
+            let agent = if client::on_path("claude") || !codex {
+                "claude"
+            } else {
+                "codex"
+            };
+            eprintln!(
+                "In another terminal, start {} with these tools:",
+                if agent == "claude" {
+                    "Claude Code"
+                } else {
+                    "Codex"
+                }
+            );
+            let _ = std::io::Write::flush(&mut std::io::stderr());
+            let whole =
+                format!("guestpass connect {ticket} --identity ~/.guestpass/ci.key --{agent}");
+            // Scripts read the bare line from stdout; a person gets the whole one.
+            if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+                println!("  {whole}");
+            } else {
+                println!("guestpass connect {ticket}");
                 let _ = std::io::Write::flush(&mut std::io::stdout());
-                let codex = client::on_path("codex");
-                if client::on_path("claude") || !codex {
-                    eprintln!(
-                        "That key is this machine's own. To start Claude Code with only these tools, run in another terminal:\n  guestpass connect {ticket} --identity ~/.guestpass/ci.key --claude"
-                    );
-                }
-                if codex {
-                    eprintln!(
-                        "To start Codex with these tools in place of its other MCP servers, run in another terminal:\n  guestpass connect {ticket} --identity ~/.guestpass/ci.key --codex"
-                    );
-                }
+                eprintln!("  {whole}");
+            }
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            if agent == "claude" && codex {
+                eprintln!("For Codex, use --codex in place of --claude.");
             }
         }
         if host.asks_guest {

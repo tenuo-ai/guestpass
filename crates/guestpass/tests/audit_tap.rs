@@ -259,25 +259,23 @@ fn audit_is_static_by_default_maps_recipes_probes_on_opt_in_and_never_leaks_secr
     );
     let static_stdout = String::from_utf8_lossy(&static_run.stdout);
     assert!(
-        static_stdout.contains("What your agents can use from this machine"),
+        static_stdout.contains("What an agent on this machine can reach"),
         "stdout:\n{static_stdout}"
     );
     assert!(
-        static_stdout.contains("not started (pass --probe to inspect tools)"),
+        static_stdout.contains("guestpass audit --probe"),
         "stdout:\n{static_stdout}"
     );
     assert!(
-        static_stdout.contains("guestpass preset new k8s --from k8s-readonly"),
+        static_stdout.contains("recipe k8s-readonly"),
         "kubectl recipe link:\n{static_stdout}"
     );
     assert!(
-        static_stdout.contains("guestpass preset new db --from postgres-readonly"),
+        static_stdout.contains("recipe postgres-readonly"),
         "postgres recipe link:\n{static_stdout}"
     );
     assert!(
-        static_stdout.contains("guestpass preset new ops --from servers")
-            && static_stdout
-                .contains("--ssh-sign-in HOST --control-file ~/.guestpass/control.json"),
+        static_stdout.contains("recipe servers, or expose --ssh-sign-in"),
         "ssh recipe links:\n{static_stdout}"
     );
     assert!(
@@ -289,27 +287,37 @@ fn audit_is_static_by_default_maps_recipes_probes_on_opt_in_and_never_leaks_secr
         "must respect KUBECONFIG:\n{static_stdout}"
     );
     assert!(
-        static_stdout.contains("acme-prod-42")
-            && static_stdout.contains("Application Default Credentials"),
+        static_stdout.contains("Also      GCP"),
         "GCP findings:\n{static_stdout}"
     );
     assert!(
-        static_stdout.contains("remote-codex (Codex CLI)")
+        static_stdout.contains("Codex CLI · http · embedded credential in url")
             && static_stdout.contains("embedded credential in url"),
         "Codex TOML + URL query credential:\n{static_stdout}"
     );
     assert!(
-        static_stdout.contains("gemini-remote (Gemini CLI)"),
+        static_stdout.contains("gemini-remote") && static_stdout.contains("Gemini CLI"),
         "Gemini CLI:\n{static_stdout}"
     );
     assert!(
         static_stdout.contains("env FALLBACK_SECRET"),
         "${{VAR:-default}} must not be exempted:\n{static_stdout}"
     );
+    let as_json = Command::new(GUESTPASS)
+        .args(["audit", "--json", "--dir", project.to_str().unwrap()])
+        .env("HOME", &home)
+        .env("KUBECONFIG", &custom_kube)
+        .env("DEMO_TEST_API_TOKEN", shell_secret)
+        .env("CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH", "1")
+        .output()
+        .unwrap();
+    let names = serde_json::from_slice::<Value>(&as_json.stdout).unwrap()["ambient_host"]
+        ["shell_secret_env_vars"]
+        .to_string();
     assert!(
-        static_stdout.contains("DEMO_TEST_API_TOKEN")
-            && !static_stdout.contains("CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH"),
-        "flag env var must not false-positive:\n{static_stdout}"
+        names.contains("DEMO_TEST_API_TOKEN")
+            && !names.contains("CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH"),
+        "flag env var must not false-positive: {names}"
     );
     // The commands it suggests write under ~/.guestpass. (A path it
     // reports, such as this test's KUBECONFIG, may be anywhere: on Linux
@@ -369,12 +377,12 @@ fn audit_is_static_by_default_maps_recipes_probes_on_opt_in_and_never_leaks_secr
     assert!(probed_only.status.success());
     let probed_only_stdout = String::from_utf8_lossy(&probed_only.stdout);
     assert!(
-        probed_only_stdout.contains("Next steps:")
+        probed_only_stdout.contains("\nNext\n")
             && !probed_only_stdout.contains("guestpass audit --probe"),
         "already-probed run must not suggest re-running --probe for failed servers:\n{probed_only_stdout}"
     );
     assert!(
-        probed_stdout.contains("4 tools") && probed_stdout.contains("3 mutating/unannotated"),
+        probed_stdout.contains("4 tools") && probed_stdout.contains("3 can change things"),
         "explicit readOnlyHint fail-closed (get_issue only):\n{probed_stdout}"
     );
     assert!(
@@ -385,9 +393,9 @@ fn audit_is_static_by_default_maps_recipes_probes_on_opt_in_and_never_leaks_secr
     // machine, which needs nothing paired, and not --listen, which would
     // wait for an agent that cannot ask.
     assert!(
-        probed_stdout.contains("Use with Claude Code on this machine")
+        probed_stdout.contains("Try it with Claude Code here")
             && probed_stdout.contains("--admit \"$(guestpass identity 2>/dev/null)\"")
-            && !probed_stdout.contains("Use with your paired agent"),
+            && !probed_stdout.contains("Use it with your paired agent"),
         "unpaired next step:\n{probed_stdout}"
     );
     // With an agent key kept, the next step is the address it asks at.
@@ -430,7 +438,7 @@ fn audit_is_static_by_default_maps_recipes_probes_on_opt_in_and_never_leaks_secr
             .unwrap();
         let paired_stdout = String::from_utf8_lossy(&paired.stdout);
         assert!(
-            paired_stdout.contains("Use with your paired agent")
+            paired_stdout.contains("Use it with your paired agent")
                 && paired_stdout.contains("--listen"),
             "paired next step:\n{paired_stdout}"
         );
@@ -956,10 +964,10 @@ url = "https://docs.example.com/mcp"
     assert!(audit.status.success(), "{screen}");
     assert!(
         screen.contains("guestpass tap --codex")
-            && screen.contains("--generate github")
+            && screen.contains("guestpass audit --probe")
             && screen.contains("part of an installed app")
-            && !screen.contains("old (")
-            && !screen.contains("--generate node_repl"),
+            && !screen.contains("\n  old ")
+            && !screen.contains("node_repl ·  "),
         "{screen}"
     );
 
@@ -1039,7 +1047,7 @@ assert "ok:get_issue" in out
     );
     assert!(
         stderr.contains("guestpass tap --codex summary")
-            && stderr.contains("Use with Codex on this machine")
+            && stderr.contains("Try it with Codex here")
             && !stderr.contains("ghp_synthetic"),
         "stderr:\n{stderr}"
     );

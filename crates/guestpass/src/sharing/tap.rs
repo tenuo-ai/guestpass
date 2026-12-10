@@ -859,11 +859,12 @@ fn summarize(wrapped: &[WrappedClaudeServer], tap_dir: &Path, flag: &str) -> Res
         written_any = true;
         let display_out = format!("~/.guestpass/tap/{}-scoped.json", w.slug);
         eprintln!(
-            "  {}: {} tool{} ({} gated under \"ask\") -> {display_out}",
+            "  {}: kept {} tool{}, {} ask{} first -> {display_out}",
             w.name,
             tool_count,
             if tool_count == 1 { "" } else { "s" },
-            ask_count
+            ask_count,
+            if ask_count == 1 { "s" } else { "" }
         );
         for line in super::audit::use_with(
             &display_out,
