@@ -748,6 +748,10 @@ pub(super) async fn handle_control_asking(
             "message": "This guestpass has ended. The owner's record says you ended it."
         })));
     }
+    // Past the grant's end, nothing is asked of a host that may be gone.
+    if remote.recent.ended() {
+        return Err(super::remote::AccessEnded("access_expired").into());
+    }
     let status = network::rpc(
         &remote.endpoint,
         &remote.ticket,
@@ -757,6 +761,7 @@ pub(super) async fn handle_control_asking(
         },
     )
     .await?;
+    remote.recent.put(&status);
     if name == "guestpass_status" {
         return Ok(content(status));
     }
@@ -826,6 +831,11 @@ pub(super) async fn handle_control_asking(
                 Ok(result) => Ok(result),
                 Err(error) if error.is::<network::Busy>() => Ok(failed(network::BUSY)),
                 Err(error) if error.is::<network::OwnerSaidNo>() => Ok(failed(&error.to_string())),
+                Err(error) if error.is::<network::Failed>() => Ok(failed(&error.to_string())),
+                // No answer at all: the host may be gone.
+                Err(error) if !error.is::<network::Refused>() && !error.is::<network::NotRun>() => {
+                    Ok(failed(network::NO_ANSWER))
+                }
                 Err(_) => Ok(failed(
                     "Call refused or failed. Access may have expired, been revoked, or the upstream tool changed.",
                 )),

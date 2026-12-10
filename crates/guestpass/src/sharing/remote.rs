@@ -74,7 +74,13 @@ pub(super) async fn status(
 /// so a status gone stale costs one refused call, after which it is
 /// asked for again.
 #[derive(Default)]
-pub(super) struct Recent(std::sync::Mutex<Option<(std::time::Instant, Value)>>);
+pub(super) struct Recent(
+    std::sync::Mutex<Option<(std::time::Instant, Value)>>,
+    /// When the last grant the host gave ends, in Unix seconds. Kept after
+    /// the status is dropped: once it has passed, nothing is asked of a
+    /// host that may be gone.
+    std::sync::atomic::AtomicU64,
+);
 /// How long a status is kept.
 const RECENT: std::time::Duration = std::time::Duration::from_secs(30);
 impl Recent {
@@ -89,10 +95,19 @@ impl Recent {
     }
     /// Keeps a status the host just gave, or nothing if it holds no grant.
     pub(super) fn put(&self, status: &Value) {
+        if let Some(expires) = status["grant"]["expires"].as_u64() {
+            self.1.store(expires, std::sync::atomic::Ordering::Relaxed);
+        }
         if let Ok(mut held) = self.0.lock() {
             *held =
                 (!status["grant"].is_null()).then(|| (std::time::Instant::now(), status.clone()));
         }
+    }
+    /// Whether the last grant the host gave has ended. The host says the
+    /// same, when it can still be reached; this answers at once.
+    pub(super) fn ended(&self) -> bool {
+        let expires = self.1.load(std::sync::atomic::Ordering::Relaxed);
+        expires != 0 && now_secs() >= expires
     }
     /// Drops what is kept: the next call asks the host.
     pub(super) fn forget(&self) {
@@ -118,6 +133,11 @@ pub(super) async fn status_fresh(
             Err(error)
         }
     }
+}
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 pub(super) fn items(status: &Value) -> Result<Vec<Item>> {
     ensure!(
@@ -615,6 +635,9 @@ impl rmcp::ServerHandler for McpServer {
         _request: Option<rmcp::model::PaginatedRequestParams>,
         _context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> std::result::Result<rmcp::model::ListToolsResult, rmcp::ErrorData> {
+        if self.recent.ended() {
+            return Err(status_error(AccessEnded("access_expired").into()));
+        }
         // What is listed is what the host says now.
         let current = status_fresh(&self.endpoint, &self.ticket, &self.key, &self.recent)
             .await
@@ -664,6 +687,9 @@ impl McpServer {
         tool: &str,
         arguments: Value,
     ) -> std::result::Result<Value, rmcp::ErrorData> {
+        if self.recent.ended() {
+            return Err(status_error(AccessEnded("access_expired").into()));
+        }
         let arguments = if arguments.is_null() {
             json!({})
         } else {
@@ -746,6 +772,7 @@ impl McpServer {
             Ok(result) => Ok(result),
             Err(error) if error.is::<network::Busy>() => Ok(failed(network::BUSY)),
             Err(error) if error.is::<network::OwnerSaidNo>() => Ok(failed(&error.to_string())),
+            Err(error) if error.is::<network::Failed>() => Ok(failed(&error.to_string())),
             Err(first) => {
                 // The host says it refused this before running anything.
                 // Without that, something may have run, and the call is
@@ -757,7 +784,10 @@ impl McpServer {
                 // reported without waiting on the host a second time.
                 if !not_run && !first.is::<network::Refused>() {
                     self.recent.forget();
-                    return Ok(refused());
+                    if self.recent.ended() {
+                        return Err(status_error(AccessEnded("access_expired").into()));
+                    }
+                    return Ok(failed(network::NO_ANSWER));
                 }
                 // The status kept may be why: a grant changed or ended
                 // since. Ask the host again, so the next call starts from
@@ -814,6 +844,17 @@ impl McpServer {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_end_of_a_grant_is_kept_after_its_status_goes() {
+        let recent = Recent::default();
+        assert!(!recent.ended(), "nothing known yet");
+        recent.put(&json!({"grant": {"id": "g", "expires": now_secs() + 60}}));
+        assert!(!recent.ended());
+        recent.put(&json!({"grant": {"id": "g", "expires": now_secs() - 1}}));
+        recent.forget();
+        assert!(recent.ended(), "the end is kept when the status is dropped");
+    }
 
     #[test]
     fn a_read_offers_its_offset_only_where_the_host_reads_in_parts() {

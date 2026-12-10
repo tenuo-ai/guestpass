@@ -2020,7 +2020,22 @@ async fn expose_session_once(
     let dashboard_url = if let Some(path) = &args.control_file {
         // Held while a left-over file is checked, removed and replaced, so
         // two hosts starting on one path cannot remove each other's file.
-        let _lock = control_file_lock(path)?;
+        use anyhow::Context as _;
+        // A folder that is not there yet, such as ~/.guestpass on a new
+        // machine, is made, private to the owner.
+        if let Some(parent) = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty() && !p.exists())
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)
+                .with_context(|| format!("could not make {}", parent.display()))?;
+        }
+        let _lock = control_file_lock(path)
+            .with_context(|| format!("could not use --control-file {}", path.display()))?;
         clear_stale_control_file(path).await?;
         private_write(
             path,

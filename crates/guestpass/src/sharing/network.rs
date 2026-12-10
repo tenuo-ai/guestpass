@@ -209,6 +209,94 @@ impl std::fmt::Display for Waits {
     }
 }
 impl std::error::Error for Waits {}
+/// A call that failed on the host for one of a few reasons the guest is
+/// told: each is a code on the wire and a fixed text here, so no path or
+/// error from the host's machine reaches the guest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Failed {
+    /// The file or program the item names is not there any more.
+    Missing,
+    /// It changed since the owner approved it.
+    Changed,
+    /// The file grew past what can be read.
+    TooLarge,
+    /// The command created a protected entry, which was removed.
+    Protected,
+    /// The command created a protected entry that could not be removed.
+    ProtectedLeft,
+}
+impl Failed {
+    fn of(error: &anyhow::Error) -> Option<Self> {
+        use guestpass_tools::{ToolError, run::RunError};
+        let run = |e: &RunError| match e {
+            RunError::NotFound(_) => Some(Failed::Missing),
+            RunError::BinaryChanged { .. } => Some(Failed::Changed),
+            RunError::CreatedProtected(_) => Some(Failed::Protected),
+            RunError::NotRemoved(_) => Some(Failed::ProtectedLeft),
+            _ => None,
+        };
+        error.chain().find_map(|cause| {
+            if let Some(tool) = cause.downcast_ref::<ToolError>() {
+                return match tool {
+                    ToolError::NotFound(_) => Some(Failed::Missing),
+                    ToolError::Changed(_) => Some(Failed::Changed),
+                    ToolError::TooLarge(_) => Some(Failed::TooLarge),
+                    ToolError::Run(e) => run(e),
+                    _ => None,
+                };
+            }
+            cause.downcast_ref::<RunError>().and_then(run)
+        })
+    }
+    pub fn code(&self) -> &'static str {
+        match self {
+            Failed::Missing => "missing",
+            Failed::Changed => "changed",
+            Failed::TooLarge => "too_large",
+            Failed::Protected => "protected",
+            Failed::ProtectedLeft => "protected_left",
+        }
+    }
+    fn from_code(code: &str) -> Option<Self> {
+        [
+            Failed::Missing,
+            Failed::Changed,
+            Failed::TooLarge,
+            Failed::Protected,
+            Failed::ProtectedLeft,
+        ]
+        .into_iter()
+        .find(|f| f.code() == code)
+    }
+    pub fn text(&self) -> &'static str {
+        match self {
+            Failed::Missing => {
+                "The file or program this item names is no longer on the machine that shares it. Tell its owner; your access has not changed."
+            }
+            Failed::Changed => {
+                "The file or program this item names has changed since the owner approved it, so it was not used. Tell its owner; your access has not changed."
+            }
+            Failed::TooLarge => {
+                "The file has grown past what can be read. Tell its owner; your access has not changed."
+            }
+            Failed::Protected => {
+                "The command created a file where code could later run outside the sandbox (such as .git, .claude or CI settings). guestpass removed it and did not send the output. Your access has not changed."
+            }
+            Failed::ProtectedLeft => {
+                "The command created a file where code could later run outside the sandbox (such as .git, .claude or CI settings), and guestpass could not remove it. The output was not sent, and the owner was told."
+            }
+        }
+    }
+}
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.text())
+    }
+}
+impl std::error::Error for Failed {}
+/// What a call is told when the host did not answer: nothing says whether
+/// the call reached it.
+pub(super) const NO_ANSWER: &str = "The machine that shares this guestpass did not answer. Its session may have ended or it went offline, and this call may or may not have run. Ask its owner before trying again.";
 const REFUSED: &str =
     "Request refused, expired, revoked, or failed. Ask the owner to check the session.";
 pub(super) const BUSY: &str = "The host is running as many calls as it takes at once. Make this call again in a moment, with fewer calls at a time. Your access has not changed.";
@@ -334,6 +422,9 @@ async fn exchange(
         if value["not_run"] == true {
             return Err(NotRun.into());
         }
+        if let Some(failed) = value["failed"].as_str().and_then(Failed::from_code) {
+            return Err(failed.into());
+        }
         if let Some(error) = value.get("error") {
             return Err(Refused(error.as_str().unwrap_or("request refused").into()).into());
         }
@@ -404,6 +495,8 @@ pub(super) async fn serve(endpoint: Endpoint, host: Arc<Host>) {
                             // The owner's own no: said as theirs. Nothing ran.
                             Err(error) if error.is::<OwnerSaidNo>() => json!({"error":REFUSED,"not_run":true,"owner_answered":error.downcast_ref::<OwnerSaidNo>().is_some_and(|no| no.answered)}),
                             Err(error) if error.is::<NotRun>() => json!({"error":REFUSED,"not_run":true}),
+                            // A fixed reason, by its code: never the error itself.
+                            Err(error) if error.is::<Failed>() => json!({"error":REFUSED,"failed":error.downcast_ref::<Failed>().map(|f| f.code())}),
                             Err(_) => json!({"error":REFUSED}),
                         };
                         host.save().await?;
@@ -740,9 +833,14 @@ async fn dispatch(host: &Host, holder: &B64, request: Request) -> Result<Value> 
                     room.record_outcome("completed", outcome)?;
                     Ok(json!({"output":output}))
                 }
-                Err(_) => {
+                Err(error) => {
                     room.record_outcome("failed_or_cancelled", json!({"grant":grant,"item":item,"authorization_sequence":authorization_sequence}))?;
-                    anyhow::bail!("execution failed or authority ended")
+                    // A few failures are told as a fixed reason, with no
+                    // path or detail: the guest's agent can act on those.
+                    match Failed::of(&error) {
+                        Some(failed) => Err(failed.into()),
+                        None => anyhow::bail!("execution failed or authority ended"),
+                    }
                 }
             }
         }
@@ -790,6 +888,38 @@ fn scrub_output(value: &mut Value, secrets: &guestpass_tools::secrets::SecretVal
 mod tests {
     use super::*;
     use guestpass_authz::call_args;
+
+    #[test]
+    fn a_failure_is_told_by_a_fixed_reason_and_nothing_else() {
+        use guestpass_tools::{ToolError, run::RunError};
+        let of = |e: anyhow::Error| Failed::of(&e);
+        assert_eq!(
+            of(ToolError::NotFound("/home/me/x".into()).into()),
+            Some(Failed::Missing)
+        );
+        assert_eq!(
+            of(ToolError::Run(RunError::CreatedProtected(".claude".into())).into()),
+            Some(Failed::Protected)
+        );
+        assert_eq!(
+            of(anyhow::Error::from(RunError::NotRemoved(".git".into())).context("run")),
+            Some(Failed::ProtectedLeft)
+        );
+        assert_eq!(of(ToolError::Secret(".env".into()).into()), None);
+        assert_eq!(of(anyhow::anyhow!("/home/me/x: denied")), None);
+        for failed in [
+            Failed::Missing,
+            Failed::Changed,
+            Failed::TooLarge,
+            Failed::Protected,
+            Failed::ProtectedLeft,
+        ] {
+            assert_eq!(Failed::from_code(failed.code()), Some(failed));
+            assert!(!failed.text().contains('/'), "{}", failed.text());
+        }
+        // A code this side does not know is no reason at all.
+        assert_eq!(Failed::from_code("/home/me/x was not found"), None);
+    }
     use guestpass_manifest::{FileId, Manifest, PolicyRef, Target};
     use guestpass_session::{messages::decode_warrant, room::Room};
     use std::collections::BTreeSet;
