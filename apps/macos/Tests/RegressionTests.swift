@@ -489,6 +489,21 @@ time.sleep(2)
         check({ if case .error = failedDocker.pairState { return true }; return false }(), "late host output cannot replace Docker failure")
         failedDocker.cancelPairing()
 
+        // Canceling a pending transition must not let a fresh attempt bypass shutdown.
+        let restartPair = GuestpassController(homeURL: root, loadSystemState: false)
+        restartPair.binaryPath = fakeCLI.path
+        restartPair.startSession(preset: item, viaWebBridge: false)
+        try await waitUntil { FileManager.default.fileExists(atPath: root.appendingPathComponent("host.lock").path) }
+        let beforeRestart = try String(contentsOf: root.appendingPathComponent("launches"), encoding: .utf8).split(separator: "\n").count
+        restartPair.stopSessionAndStartPairing()
+        restartPair.cancelPairing()
+        restartPair.startPairing()
+        try await waitUntil {
+            ((try? String(contentsOf: root.appendingPathComponent("launches"), encoding: .utf8)) ?? "").split(separator: "\n").count == beforeRestart + 1
+        }
+        check({ if case .error = restartPair.pairState { return false }; return true }(), "cancel then retry waits for address lock release")
+        restartPair.cancelPairing()
+
         print("macOS regression tests passed")
     }
 }
