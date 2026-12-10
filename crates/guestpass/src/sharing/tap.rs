@@ -402,9 +402,10 @@ impl TapRecorder {
         self.catalog_incomplete = partial;
     }
 
-    /// A server line too large to inspect was passed on unread: it may have
-    /// been a catalog that changed, so the read-only evidence goes.
-    pub(crate) fn server_line_skipped(&mut self) {
+    /// A line too large to inspect was passed on unread, either way: it may
+    /// have been a catalog that changed, or a list request whose answer
+    /// would go unread, so the read-only evidence goes.
+    pub(crate) fn line_skipped(&mut self) {
         self.forget_catalog(true);
     }
 
@@ -1275,7 +1276,7 @@ pub async fn run(args: Tap) -> Result<()> {
                 .context("failed reading wrapped MCP server stdout")?;
             if n == 0 {
                 if oversized && let Ok(mut recorder) = rec_out.lock() {
-                    recorder.server_line_skipped();
+                    recorder.line_skipped();
                 }
                 if !oversized && !inspect_buf.is_empty() {
                     let log_line = std::str::from_utf8(&inspect_buf)
@@ -1440,11 +1441,8 @@ fn feed_inspect_chunk(
         if b == b'\n' {
             let part = &slice[start..idx];
             let fits = !*oversized && inspect_buf.len() + part.len() <= MAX_INSPECT_LINE_BYTES;
-            if !fits
-                && !from_client
-                && let Ok(mut guard) = recorder.lock()
-            {
-                guard.server_line_skipped();
+            if !fits && let Ok(mut guard) = recorder.lock() {
+                guard.line_skipped();
             }
             if fits {
                 inspect_buf.extend_from_slice(part);
@@ -1474,6 +1472,10 @@ fn feed_inspect_chunk(
         } else {
             inspect_buf.clear();
             *oversized = true;
+            // At once, not when the line ends: a shutdown may cut it short.
+            if let Ok(mut guard) = recorder.lock() {
+                guard.line_skipped();
+            }
         }
     }
 }
@@ -1674,7 +1676,7 @@ mod tests {
         let mut rec = recorder();
         list(&mut rec, 1, None);
         // The first page was too large to read.
-        rec.server_line_skipped();
+        rec.line_skipped();
         list(&mut rec, 2, Some("p2"));
         page(&mut rec, 2, &[("read", true)], None);
         call(&mut rec, 3, "delete");
@@ -1691,7 +1693,7 @@ mod tests {
         call(&mut rec, 2, "lookup");
         assert_eq!(policy(&rec).1, json!([]));
         // A refreshed catalog too large to inspect may have changed it.
-        rec.server_line_skipped();
+        rec.line_skipped();
         assert_eq!(policy(&rec).1, json!(["lookup"]));
     }
 
@@ -1727,6 +1729,32 @@ mod tests {
         );
         assert_eq!(expand_env_refs("plain"), "plain");
         assert_eq!(expand_env_refs("${UNCLOSED"), "${UNCLOSED");
+    }
+
+    #[test]
+    fn an_oversized_line_either_way_drops_read_only_at_once() {
+        for from_client in [true, false] {
+            let mut rec = recorder();
+            list(&mut rec, 1, None);
+            page(&mut rec, 1, &[("lookup", true)], None);
+            call(&mut rec, 2, "lookup");
+            let shared = Arc::new(Mutex::new(rec));
+            let (tx, _rx) = mpsc::channel(4);
+            let dropped = AtomicUsize::new(0);
+            let (mut buf, mut oversized) = (Vec::new(), false);
+            // Past the cap, with no newline yet.
+            let big = vec![b'x'; MAX_INSPECT_LINE_BYTES + 1];
+            feed_inspect_chunk(
+                &big,
+                &mut buf,
+                &mut oversized,
+                &shared,
+                &tx,
+                &dropped,
+                from_client,
+            );
+            assert_eq!(policy(&shared.lock().unwrap()).1, json!(["lookup"]));
+        }
     }
 
     #[test]

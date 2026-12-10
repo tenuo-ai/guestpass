@@ -813,7 +813,8 @@ fn discover_servers(
                 Err(_) => continue,
             }
         } else {
-            match serde_json::from_slice::<Value>(&bytes) {
+            // VS Code's mcp.json is JSONC: comments and trailing commas.
+            match serde_json::from_str::<Value>(&strip_jsonc(&String::from_utf8_lossy(&bytes))) {
                 Ok(doc) => doc,
                 Err(err) if explicit => bail!("invalid JSON in --config {}: {err}", path.display()),
                 Err(_) => continue,
@@ -879,12 +880,98 @@ fn discover_servers(
     Ok((scanned_configs, discovered, scoped_via_guestpass))
 }
 
+/// JSON with comments (`//`, `/* */`) and trailing commas removed, outside
+/// strings: what VS Code accepts in mcp.json. Plain JSON is unchanged.
+fn strip_jsonc(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    let mut in_string = false;
+    while i < chars.len() {
+        let c = chars[i];
+        if in_string {
+            out.push(c);
+            if c == '\\' && i + 1 < chars.len() {
+                out.push(chars[i + 1]);
+                i += 2;
+                continue;
+            }
+            if c == '"' {
+                in_string = false;
+            }
+            i += 1;
+            continue;
+        }
+        match (c, chars.get(i + 1)) {
+            ('"', _) => {
+                in_string = true;
+                out.push(c);
+                i += 1;
+            }
+            ('/', Some('/')) => {
+                while i < chars.len() && chars[i] != '\n' {
+                    i += 1;
+                }
+            }
+            ('/', Some('*')) => {
+                i += 2;
+                while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+                    i += 1;
+                }
+                i += 2;
+            }
+            (',', _) => {
+                // A comma whose next non-space, non-comment character closes
+                // the object or array is dropped.
+                let mut j = i + 1;
+                loop {
+                    while j < chars.len() && chars[j].is_whitespace() {
+                        j += 1;
+                    }
+                    if chars.get(j) == Some(&'/') && chars.get(j + 1) == Some(&'/') {
+                        while j < chars.len() && chars[j] != '\n' {
+                            j += 1;
+                        }
+                    } else if chars.get(j) == Some(&'/') && chars.get(j + 1) == Some(&'*') {
+                        j += 2;
+                        while j + 1 < chars.len() && !(chars[j] == '*' && chars[j + 1] == '/') {
+                            j += 1;
+                        }
+                        j += 2;
+                    } else {
+                        break;
+                    }
+                }
+                if !matches!(chars.get(j), Some('}' | ']')) {
+                    out.push(c);
+                }
+                i += 1;
+            }
+            _ => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
 /// Reads Codex CLI's `mcp_servers` table into `{"mcpServers": { ... }}`,
 /// with a full TOML parser: a config it cannot read is an error, never a
 /// partial list. `http_headers` becomes `headers`; arguments that are not
 /// all strings mark the server `args_unreadable`.
 fn parse_codex_mcp_toml(text: &str) -> Result<Value> {
-    let doc: toml::Table = toml::from_str(text).context("not valid TOML")?;
+    // The parser's own message quotes the line, which may hold a token:
+    // only where it is and what kind of error is said.
+    let doc: toml::Table = toml::from_str(text).map_err(|err| {
+        let line = err
+            .span()
+            .map(|span| text[..span.start.min(text.len())].lines().count().max(1));
+        match line {
+            Some(line) => anyhow::anyhow!("not valid TOML at line {line}"),
+            None => anyhow::anyhow!("not valid TOML"),
+        }
+    })?;
     let mut servers = Map::new();
     if let Some(table) = doc.get("mcp_servers") {
         let table = table.as_table().context("mcp_servers is not a table")?;
@@ -1473,7 +1560,7 @@ fn arg_credentials(args: &[String]) -> Vec<ArgCredential> {
             && !value.is_empty()
             && !is_env_placeholder(value)
         {
-            values.push(value.to_string());
+            values.extend(value_and_url_parts(value));
         }
         // A token recognized by its pattern is held as given.
         if guestpass_tools::redact::redact(arg).count > 0 {
@@ -2661,6 +2748,37 @@ cwd = "tools"
         assert!(found.contains(&token));
         assert!(found.iter().any(|f| f == "opaque-pwd-42"));
         assert!(!found.iter().any(|f| f == "debug"));
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn jsonc_comments_and_trailing_commas_are_read() {
+        let text = "{\n  // VS Code\n  \"servers\": {\n    \"db\": { \"command\": \"x\", \"args\": [\"a//b\", \"c,]\"], },\n    /* old */\n  },\n}";
+        let doc: Value = serde_json::from_str(&strip_jsonc(text)).unwrap();
+        assert_eq!(
+            doc["servers"]["db"]["args"],
+            serde_json::json!(["a//b", "c,]"])
+        );
+        let plain = r#"{"a": [1, 2], "b": "x"}"#;
+        assert_eq!(strip_jsonc(plain), plain);
+    }
+
+    #[test]
+    fn toml_errors_do_not_quote_the_config() {
+        let err =
+            parse_codex_mcp_toml("[mcp_servers.x]\nGITHUB_TOKEN = \"opaque-secret\" trailing\n")
+                .err()
+                .map(|e| format!("{e:#}"))
+                .unwrap_or_default();
+        assert!(err.contains("line 2"), "{err}");
+        assert!(!err.contains("opaque-secret"));
+    }
+
+    #[test]
+    fn a_url_in_a_named_assignment_gives_up_its_password() {
+        let args = vec!["DATABASE_URL=postgres://alice:opaque-pwd-42@db/app".to_string()];
+        let found = extract_arg_and_url_secrets(&args, None);
+        assert!(found.iter().any(|f| f == "opaque-pwd-42"));
     }
 
     #[test]
