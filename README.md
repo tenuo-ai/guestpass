@@ -63,7 +63,7 @@ guestpass expose . --read package.json --listen --save -- npm test
 guestpass expose --preset
 ```
 
-Both terminals show the same three words; confirm on each that they match before your laptop trusts the agent's key. When the agent asks for your laptop, its terminal prints the request and where to answer it: the dashboard, `guestpass owner`, or Telegram. Presets live privately in `~/.guestpass/presets.json` (`chmod 600`), never inside the repository. [Container and VPS guide](docs/throwaway-agent-box.md), with recipes for `gh`, [`k8s-tools`](docs/kubernetes-support.md), [`postgres-mcp`](docs/postgres-support.md) and Telegram approvals.
+Both terminals show the same three words; confirm on each that they match before your laptop trusts the agent's key. When the agent asks for your laptop, its terminal prints the request and where to answer it: the dashboard, `guestpass owner`, or Telegram. Presets live privately in `~/.guestpass/presets.json` (`chmod 600`), never inside the repository. [Container and VPS guide](docs/throwaway-agent-box.md), with recipes for `gh`, [`k8s-tools`](docs/kubernetes-support.md), [`postgres-mcp`](docs/throwaway-agent-box.md#3-read-only-postgresql-against-a-staging-database-psql-credentials-stay-on-your-machine) and Telegram approvals.
 
 ### Debug the CI job that only fails on the runner
 
@@ -108,7 +108,7 @@ To try it first, fork [tenuo-ai/guestpass-hold-demo](https://github.com/tenuo-ai
 - **Share a local repro with a teammate:** Send a browser and remote-MCP link with zero install on their side (`npx @tenuo/guestpass expose . --via https://guest.tenuo.ai --open -- npm run build`). [Sharing guide](docs/multi-user-sharing.md)
 - **GitHub issue triage bot:** Label an issue and a GitHub Action asks the reporter for a guestpass, investigates what they approve, and posts a diagnosis they review (`npx @tenuo/guestpass init`). [GitHub guide](docs/github-triage.md)
 - **Container or remote VM as host:** Expose files, logs and exact diagnostic commands inside a running container, staging VM or headless server without SSH. [Container and VM host guide](docs/remote-host.md)
-- **Database, Kubernetes and MCP upstreams:** [Postgres (`postgres-mcp`)](docs/postgres-support.md) · [Kubernetes (`k8s-tools`)](docs/kubernetes-support.md) · [MCP servers (`--upstreams`)](docs/multi-user-sharing.md#share-tools-from-an-mcp-server)
+- **Database, Kubernetes and MCP upstreams:** [Postgres (`postgres-tools`)](docs/postgres-support.md) · [Kubernetes (`k8s-tools`)](docs/kubernetes-support.md) · [MCP servers (`--upstreams`)](docs/multi-user-sharing.md#share-tools-from-an-mcp-server)
 - **macOS menu-bar app:** Pairing, saved projects, local MCP tool selection and approvals, with each request showing who asks, why and what it gets. Install via `brew install --cask tenuo-ai/tap/guestpass-app`, download the signed universal `.dmg` from [GitHub Releases](https://github.com/tenuo-ai/guestpass/releases) (macOS 14 or later), or [build it from source](apps/macos/README.md).
 - **Agent skill & MCP Registry:** [`skills/guestpass/SKILL.md`](skills/guestpass/SKILL.md) · [`server.json`](server.json) (`io.github.tenuo-ai/guestpass`) · [Glama](https://glama.ai/mcp/servers/tenuo-ai/guestpass) · [mcpservers.org](https://mcpservers.org/servers/tenuo-ai/guestpass)
 
