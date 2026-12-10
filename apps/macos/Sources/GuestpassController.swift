@@ -847,7 +847,35 @@ final class GuestpassController: ObservableObject {
     // MARK: - Pairing (`guestpass pair`)
 
     func startPairing(overrideState: PairState? = nil, dockerTarget: String? = nil, forceDirect: Bool = false) {
-        guard !isWaitingToPair else { return }
+        stopPairProcessSync()
+        pairingRetry = (dockerTarget, forceDirect)
+        guard binaryPath != nil else {
+            pairState = .error("guestpass CLI binary not found")
+            return
+        }
+        guard !isSharing else {
+            pairState = .error("Stop sharing before pairing a new agent.")
+            return
+        }
+        let pairingGeneration = pairGeneration
+        let generation = sessionGeneration
+        let shutdown = shutdownTask
+        isWaitingToPair = true
+        pairState = overrideState ?? .starting
+        Task {
+            // Every launch waits, even after a previous pairing was canceled.
+            await shutdown?.value
+            guard self.pairGeneration == pairingGeneration else { return }
+            self.isWaitingToPair = false
+            guard self.sessionGeneration == generation, !self.isSharing else {
+                self.pairState = .idle
+                return
+            }
+            self.launchPairing(overrideState: overrideState, dockerTarget: dockerTarget, forceDirect: forceDirect)
+        }
+    }
+
+    private func launchPairing(overrideState: PairState?, dockerTarget: String?, forceDirect: Bool) {
         let target = dockerTarget
         pairingRetry = (target, forceDirect)
         stopPairProcessSync()
@@ -1040,22 +1068,7 @@ final class GuestpassController: ObservableObject {
     /// and starts pairing.
     func stopSessionAndStartPairing(dockerTarget: String? = nil) {
         stopSession()
-        let generation = sessionGeneration
-        let shutdown = shutdownTask
-        stopPairProcessSync()
-        let pairingGeneration = pairGeneration
-        isWaitingToPair = true
-        pairState = dockerTarget.map { .dockerPairing(containerName: $0) } ?? .starting
-        Task {
-            await shutdown?.value
-            guard self.pairGeneration == pairingGeneration else { return }
-            self.isWaitingToPair = false
-            guard self.sessionGeneration == generation, !self.isSharing else {
-                self.pairState = .idle
-                return
-            }
-            self.startPairing(overrideState: dockerTarget.map { .dockerPairing(containerName: $0) }, dockerTarget: dockerTarget, forceDirect: dockerTarget != nil)
-        }
+        startPairing(overrideState: dockerTarget.map { .dockerPairing(containerName: $0) }, dockerTarget: dockerTarget, forceDirect: dockerTarget != nil)
     }
 
     func joinCommand(for codeOrToken: String) -> String {
