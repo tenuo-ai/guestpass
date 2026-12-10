@@ -1460,6 +1460,20 @@ mod tests {
         });
         let call = call_args_with(item, &request).unwrap();
         let pop = warrant.sign(&holder, tool, &call).unwrap();
+        let ungated = mint_guest(&root, holder.public_key(), &m, &items, TTL, 0).unwrap();
+        let ungated_chain = std::slice::from_ref(&ungated);
+        let ungated_pop = ungated.sign(&holder, tool, &call).unwrap();
+        assert!(
+            session
+                .authorize(
+                    ungated_chain,
+                    &holder.public_key(),
+                    tool,
+                    &call,
+                    &ungated_pop
+                )
+                .is_ok()
+        );
         let Denial::ApprovalNeeded(hash) = session
             .authorize_approved(chain, &holder.public_key(), tool, &call, &pop, &[])
             .unwrap_err()
@@ -1485,6 +1499,33 @@ mod tests {
                 serde_json::json!("Y2hhbmdlZA==")
             };
             let other = call_args_with(item, &changed).unwrap();
+            // Isolate proof binding from the approval gate: a stale proof fails,
+            // while a fresh proof for these same arguments succeeds.
+            assert!(
+                session
+                    .authorize(
+                        ungated_chain,
+                        &holder.public_key(),
+                        tool,
+                        &other,
+                        &ungated_pop
+                    )
+                    .is_err(),
+                "proof did not bind {field}"
+            );
+            let fresh_ungated_pop = ungated.sign(&holder, tool, &other).unwrap();
+            assert!(
+                session
+                    .authorize(
+                        ungated_chain,
+                        &holder.public_key(),
+                        tool,
+                        &other,
+                        &fresh_ungated_pop
+                    )
+                    .is_ok(),
+                "fresh proof failed for {field}"
+            );
             assert!(!approval_is_for(&approval, &changed), "{field}");
             assert!(
                 session
