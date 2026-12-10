@@ -23,14 +23,46 @@ function origin(value) {
   );
   return value;
 }
-// A redirect address a browser reaches over HTTPS, or on the same computer.
-function webOrLocal(value) {
+const FORBIDDEN_SCHEMES = new Set([
+  "javascript:",
+  "vbscript:",
+  "data:",
+  "blob:",
+  "file:",
+  "about:",
+  "mailto:",
+  "tel:",
+  "sms:",
+  "ftp:",
+  "ws:",
+  "wss:",
+]);
+// Custom app URI scheme for native desktop MCP clients (RFC 8252 Section 7.1),
+// such as cursor:// or vscode://, excluding browser-executable schemes.
+function isNativeCustomScheme(value) {
   try {
     const url = new URL(value);
     return (
+      url.protocol !== "https:" &&
+      url.protocol !== "http:" &&
+      !FORBIDDEN_SCHEMES.has(url.protocol) &&
+      !url.hash &&
+      Boolean(url.host || (url.pathname && url.pathname !== "/"))
+    );
+  } catch {
+    return false;
+  }
+}
+// A redirect address over HTTPS, loopback HTTP, or a native app custom scheme.
+function allowedRedirectUri(value) {
+  try {
+    const url = new URL(value);
+    if (url.hash) return false;
+    return (
       url.protocol === "https:" ||
       (url.protocol === "http:" &&
-        ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))
+        ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) ||
+      isNativeCustomScheme(value)
     );
   } catch {
     return false;
@@ -256,9 +288,9 @@ export async function startAuth({
             "client_name must be at most 80 characters of plain text",
           );
         }
-        if (ctx && !(metadata.redirect_uris ?? []).every(webOrLocal)) {
+        if (ctx && !(metadata.redirect_uris ?? []).every(allowedRedirectUri)) {
           throw new errors.InvalidClientMetadata(
-            "redirect_uris must use HTTPS, or HTTP on this computer",
+            "redirect_uris must use HTTPS, loopback HTTP, or a native app scheme",
           );
         }
       },
@@ -560,6 +592,30 @@ export async function startAuth({
           if (!res.headersSent)
             json(res, 503, { error: "temporarily_unavailable" });
         }
+      } else if (req.method === "POST" && path === "/reg") {
+        // Desktop MCP clients (Cursor, VS Code, Windsurf) register custom-scheme
+        // callbacks without always setting application_type="native".
+        const bytes = await raw(req);
+        let bodyBytes = bytes;
+        try {
+          const parsed = JSON.parse(bytes.toString());
+          if (
+            parsed &&
+            typeof parsed === "object" &&
+            !Array.isArray(parsed) &&
+            parsed.application_type === undefined &&
+            Array.isArray(parsed.redirect_uris) &&
+            parsed.redirect_uris.some(isNativeCustomScheme)
+          ) {
+            bodyBytes = Buffer.from(
+              JSON.stringify({ ...parsed, application_type: "native" }),
+            );
+          }
+        } catch {
+          // Let oidc-provider report invalid JSON normally.
+        }
+        req.body = bodyBytes;
+        callback(req, res);
       } else callback(req, res);
     } catch {
       if (!res.headersSent) json(res, 400, { error: "invalid_request" });

@@ -354,8 +354,11 @@ test("registration rejects privileged clients; introspection and wrong resource 
       { client_name: "x".repeat(81) },
       { client_name: "Claude\u202e edoC" },
       { client_name: "Claude\nCode" },
-      // The result goes over HTTPS, or to this computer.
+      // The result goes over HTTPS, loopback HTTP, or a native app scheme.
       { redirect_uris: ["http://example.com/callback"] },
+      { redirect_uris: ["javascript:alert(1)"] },
+      { redirect_uris: ["data:text/html,ok"] },
+      { redirect_uris: ["file:///etc/passwd"] },
     ]) {
       const result = await f.request(`${f.issuer}/reg`, {
         method: "POST",
@@ -394,6 +397,28 @@ test("registration rejects privileged clients; introspection and wrong resource 
       false,
       "refresh credentials cannot authorize MCP calls",
     );
+    // Native desktop MCP clients (Cursor, VS Code) register custom-scheme
+    // redirect URIs without sending application_type="native".
+    for (const uri of [
+      "cursor://anysphere.cursor-mcp/oauth/callback",
+      "vscode://vscode.mcp/oauth/callback",
+    ]) {
+      const reg = await f.request(`${f.issuer}/reg`, {
+        method: "POST",
+        data: {
+          client_name: "Native MCP Editor",
+          redirect_uris: [uri],
+          token_endpoint_auth_method: "none",
+          grant_types: ["authorization_code", "refresh_token"],
+          response_types: ["code"],
+        },
+      });
+      assert.equal(reg.status, 201, `${uri}: ${JSON.stringify(reg.value)}`);
+      assert.equal(reg.value.application_type, "native");
+      const nativeAuth = await f.authorize(reg.value);
+      const nativeTok = await f.exchange(reg.value, nativeAuth);
+      assert.equal(nativeTok.status, 200, `${uri} token exchange failed`);
+    }
     for (let i = 0; i < 21; i++)
       await f.request(`${f.issuer}/reg`, { method: "POST", data: {} });
     assert.equal(
