@@ -539,6 +539,34 @@ for line in sys.stdin:
         check(!cliApp.installCliToPath(bundledPath: bundledBin.path, candidateDirs: [existingDir.path], existingSearchPaths: []), "installer preserves non-executable existing file")
         check(cliApp.cliInstallMessage?.contains("sudo ln -s ") == true && cliApp.cliInstallMessage?.contains("ln -sf") == false, "fallback command cannot force replacement")
         check(try String(contentsOf: existingBin, encoding: .utf8).contains("custom"), "protected file remains intact")
+        check(editedReadPaths("report,final.csv, spaced name", original: ["report,final.csv", "spaced name"]) == ["report,final.csv", "spaced name"], "unchanged read paths preserve commas")
+        check(editedReadPaths("new.txt, two.txt", original: ["old.txt"]) == ["new.txt", "two.txt"], "changed read paths parse normally")
+        let addressLock = root.appendingPathComponent("address.lock")
+        try Data("unknown".utf8).write(to: addressLock)
+        check(!externalSessionHasEnded(pid: -1, addressLock: addressLock), "unknown PID waits for address lock")
+        try FileManager.default.removeItem(at: addressLock)
+        check(externalSessionHasEnded(pid: -1, addressLock: addressLock), "unknown PID completes after address lock removal")
+        check(!externalSessionHasEnded(pid: getpid(), addressLock: addressLock), "known live PID still waits")
+        cancelTransition.stopSessionAndStartPairing()
+        check(cancelTransition.isWaitingToPair, "stop-and-pair waits for shutdown")
+        cancelTransition.useDirectPairing.toggle()
+        cancelTransition.startPairing()
+        check(cancelTransition.isWaitingToPair, "mode restart cannot bypass pending shutdown")
+        cancelTransition.cancelPairing()
+        let retryHost = root.appendingPathComponent("retry-host.sh")
+        let retryArgs = root.appendingPathComponent("retry-args")
+        try "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '\(retryArgs.path)'\nexit 1\n".write(to: retryHost, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: retryHost.path)
+        let retryApp = GuestpassController(homeURL: root, loadSystemState: false)
+        retryApp.binaryPath = retryHost.path
+        retryApp.startPairing(dockerTarget: "retry-box", forceDirect: true)
+        try await waitUntil { if case .error = retryApp.pairState { return true }; return false }
+        retryApp.retryPairing()
+        check({ if case .dockerPairing(let name) = retryApp.pairState { return name == "retry-box" }; return false }(), "retry retains Docker target")
+        try await waitUntil { if case .error = retryApp.pairState { return true }; return false }
+        check(try String(contentsOf: retryArgs, encoding: .utf8).components(separatedBy: "--direct").count == 3, "both Docker attempts force direct pairing")
+        retryApp.cancelPairing()
+
         print("macOS regression tests passed")
     }
 }

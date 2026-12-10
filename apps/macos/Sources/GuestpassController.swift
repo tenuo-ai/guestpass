@@ -61,6 +61,8 @@ final class GuestpassController: ObservableObject {
     @Published var incomingWebRequestLink: String?
 
     // Pairing flow
+    @Published var isWaitingToPair = false
+    private var pairingRetry: (target: String?, forceDirect: Bool)?
     @Published var pairState: PairState = .idle
     @Published var useDirectPairing: Bool = false // 6-digit code via https://guest.tenuo.ai
     @Published var selectedClient: ClientFlag = .claude
@@ -842,7 +844,9 @@ final class GuestpassController: ObservableObject {
     // MARK: - Pairing (`guestpass pair`)
 
     func startPairing(overrideState: PairState? = nil, dockerTarget: String? = nil, forceDirect: Bool = false) {
+        guard !isWaitingToPair else { return }
         let target = dockerTarget
+        pairingRetry = (target, forceDirect)
         stopPairProcessSync()
         dockerContainer = target
         pendingDockerAutoJoinContainer = target
@@ -929,6 +933,7 @@ final class GuestpassController: ObservableObject {
     }
 
     private func stopPairProcessSync() {
+        isWaitingToPair = false
         pairGeneration += 1
         pendingDockerAutoJoinContainer = nil
         dockerContainer = nil
@@ -1017,7 +1022,13 @@ final class GuestpassController: ObservableObject {
         }
     }
 
+    func retryPairing() {
+        guard let retry = pairingRetry else { startPairing(); return }
+        startPairing(overrideState: retry.target.map { .dockerPairing(containerName: $0) }, dockerTarget: retry.target, forceDirect: retry.forceDirect)
+    }
+
     func cancelPairing() {
+        pairingRetry = nil
         stopPairProcessSync()
         pairState = .idle
     }
@@ -1030,10 +1041,12 @@ final class GuestpassController: ObservableObject {
         let shutdown = shutdownTask
         stopPairProcessSync()
         let pairingGeneration = pairGeneration
+        isWaitingToPair = true
         pairState = dockerTarget.map { .dockerPairing(containerName: $0) } ?? .starting
         Task {
             await shutdown?.value
             guard self.pairGeneration == pairingGeneration else { return }
+            self.isWaitingToPair = false
             guard self.sessionGeneration == generation, !self.isSharing else {
                 self.pairState = .idle
                 return
@@ -1455,6 +1468,7 @@ final class GuestpassController: ObservableObject {
     }
 
     private func isProcessGone(_ pid: Int32) -> Bool {
+        guard pid > 0 else { return false }
         if kill(pid, 0) == 0 { return false }
         return errno == ESRCH
     }
@@ -1914,13 +1928,14 @@ final class GuestpassController: ObservableObject {
             if let external, let desc {
                 if ended {
                     let deadline = Date().addingTimeInterval(5)
-                    while !isProcessGone(external.pid) && Date() < deadline && !Task.isCancelled {
+                    while !externalSessionHasEnded(pid: external.pid, addressLock: guestpassDir.appendingPathComponent("address.lock")) && Date() < deadline && !Task.isCancelled {
                         try? await Task.sleep(nanoseconds: 50_000_000)
                     }
                 }
-                if !isProcessGone(external.pid) {
+                let gone = external.pid > 0 ? isProcessGone(external.pid) : (ended && externalSessionHasEnded(pid: external.pid, addressLock: guestpassDir.appendingPathComponent("address.lock")))
+                if !gone {
                     restoreExternalSession(external, desc: desc)
-                    sessionError = "The terminal session is still stopping. Try pairing again after it exits."
+                    if ended { sessionError = "The terminal session is still stopping. Try pairing again after it exits." }
                 }
             }
             if let proc {
