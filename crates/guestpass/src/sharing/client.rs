@@ -287,6 +287,9 @@ fn codex_args(exe: &str, server_args: &[String], others: &[String]) -> Vec<Strin
         format!("mcp_servers.guestpass.command={}", Value::from(exe)),
         "-c".to_string(),
         format!("mcp_servers.guestpass.args={}", json!(server_args)),
+        // On, even where the config has a guestpass entry turned off.
+        "-c".to_string(),
+        "mcp_servers.guestpass.enabled=true".to_string(),
     ];
     for name in others.iter().filter(|n| n.as_str() != "guestpass") {
         argv.push("-c".into());
@@ -1371,6 +1374,8 @@ mod tests {
                 "mcp_servers.guestpass.command=\"/bin/guest pass\"",
                 "-c",
                 "mcp_servers.guestpass.args=[\"connect\",\"T\"]",
+                "-c",
+                "mcp_servers.guestpass.enabled=true",
                 "-c",
                 "mcp_servers.github.enabled=false",
                 "-c",

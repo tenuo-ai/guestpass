@@ -126,6 +126,16 @@ pub struct ServerAudit {
     raw_server: Option<DiscoveredServer>,
 }
 
+impl ServerAudit {
+    /// A stdio server guestpass may start: not an app's own helper, and
+    /// with arguments it could read.
+    fn startable(&self) -> bool {
+        self.command.is_some()
+            && !self.app_bundled
+            && !self.raw_server.as_ref().is_some_and(|raw| raw.unreadable)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum ProbeStatus {
@@ -146,6 +156,8 @@ pub(super) struct DiscoveredServer {
     pub env: BTreeMap<String, String>,
     pub url: Option<String>,
     pub headers: BTreeMap<String, String>,
+    /// Its arguments could not be read from the config: never started.
+    pub unreadable: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -363,7 +375,15 @@ pub(crate) async fn run_audit(args: &Audit, home: &Path, cwd: &Path) -> Result<A
             .to_string();
 
             let app_bundled = srv.command.as_deref().is_some_and(is_app_bundled);
-            let (probe_status, tools) = if app_bundled {
+            let (probe_status, tools) = if srv.unreadable {
+                (
+                    ProbeStatus::Skipped {
+                        reason: "its arguments could not be read from the config; not started"
+                            .into(),
+                    },
+                    Vec::new(),
+                )
+            } else if app_bundled {
                 (
                     ProbeStatus::Skipped {
                         reason: "part of an installed app; left alone".into(),
@@ -508,6 +528,11 @@ pub(super) fn discover_claude_code_servers(
             "no ~/.claude.json found; configure a stdio MCP server in Claude Code first, or run `guestpass tap -- <server-cmd>`"
         );
     }
+    ensure!(
+        config_is_owner_controlled(&claude_path, cwd, home),
+        "~/.claude.json is not yours, or it is inside {}: its servers are not started from here",
+        cwd.display()
+    );
     let bytes = read_bounded_file(&claude_path, false)
         .with_context(|| format!("could not read {}", claude_path.display()))?;
     let doc: Value = serde_json::from_slice(&bytes)
@@ -596,8 +621,18 @@ pub(super) fn codex_key_ok(name: &str) -> bool {
 /// Codex CLI's MCP servers from `~/.codex/config.toml`, for `guestpass tap
 /// --codex`. Servers turned off there, or already routed through guestpass,
 /// are left out.
-pub(super) fn discover_codex_servers(home: &Path) -> Result<(Vec<DiscoveredServer>, PathBuf)> {
+pub(super) fn discover_codex_servers(
+    home: &Path,
+    cwd: &Path,
+) -> Result<(Vec<DiscoveredServer>, PathBuf)> {
     let path = home.join(".codex/config.toml");
+    if path.exists() {
+        ensure!(
+            config_is_owner_controlled(&path, cwd, home),
+            "~/.codex/config.toml is not yours, or it is inside {}: its servers are not started from here",
+            cwd.display()
+        );
+    }
     let bytes = read_bounded_file(&path, false).with_context(|| {
         "no ~/.codex/config.toml found; add a stdio MCP server to Codex first, or run `guestpass tap -- <server-cmd>`"
     })?;
@@ -621,6 +656,22 @@ pub(super) fn discover_codex_servers(home: &Path) -> Result<(Vec<DiscoveredServe
         );
     }
     Ok((out, path))
+}
+
+/// Both where a config sits (its folder resolved, the file itself not) and
+/// the file it resolves to must be the owner's: a link inside the checkout
+/// to a file elsewhere is still the checkout's.
+fn config_is_owner_controlled(path: &Path, cwd: &Path, home: &Path) -> bool {
+    let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let placed = match (
+        path.parent()
+            .and_then(|dir| std::fs::canonicalize(dir).ok()),
+        path.file_name(),
+    ) {
+        (Some(dir), Some(name)) => dir.join(name),
+        _ => path.to_path_buf(),
+    };
+    is_owner_controlled_config(&canon, cwd, home) && is_owner_controlled_config(&placed, cwd, home)
 }
 
 /// Returns `true` only when `canon` is verified as an owner-controlled config
@@ -732,7 +783,7 @@ fn discover_servers(
             Err(_) => continue,
         };
         let canon_cfg = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-        let owner_controlled = hint_owner && is_owner_controlled_config(&canon_cfg, cwd, home);
+        let owner_controlled = hint_owner && config_is_owner_controlled(&path, cwd, home);
         let is_toml = path
             .extension()
             .and_then(|e| e.to_str())
@@ -819,8 +870,24 @@ fn parse_codex_mcp_toml(text: &str) -> Value {
     let mut servers: Map<String, Value> = Map::new();
     let mut current: Option<(String, Option<String>)> = None;
 
-    for raw_line in text.lines() {
-        let line = strip_toml_comment(raw_line).trim();
+    // A value may span lines, as an array does when written one item to a
+    // line: lines are joined until its brackets close.
+    let mut logical = Vec::new();
+    let mut lines = text.lines();
+    while let Some(raw_line) = lines.next() {
+        let mut line = strip_toml_comment(raw_line).trim().to_string();
+        if !line.starts_with('[') && line.contains('=') {
+            while bracket_depth(&line) > 0 {
+                let Some(next) = lines.next() else { break };
+                line.push(' ');
+                line.push_str(strip_toml_comment(next).trim());
+            }
+        }
+        logical.push(line);
+    }
+
+    for line in &logical {
+        let line = line.as_str();
         if line.is_empty() {
             continue;
         }
@@ -887,14 +954,19 @@ fn parse_codex_mcp_toml(text: &str) -> Value {
                     }
                     _ => {}
                 },
-                "args" => {
-                    if let Some(arr) = parse_toml_string_array(val) {
+                "args" => match parse_toml_string_array(val) {
+                    Some(arr) => {
                         entry.insert(
                             "args".into(),
                             Value::Array(arr.into_iter().map(Value::String).collect()),
                         );
                     }
-                }
+                    // Started without them, a server would not be the one
+                    // configured: it is marked, and never started.
+                    None => {
+                        entry.insert("args_unreadable".into(), Value::Bool(true));
+                    }
+                },
                 "env" => {
                     if let Some(m) = parse_toml_inline_table(val) {
                         entry.insert("env".into(), Value::Object(m));
@@ -914,6 +986,35 @@ fn parse_codex_mcp_toml(text: &str) -> Value {
     let mut root = Map::new();
     root.insert("mcpServers".into(), Value::Object(servers));
     Value::Object(root)
+}
+
+/// How many `[` and `{` are open at the end of `line`, outside strings.
+fn bracket_depth(line: &str) -> i32 {
+    let (mut depth, mut dbl, mut sgl, mut esc) = (0, false, false, false);
+    for ch in line.chars() {
+        if dbl {
+            if esc {
+                esc = false;
+            } else if ch == '\\' {
+                esc = true;
+            } else if ch == '"' {
+                dbl = false;
+            }
+        } else if sgl {
+            if ch == '\'' {
+                sgl = false;
+            }
+        } else {
+            match ch {
+                '"' => dbl = true,
+                '\'' => sgl = true,
+                '[' | '{' => depth += 1,
+                ']' | '}' => depth -= 1,
+                _ => {}
+            }
+        }
+    }
+    depth
 }
 
 fn strip_toml_comment(line: &str) -> &str {
@@ -986,12 +1087,14 @@ fn parse_toml_string_array(raw: &str) -> Option<Vec<String>> {
     if let Ok(arr) = serde_json::from_str::<Vec<String>>(s) {
         return Some(arr);
     }
-    Some(
-        split_toml_csv(&s[1..s.len() - 1])
-            .into_iter()
-            .filter_map(|it| parse_toml_string(it.trim()))
-            .collect(),
-    )
+    // Every item must be a string it can read: an argument left out would
+    // start a different command than the one configured.
+    split_toml_csv(&s[1..s.len() - 1])
+        .into_iter()
+        .map(|it| it.trim().to_string())
+        .filter(|it| !it.is_empty())
+        .map(|it| parse_toml_string(&it))
+        .collect()
 }
 
 fn parse_toml_inline_table(raw: &str) -> Option<Map<String, Value>> {
@@ -1129,6 +1232,7 @@ fn collect_server_map(
             env: read_str_map("env"),
             url,
             headers: read_str_map("headers"),
+            unreadable: obj.get("args_unreadable").and_then(Value::as_bool) == Some(true),
         });
     }
 }
@@ -1371,12 +1475,18 @@ fn is_harmless_system_env_var(key: &str) -> bool {
             | "NODE_PATH"
             | "SHLVL"
             | "_"
+            | "CARGO_HOME"
+            | "CARGO_TARGET_DIR"
+            | "CARGO_PKG_NAME"
+            | "CARGO_PKG_VERSION"
+            | "CARGO_MANIFEST_DIR"
+            | "CARGO_TERM_COLOR"
+            | "CARGO_INCREMENTAL"
     ) || [
         "XPC_",
         "LC_",
         "__CF",
         "HOMEBREW_",
-        "CARGO_",
         "RUSTUP_",
         "NVM_",
         "ITERM_",
@@ -1406,12 +1516,21 @@ pub(super) fn is_secret_shell_env(key: &str, value: &str) -> bool {
         return false;
     }
     if is_secret_key_name(key) {
-        return looks_like_secret_value(value);
+        return is_password_name(key) || looks_like_secret_value(value);
     }
     if is_plain_filesystem_path(value) || (value.contains(':') && value.contains('/')) {
         return false;
     }
     guestpass_tools::redact::redact(value).count > 0
+}
+
+/// A name that says it holds a password: its value counts even when it is
+/// plain words, as a password may be.
+fn is_password_name(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    ["PASSWORD", "PASSWD", "PASSPHRASE"]
+        .iter()
+        .any(|needle| upper.contains(needle))
 }
 
 fn is_credential_flag(flag: &str) -> bool {
@@ -1454,25 +1573,124 @@ fn is_plain_filesystem_path(arg: &str) -> bool {
 
 fn url_credential_values(raw_url: &str) -> Vec<String> {
     let mut found = Vec::new();
-    if let Ok(parsed) = url::Url::parse(raw_url) {
-        if let Some(pw) = parsed.password()
-            && !pw.is_empty()
-            && !is_env_placeholder(pw)
+    let Ok(parsed) = url::Url::parse(raw_url) else {
+        return found;
+    };
+    let mut push = |raw: &str| {
+        found.push(raw.to_string());
+        if let Ok(decoded) = percent_encoding::percent_decode_str(raw).decode_utf8()
+            && decoded != raw
         {
-            found.push(pw.to_string());
-            if let Ok(decoded) = percent_encoding::percent_decode_str(pw).decode_utf8()
-                && decoded != pw
-            {
-                found.push(decoded.into_owned());
-            }
+            found.push(decoded.into_owned());
         }
-        for (k, v) in parsed.query_pairs() {
-            if v.is_empty() || is_env_placeholder(&v) {
+    };
+    match parsed.password() {
+        Some(pw) if !pw.is_empty() && !is_env_placeholder(pw) => push(pw),
+        // A token given as the user name, as in https://TOKEN@host/: a web
+        // URL's user name that looks like a key, not a login such as `git`.
+        _ if matches!(parsed.scheme(), "http" | "https" | "ws" | "wss")
+            && !parsed.username().is_empty()
+            && !is_env_placeholder(parsed.username())
+            && looks_like_secret_value(parsed.username()) =>
+        {
+            push(parsed.username())
+        }
+        _ => {}
+    }
+    for (k, v) in parsed.query_pairs() {
+        if v.is_empty() || is_env_placeholder(&v) {
+            continue;
+        }
+        let name = k.to_ascii_lowercase();
+        if is_secret_key_name(&k)
+            || is_credential_flag(&format!("--{k}"))
+            || matches!(
+                name.as_str(),
+                "key" | "sig" | "signature" | "access_token" | "x-amz-signature" | "code"
+            )
+        {
+            found.push(v.into_owned());
+        }
+    }
+    found
+}
+
+/// A credential in launch arguments: the argument's index, how it was
+/// given, and the literal values to keep out of results.
+struct ArgCredential {
+    index: usize,
+    label: String,
+    values: Vec<String>,
+}
+
+/// The value itself, plus any password, token or key inside it when it is a URL.
+fn value_and_url_parts(value: &str) -> Vec<String> {
+    let mut values = vec![value.to_string()];
+    if value.contains("://") {
+        values.extend(url_credential_values(value));
+    }
+    values
+}
+
+/// Walks launch arguments once. `--flag=value` is split first, so a URL in
+/// the value is never read as a flag name, and URL values give up their
+/// parts as well as their whole text.
+fn arg_credentials(args: &[String]) -> Vec<ArgCredential> {
+    let mut found = Vec::new();
+    let mut awaiting: Option<String> = None;
+    for (index, arg) in args.iter().enumerate() {
+        let n = index + 1;
+        if let Some(flag) = awaiting.take() {
+            if !arg.is_empty() && !is_env_placeholder(arg) {
+                found.push(ArgCredential {
+                    index,
+                    label: format!("credential value for {flag} in arg #{n}"),
+                    values: value_and_url_parts(arg),
+                });
+            }
+            continue;
+        }
+        if arg.starts_with('-') {
+            if let Some((flag, value)) = arg.split_once('=') {
+                if is_credential_flag(flag) {
+                    if !value.is_empty() && !is_env_placeholder(value) {
+                        found.push(ArgCredential {
+                            index,
+                            label: format!("credential flag {flag} in arg #{n}"),
+                            values: value_and_url_parts(value),
+                        });
+                    }
+                } else if value.contains("://") {
+                    let values = url_credential_values(value);
+                    if !values.is_empty() {
+                        found.push(ArgCredential {
+                            index,
+                            label: format!("embedded credential in arg #{n}"),
+                            values,
+                        });
+                    }
+                }
                 continue;
             }
-            if is_secret_key_name(&k) || is_credential_flag(&format!("--{k}")) {
-                found.push(v.into_owned());
+            if is_credential_flag(arg) {
+                awaiting = Some(arg.clone());
+                continue;
             }
+        }
+        if is_env_placeholder(arg) || is_plain_filesystem_path(arg) {
+            continue;
+        }
+        let values = if arg.contains("://") {
+            url_credential_values(arg)
+        } else {
+            vec![]
+        };
+        if !values.is_empty() || guestpass_tools::redact::redact(arg).count > 0 {
+            found.push(ArgCredential {
+                index,
+                label: format!("embedded credential in arg #{n}"),
+                values,
+            });
         }
     }
     found
@@ -1486,31 +1704,11 @@ pub(super) fn extract_arg_and_url_secrets(args: &[String], url: Option<&str>) ->
     if let Some(u) = url {
         secrets.extend(url_credential_values(u));
     }
-    let mut expect_secret = false;
-    for arg in args {
-        if expect_secret {
-            expect_secret = false;
-            if !arg.is_empty() && !is_env_placeholder(arg) {
-                secrets.push(arg.clone());
-            }
-            continue;
-        }
-        if let Some((flag, val)) = arg.split_once('=')
-            && is_credential_flag(flag)
-        {
-            if !val.is_empty() && !is_env_placeholder(val) {
-                secrets.push(val.to_string());
-            }
-            continue;
-        }
-        if is_credential_flag(arg) {
-            expect_secret = true;
-            continue;
-        }
-        if arg.contains("://") {
-            secrets.extend(url_credential_values(arg));
-        }
+    for credential in arg_credentials(args) {
+        secrets.extend(credential.values);
     }
+    secrets.sort();
+    secrets.dedup();
     secrets
 }
 
@@ -1548,34 +1746,10 @@ fn analyze_credentials_and_args(srv: &DiscoveredServer) -> Vec<String> {
         findings.push("embedded credential in url".into());
     }
 
-    let mut expect_secret = false;
-    for (i, arg) in srv.args.iter().enumerate() {
-        if expect_secret {
-            expect_secret = false;
-            if !is_env_placeholder(arg) {
-                findings.push(format!("credential value in arg #{}", i + 1));
-            }
-            continue;
-        }
-        if let Some((flag, val)) = arg.split_once('=')
-            && is_credential_flag(flag)
-        {
-            if !is_env_placeholder(val) {
-                findings.push(format!("credential flag {flag} in arg #{}", i + 1));
-            }
-            continue;
-        }
-        if is_credential_flag(arg) {
-            expect_secret = true;
-            continue;
-        }
-        if is_env_placeholder(arg) || is_plain_filesystem_path(arg) {
-            continue;
-        }
-        if guestpass_tools::redact::redact(arg).count > 0
-            || (arg.contains("://") && !url_credential_values(arg).is_empty())
-        {
-            findings.push(format!("embedded credential in arg #{}", i + 1));
+    let mut seen = BTreeSet::new();
+    for credential in arg_credentials(&srv.args) {
+        if seen.insert(credential.index) {
+            findings.push(credential.label);
         }
     }
     findings
@@ -2217,7 +2391,7 @@ pub(crate) fn render_report(report: &AuditReport, color: bool, show_next_steps: 
         report.servers.iter().any(|s| {
             s.owner_controlled
                 && s.command.is_some()
-                && !s.app_bundled
+                && s.startable()
                 && s.source.starts_with(client)
         })
     };
@@ -2237,7 +2411,7 @@ pub(crate) fn render_report(report: &AuditReport, color: bool, show_next_steps: 
         let unprobed = report.servers.iter().any(|s| {
             s.owner_controlled
                 && s.command.is_some()
-                && !s.app_bundled
+                && s.startable()
                 && matches!(s.probe_status, ProbeStatus::Skipped { .. })
         });
         if unprobed {
@@ -2334,7 +2508,7 @@ fn first_server_to_scope(servers: &[ServerAudit]) -> Option<&ServerAudit> {
         .iter()
         .filter(|s| {
             s.command.is_some()
-                && !s.app_bundled
+                && s.startable()
                 && (s.owner_controlled || matches!(s.probe_status, ProbeStatus::Probed))
         })
         .max_by_key(|s| {
@@ -2573,6 +2747,104 @@ enabled = false
         assert_eq!(out.len(), 1);
         assert!(is_app_bundled(out[0].command.as_deref().unwrap()));
         assert!(!is_app_bundled("/usr/local/bin/github-mcp"));
+    }
+
+    #[test]
+    fn multi_line_toml_arrays_are_read_and_unreadable_args_mark_the_server() {
+        let toml = r#"
+[mcp_servers.db]
+command = "npx"
+args = [
+  "-y", # the package
+  "@example/db-mcp",
+  "--read-only",
+]
+
+[mcp_servers.odd]
+command = "run"
+args = ["a", 3]
+"#;
+        let parsed = parse_codex_mcp_toml(toml);
+        assert_eq!(
+            parsed["mcpServers"]["db"]["args"],
+            serde_json::json!(["-y", "@example/db-mcp", "--read-only"])
+        );
+        assert_eq!(parsed["mcpServers"]["odd"]["args_unreadable"], true);
+    }
+
+    #[test]
+    fn credentials_in_flags_and_urls_are_found_whole_and_in_parts() {
+        let args: Vec<String> = [
+            "--database-url",
+            "postgres://alice:opaque-pass-42@db/app",
+            "--url=https://h/mcp?api_token=opaque-key-123",
+            "--endpoint=https://h/mcp?key=opaque-service-key",
+            "https://ghp1234567890abcdefghij@api.example.com/mcp",
+            "https://git@github.com/org/repo",
+            "--password=abc123",
+        ]
+        .map(String::from)
+        .to_vec();
+        let found = extract_arg_and_url_secrets(&args, None);
+        for value in [
+            "postgres://alice:opaque-pass-42@db/app",
+            "opaque-pass-42",
+            "opaque-key-123",
+            "opaque-service-key",
+            "ghp1234567890abcdefghij",
+            "abc123",
+        ] {
+            assert!(found.iter().any(|f| f == value), "{value} in {found:?}");
+        }
+        assert!(!found.iter().any(|f| f == "git"), "{found:?}");
+        // A URL in a --flag=value is read as a value, not as the flag.
+        assert!(!found.iter().any(|f| f.starts_with("--")), "{found:?}");
+        let srv = DiscoveredServer {
+            name: "x".into(),
+            source: "test".into(),
+            config_path: PathBuf::from("/x"),
+            owner_controlled: true,
+            launch_dir: None,
+            command: Some("x".into()),
+            args,
+            env: BTreeMap::new(),
+            url: None,
+            headers: BTreeMap::new(),
+            unreadable: false,
+        };
+        let findings = analyze_credentials_and_args(&srv);
+        assert_eq!(findings.len(), 5, "{findings:?}");
+    }
+
+    #[test]
+    fn registry_tokens_and_plain_word_passwords_count_as_keys() {
+        assert!(is_secret_shell_env(
+            "CARGO_REGISTRY_TOKEN",
+            "cioAbCdEf0123456789xyz"
+        ));
+        assert!(!is_secret_shell_env("CARGO_HOME", "/Users/x/.cargo"));
+        assert!(is_secret_shell_env(
+            "PGPASSWORD",
+            "correcthorsebatterystaple"
+        ));
+        assert!(!is_secret_shell_env("PGPASSWORD", "${PGPASSWORD}"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_config_linked_from_inside_the_checkout_is_the_checkout_s() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let home = dir.path().join("home");
+        let checkout = dir.path().join("checkout");
+        std::fs::create_dir_all(home.join("x"))?;
+        std::fs::create_dir_all(checkout.join("nested"))?;
+        let target = dir.path().join("servers.json");
+        std::fs::write(&target, "{}")?;
+        let link = checkout.join("nested/servers.json");
+        std::os::unix::fs::symlink(&target, &link)?;
+        assert!(config_is_owner_controlled(&target, &checkout, &home));
+        assert!(!config_is_owner_controlled(&link, &checkout, &home));
+        Ok(())
     }
 
     #[tokio::test]

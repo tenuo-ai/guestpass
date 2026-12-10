@@ -919,6 +919,100 @@ assert "ok:get_issue" in out
 }
 
 #[test]
+fn tap_claude_runs_in_the_project_and_passes_sigterm_on_before_cleaning_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&project).unwrap();
+    let server_py = dir.path().join("fake_mcp.py");
+    write_fake_mcp_server(&server_py);
+    std::fs::write(
+        home.join(".claude.json"),
+        serde_json::to_string(&json!({
+            "mcpServers": {"github": {"command": "python3", "args": [server_py.to_str().unwrap()]}}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    // A stand-in Claude that waits until it is told to stop.
+    let seen = dir.path().join("seen.txt");
+    let fake_claude = dir.path().join("fake_claude.py");
+    std::fs::write(
+        &fake_claude,
+        format!(
+            r#"#!/usr/bin/env python3
+import os, signal, sys, time
+args = sys.argv[1:]
+cfg = args[args.index("--mcp-config") + 1]
+def stop(signum, frame):
+    with open({seen:?}, "w") as f:
+        f.write(os.getcwd() + "\n" + cfg + "\n" + str(signum))
+    sys.exit(0)
+signal.signal(signal.SIGTERM, stop)
+while True:
+    time.sleep(0.1)
+"#,
+            seen = seen.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut launcher = Command::new(GUESTPASS)
+        .args([
+            "tap",
+            "--claude",
+            "--dir",
+            project.to_str().unwrap(),
+            "--claude-bin",
+            fake_claude.to_str().unwrap(),
+        ])
+        .env("HOME", &home)
+        .current_dir(dir.path())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Once it says it is watching, Claude is running under it.
+    let mut stderr_pipe = std::io::BufReader::new(launcher.stderr.take().unwrap());
+    let mut stderr = String::new();
+    loop {
+        let mut line = String::new();
+        if std::io::BufRead::read_line(&mut stderr_pipe, &mut line).unwrap() == 0 {
+            break;
+        }
+        stderr.push_str(&line);
+        if line.contains("watching") {
+            break;
+        }
+    }
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    Command::new("kill")
+        .args(["-TERM", &launcher.id().to_string()])
+        .status()
+        .unwrap();
+    std::io::Read::read_to_string(&mut stderr_pipe, &mut stderr).unwrap();
+    assert!(launcher.wait().unwrap().success(), "{stderr}");
+    let seen = std::fs::read_to_string(&seen).unwrap_or_else(|e| panic!("{e}: {stderr}"));
+    let mut lines = seen.lines();
+    let ran_in = std::fs::canonicalize(lines.next().unwrap()).unwrap();
+    assert_eq!(ran_in, std::fs::canonicalize(&project).unwrap());
+    assert!(
+        !Path::new(lines.next().unwrap()).exists(),
+        "temporary config removed"
+    );
+    assert_eq!(lines.next(), Some("15"));
+    assert!(stderr.contains("tap --claude summary"), "{stderr}");
+    let leftovers: Vec<_> = std::fs::read_dir(home.join(".guestpass/tap"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with('.'))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+}
+
+#[test]
 fn tap_codex_wraps_own_servers_through_overrides_and_leaves_app_and_disabled_ones() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");

@@ -73,6 +73,11 @@ pub struct Tap {
     /// Do not print the generated `--upstreams` JSON on exit.
     #[arg(long)]
     pub no_policy: bool,
+    /// Set by `--claude` and `--codex` for each server they wrap: this tap
+    /// makes PATH.running when it starts and renames it to PATH once its
+    /// `--out` is written, so the launcher knows when to read it.
+    #[arg(long = "done-file", hide = true, value_name = "PATH")]
+    pub done_file: Option<PathBuf>,
     /// Command and arguments of the stdio MCP server to wrap (or extra args
     /// passed through to Claude Code or Codex with `--claude` or `--codex`).
     #[arg(
@@ -128,6 +133,9 @@ pub(crate) struct TapRecorder {
     pending_calls: HashMap<String, PendingCall>,
     /// Maps in-flight `tools/list` request id -> `is_first_page` (cursor absent).
     pending_list_ids: HashMap<String, bool>,
+    /// True while every page since the latest first page was read. A page
+    /// that could not be inspected breaks it until the next first page.
+    sequence_intact: bool,
     total_calls: usize,
     total_gated_calls: usize,
     total_secret_hits: u32,
@@ -146,6 +154,7 @@ impl TapRecorder {
             observed: BTreeMap::new(),
             pending_calls: HashMap::new(),
             pending_list_ids: HashMap::new(),
+            sequence_intact: false,
             total_calls: 0,
             total_gated_calls: 0,
             total_secret_hits: 0,
@@ -253,10 +262,7 @@ impl TapRecorder {
         }
         let msg: Value = serde_json::from_str(trimmed).ok()?;
         if msg.get("method").and_then(Value::as_str) == Some("notifications/tools/list_changed") {
-            self.exposed_tools.clear();
-            self.staged_catalog.clear();
-            self.catalog_complete = false;
-            self.catalog_incomplete = false;
+            self.forget_catalog(false);
             return None;
         }
         if !is_jsonrpc_response(&msg) {
@@ -273,6 +279,7 @@ impl TapRecorder {
             {
                 if is_first_page {
                     self.staged_catalog.clear();
+                    self.sequence_intact = true;
                 }
                 for t in tools {
                     let Some(name) = t.get("name").and_then(Value::as_str) else {
@@ -293,8 +300,9 @@ impl TapRecorder {
                     self.catalog_complete = false;
                     self.exposed_tools = self.staged_catalog.clone();
                 } else {
-                    self.catalog_incomplete = false;
-                    self.catalog_complete = true;
+                    // Complete only when every page from the first was read.
+                    self.catalog_complete = self.sequence_intact;
+                    self.catalog_incomplete = !self.sequence_intact;
                     self.exposed_tools = std::mem::take(&mut self.staged_catalog);
                 }
                 let gated_count = self.exposed_tools.values().filter(|&&ro| !ro).count();
@@ -378,6 +386,24 @@ impl TapRecorder {
         }
 
         None
+    }
+
+    /// Drops what the catalog said, including list requests still in flight,
+    /// so nothing read before can count as read-only again. `partial` marks
+    /// the catalog as not fully seen.
+    fn forget_catalog(&mut self, partial: bool) {
+        self.exposed_tools.clear();
+        self.staged_catalog.clear();
+        self.pending_list_ids.clear();
+        self.sequence_intact = false;
+        self.catalog_complete = false;
+        self.catalog_incomplete = partial;
+    }
+
+    /// A server line too large to inspect was passed on unread: it may have
+    /// been a catalog that changed, so the read-only evidence goes.
+    pub(crate) fn server_line_skipped(&mut self) {
+        self.forget_catalog(true);
     }
 
     /// Re-evaluates every confirmed observed tool against the latest catalog
@@ -607,14 +633,12 @@ struct WrappedClaudeServer {
     name: String,
     slug: String,
     log_path: PathBuf,
+    /// This session's own output, published to `published` at the end.
     out_path: PathBuf,
-    before_sig: Option<(u64, u64)>,
+    published: PathBuf,
+    /// The wrapped tap's marker: `.running` while it runs, plain when done.
+    done_file: PathBuf,
     server: DiscoveredServer,
-}
-
-fn file_sig(path: &Path) -> Option<(u64, u64)> {
-    let meta = std::fs::symlink_metadata(path).ok()?;
-    Some((meta.ino(), meta.len()))
 }
 
 fn ensure_guestpass_parent(path: &Path) -> Result<()> {
@@ -654,11 +678,13 @@ async fn run_claude_tap(args: Tap) -> Result<()> {
         mcp_servers.insert(name, val);
     }
 
+    let session = format!("{:016x}", rand::random::<u64>());
     let mut used_slugs = BTreeSet::new();
     let mut wrapped = Vec::with_capacity(stdio_servers.len());
     for (name, srv) in stdio_servers {
         let Some((w, tap_args)) = wrap_server(
             &tap_dir,
+            &session,
             &mut used_slugs,
             name.clone(),
             srv,
@@ -705,26 +731,28 @@ async fn run_claude_tap(args: Tap) -> Result<()> {
         "~/.claude.json is untouched; temporary MCP config will be removed on exit.",
     );
 
-    let status = Command::new(&args.claude_bin)
+    let mut child = Command::new(&args.claude_bin)
         .arg("--strict-mcp-config")
         .arg("--mcp-config")
         .arg(&tmp_cfg)
         .args(&args.command)
+        // The project whose servers were picked up is the one Claude opens.
+        .current_dir(&cwd)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
-        .status()
-        .await
+        .spawn()
         .with_context(|| {
             format!(
                 "could not start `{}` (is Claude Code installed and on PATH?)",
                 args.claude_bin.display()
             )
         })?;
+    let status = wait_for_client(&mut child).await?;
 
     drop(_guard);
 
-    summarize(&wrapped, &tap_dir, "--claude")?;
+    summarize(&wrapped, "--claude").await?;
 
     if !status.success() && status.code() != Some(130) {
         bail!("`{}` exited with {status}", args.claude_bin.display());
@@ -736,6 +764,7 @@ async fn run_claude_tap(args: Tap) -> Result<()> {
 /// scoped config under `tap_dir`. Returns the record and the tap arguments.
 fn wrap_server(
     tap_dir: &Path,
+    session: &str,
     used_slugs: &mut BTreeSet<String>,
     name: String,
     srv: DiscoveredServer,
@@ -750,8 +779,11 @@ fn wrap_server(
         n += 1;
     }
     let log_path = tap_dir.join(format!("{slug}.log"));
-    let out_path = tap_dir.join(format!("{slug}-scoped.json"));
-    let before_sig = file_sig(&out_path);
+    // Files of this session only: another session wrapping a server of the
+    // same name never reads or overwrites them.
+    let out_path = tap_dir.join(format!(".{slug}-{session}.json"));
+    let done_file = tap_dir.join(format!(".{slug}-{session}.done"));
+    let published = tap_dir.join(format!("{slug}-scoped.json"));
     let mut tap_args = vec![
         "tap".to_string(),
         "--name".to_string(),
@@ -760,6 +792,8 @@ fn wrap_server(
         log_path.to_string_lossy().to_string(),
         "--out".to_string(),
         out_path.to_string_lossy().to_string(),
+        "--done-file".to_string(),
+        done_file.to_string_lossy().to_string(),
     ];
     if show_server_stderr {
         tap_args.push("--show-server-stderr".to_string());
@@ -773,7 +807,8 @@ fn wrap_server(
             slug,
             log_path,
             out_path,
-            before_sig,
+            published,
+            done_file,
             server: srv,
         },
         tap_args,
@@ -804,15 +839,66 @@ fn print_watching(flag: &str, wrapped: &[WrappedClaudeServer], untouched: &str) 
 
 /// Adds each server's `env` and `cwd` to the scoped configs written during
 /// the session and prints what was made, with the next step.
-fn summarize(wrapped: &[WrappedClaudeServer], tap_dir: &Path, flag: &str) -> Result<()> {
+/// Waits for the client, staying alive through the terminal's Ctrl-C (the
+/// client gets it too, and decides what it means) and passing SIGTERM or
+/// SIGHUP on to it, so the summary and cleanup always run.
+async fn wait_for_client(child: &mut tokio::process::Child) -> Result<std::process::ExitStatus> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut hangup = signal(SignalKind::hangup())?;
+    let forward = |child: &tokio::process::Child, sig: rustix::process::Signal| {
+        if let Some(pid) = child
+            .id()
+            .and_then(|id| rustix::process::Pid::from_raw(id as i32))
+        {
+            let _ = rustix::process::kill_process(pid, sig);
+        }
+    };
+    loop {
+        tokio::select! {
+            status = child.wait() => return Ok(status?),
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => forward(child, rustix::process::Signal::TERM),
+            _ = hangup.recv() => forward(child, rustix::process::Signal::HUP),
+        }
+    }
+}
+
+/// The marker a wrapped tap holds while it runs.
+fn running_marker(done_file: &Path) -> PathBuf {
+    done_file.with_extension("running")
+}
+
+/// Waits a little for wrapped taps that are still writing, once their
+/// client has exited and closed their input.
+async fn wait_for_taps(wrapped: &[WrappedClaudeServer]) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline
+        && wrapped
+            .iter()
+            .any(|w| running_marker(&w.done_file).exists())
+    {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+async fn summarize(wrapped: &[WrappedClaudeServer], flag: &str) -> Result<()> {
+    wait_for_taps(wrapped).await;
+    let result = publish(wrapped, flag);
+    for w in wrapped {
+        for leftover in [&w.out_path, &w.done_file, &running_marker(&w.done_file)] {
+            let _ = std::fs::remove_file(leftover);
+        }
+    }
+    result
+}
+
+fn publish(wrapped: &[WrappedClaudeServer], flag: &str) -> Result<()> {
     let mut written_any = false;
     eprintln!();
     eprintln!("── guestpass tap {flag} summary ──");
     for w in wrapped {
-        let after_sig = file_sig(&w.out_path);
-        if after_sig.is_none() || after_sig == w.before_sig {
-            continue;
-        }
         let Ok(bytes) = std::fs::read(&w.out_path) else {
             continue;
         };
@@ -828,7 +914,11 @@ fn summarize(wrapped: &[WrappedClaudeServer], tap_dir: &Path, flag: &str) -> Res
             .and_then(|m| m.get_mut(&server_key))
             .and_then(Value::as_object_mut)
         {
-            if let Some(dir) = &w.server.launch_dir {
+            // The folder the server ran in, as the tap recorded it; the
+            // configured one only when none was recorded.
+            if !srv_obj.contains_key("cwd")
+                && let Some(dir) = &w.server.launch_dir
+            {
                 srv_obj.insert("cwd".into(), json!(dir));
             }
             if !w.server.env.is_empty() {
@@ -854,7 +944,7 @@ fn summarize(wrapped: &[WrappedClaudeServer], tap_dir: &Path, flag: &str) -> Res
         }
         let mut enriched = serde_json::to_vec_pretty(&policy)?;
         enriched.push(b'\n');
-        write_private_atomic(&w.out_path, &enriched)?;
+        write_private_atomic(&w.published, &enriched)?;
 
         written_any = true;
         let display_out = format!("~/.guestpass/tap/{}-scoped.json", w.slug);
@@ -882,11 +972,8 @@ fn summarize(wrapped: &[WrappedClaudeServer], tap_dir: &Path, flag: &str) -> Res
     }
     if !written_any {
         eprintln!("No MCP tool calls were observed during this session.");
-        if let Some(first) = wrapped.first() {
-            eprintln!(
-                "Logs: {}",
-                first.log_path.parent().unwrap_or(tap_dir).display()
-            );
+        if let Some(dir) = wrapped.first().and_then(|w| w.log_path.parent()) {
+            eprintln!("Logs: {}", dir.display());
         }
     }
 
@@ -901,12 +988,17 @@ fn toml_value(value: &Value) -> String {
 
 async fn run_codex_tap(args: Tap) -> Result<()> {
     let home = super::trust::home_dir()?;
-    let (servers, _) = discover_codex_servers(&home)?;
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let (servers, _) = discover_codex_servers(&home, &cwd)?;
     let mut skipped = Vec::new();
     let stdio: Vec<DiscoveredServer> = servers
         .into_iter()
         .filter(|s| match s.command.as_deref() {
             Some(cmd) if is_app_bundled(cmd) => false,
+            Some(_) if s.unreadable => {
+                skipped.push(s.name.clone());
+                false
+            }
             Some(_) if !codex_key_ok(&s.name) => {
                 skipped.push(s.name.clone());
                 false
@@ -929,10 +1021,12 @@ async fn run_codex_tap(args: Tap) -> Result<()> {
     let mut used_slugs = BTreeSet::new();
     let mut wrapped = Vec::with_capacity(stdio.len());
     let mut overrides = Vec::new();
+    let session = format!("{:016x}", rand::random::<u64>());
     for srv in stdio {
         let name = srv.name.clone();
         let Some((w, tap_args)) = wrap_server(
             &tap_dir,
+            &session,
             &mut used_slugs,
             name.clone(),
             srv,
@@ -957,19 +1051,18 @@ async fn run_codex_tap(args: Tap) -> Result<()> {
     );
     if !skipped.is_empty() {
         eprintln!(
-            "  Not watched (names Codex cannot override with -c): {}",
+            "  Not watched (a name Codex cannot override with -c, or arguments that could not be read): {}",
             skipped.join(", ")
         );
     }
 
-    let status = Command::new(&args.codex_bin)
+    let mut child = Command::new(&args.codex_bin)
         .args(&overrides)
         .args(&args.command)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
-        .status()
-        .await
+        .spawn()
         .with_context(|| {
             format!(
                 "could not start `{}` (is Codex installed and on PATH?)",
@@ -977,7 +1070,8 @@ async fn run_codex_tap(args: Tap) -> Result<()> {
             )
         })?;
 
-    summarize(&wrapped, &tap_dir, "--codex")?;
+    let status = wait_for_client(&mut child).await?;
+    summarize(&wrapped, "--codex").await?;
     if !status.success() && status.code() != Some(130) {
         bail!("`{}` exited with {status}", args.codex_bin.display());
     }
@@ -1006,6 +1100,9 @@ pub async fn run(args: Tap) -> Result<()> {
         Some(path) => Some(open_private_log(path)?),
         None => None,
     };
+    if let Some(done) = &args.done_file {
+        write_private_atomic(&running_marker(done), b"")?;
+    }
 
     let stderr_color = use_color(std::io::stderr().is_terminal());
     let (log_tx, mut log_rx) = mpsc::channel::<LogLine>(LOG_QUEUE_CAPACITY);
@@ -1141,6 +1238,9 @@ pub async fn run(args: Tap) -> Result<()> {
                 .await
                 .context("failed reading wrapped MCP server stdout")?;
             if n == 0 {
+                if oversized && let Ok(mut recorder) = rec_out.lock() {
+                    recorder.server_line_skipped();
+                }
                 if !oversized && !inspect_buf.is_empty() {
                     let log_line = std::str::from_utf8(&inspect_buf)
                         .ok()
@@ -1243,6 +1343,10 @@ pub async fn run(args: Tap) -> Result<()> {
     } else {
         Ok(())
     };
+    // Written, or nothing to write: the launcher may read it now.
+    if let Some(done) = &args.done_file {
+        let _ = std::fs::rename(running_marker(done), done);
+    }
 
     let dropped = dropped_logs.load(Ordering::Relaxed);
     let summary = {
@@ -1299,7 +1403,14 @@ fn feed_inspect_chunk(
     for (idx, &b) in slice.iter().enumerate() {
         if b == b'\n' {
             let part = &slice[start..idx];
-            if !*oversized && inspect_buf.len() + part.len() <= MAX_INSPECT_LINE_BYTES {
+            let fits = !*oversized && inspect_buf.len() + part.len() <= MAX_INSPECT_LINE_BYTES;
+            if !fits
+                && !from_client
+                && let Ok(mut guard) = recorder.lock()
+            {
+                guard.server_line_skipped();
+            }
+            if fits {
                 inspect_buf.extend_from_slice(part);
                 let log_line = std::str::from_utf8(inspect_buf).ok().and_then(|text| {
                     let mut guard = recorder.lock().ok()?;
@@ -1457,4 +1568,109 @@ fn utc_hms() -> String {
     let m = (day_secs % 3600) / 60;
     let s = day_secs % 60;
     format!("{h:02}:{m:02}:{s:02}Z")
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    fn recorder() -> TapRecorder {
+        TapRecorder::new("srv".into(), "srv".into(), vec![])
+    }
+
+    fn list(rec: &mut TapRecorder, id: u32, cursor: Option<&str>) {
+        let params = match cursor {
+            Some(c) => json!({"cursor": c}),
+            None => json!({}),
+        };
+        rec.on_client_line(
+            &json!({"jsonrpc":"2.0","id":id,"method":"tools/list","params":params}).to_string(),
+        );
+    }
+
+    fn page(rec: &mut TapRecorder, id: u32, tools: &[(&str, bool)], next: Option<&str>) {
+        let tools: Vec<Value> = tools
+            .iter()
+            .map(|(name, ro)| json!({"name": name, "annotations": {"readOnlyHint": ro}}))
+            .collect();
+        let mut result = json!({"tools": tools});
+        if let Some(n) = next {
+            result["nextCursor"] = json!(n);
+        }
+        rec.on_server_line(&json!({"jsonrpc":"2.0","id":id,"result":result}).to_string());
+    }
+
+    fn call(rec: &mut TapRecorder, id: u32, tool: &str) {
+        rec.on_client_line(
+            &json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":tool,"arguments":{}}})
+                .to_string(),
+        );
+        rec.on_server_line(
+            &json!({"jsonrpc":"2.0","id":id,"result":{"content":[],"isError":false}}).to_string(),
+        );
+    }
+
+    fn policy(rec: &TapRecorder) -> (Value, Value) {
+        let p = rec.generated_policy().unwrap();
+        let srv = &p["mcpServers"]["srv"];
+        (
+            srv["tools"].clone(),
+            srv.get("ask").cloned().unwrap_or(json!([])),
+        )
+    }
+
+    #[test]
+    fn a_list_answered_after_list_changed_does_not_restore_read_only() {
+        let mut rec = recorder();
+        list(&mut rec, 1, None);
+        rec.on_server_line(
+            &json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}).to_string(),
+        );
+        // The answer to the request made before the change.
+        page(&mut rec, 1, &[("write", true)], None);
+        call(&mut rec, 2, "write");
+        assert_eq!(policy(&rec).1, json!(["write"]));
+    }
+
+    #[test]
+    fn a_final_page_without_the_first_does_not_complete_the_catalog() {
+        let mut rec = recorder();
+        list(&mut rec, 1, None);
+        // The first page was too large to read.
+        rec.server_line_skipped();
+        list(&mut rec, 2, Some("p2"));
+        page(&mut rec, 2, &[("read", true)], None);
+        call(&mut rec, 3, "delete");
+        let (tools, ask) = policy(&rec);
+        assert_eq!(tools, json!(["delete"]));
+        assert_eq!(ask, json!(["delete"]));
+    }
+
+    #[test]
+    fn a_skipped_server_line_drops_read_only_evidence() {
+        let mut rec = recorder();
+        list(&mut rec, 1, None);
+        page(&mut rec, 1, &[("lookup", true)], None);
+        call(&mut rec, 2, "lookup");
+        assert_eq!(policy(&rec).1, json!([]));
+        // A refreshed catalog too large to inspect may have changed it.
+        rec.server_line_skipped();
+        assert_eq!(policy(&rec).1, json!(["lookup"]));
+    }
+
+    #[test]
+    fn whole_pages_from_the_first_complete_the_catalog() {
+        let mut rec = recorder();
+        list(&mut rec, 1, None);
+        page(&mut rec, 1, &[("a", true)], Some("p2"));
+        list(&mut rec, 2, Some("p2"));
+        page(&mut rec, 2, &[("b", false)], None);
+        call(&mut rec, 3, "a");
+        call(&mut rec, 4, "b");
+        call(&mut rec, 5, "gone");
+        let (tools, ask) = policy(&rec);
+        assert_eq!(tools, json!(["a", "b"]));
+        assert_eq!(ask, json!(["b"]));
+    }
 }

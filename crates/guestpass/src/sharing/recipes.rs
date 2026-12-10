@@ -1098,10 +1098,11 @@ fn kubernetes(home: &Path, args: &NewArgs, answers: &mut Answers) -> Result<Plan
         "no" | "n" => false,
         other => bail!("logs takes yes or no, not \"{other}\""),
     };
-    let shown = format!("~/.guestpass/k8s/{namespace}-token");
-    let saved = home
-        .join(".guestpass/k8s")
-        .join(format!("{namespace}-token"));
+    // One token file for each preset, beside its CA: two clusters with the
+    // same namespace never share one.
+    let preset = args.name.trim();
+    let shown = format!("~/.guestpass/k8s/{preset}-token");
+    let saved = home.join(".guestpass/k8s").join(format!("{preset}-token"));
     let default = saved
         .is_file()
         .then(|| saved.to_string_lossy().into_owned());
@@ -1661,8 +1662,8 @@ mod tests {
         for part in [
             "kubectl -n staging create serviceaccount guestpass-diagnostics",
             "--serviceaccount=staging:guestpass-diagnostics",
-            "create token guestpass-diagnostics --duration=24h > ~/.guestpass/k8s/staging-token",
-            "--set token-file=~/.guestpass/k8s/staging-token",
+            "create token guestpass-diagnostics --duration=24h > ~/.guestpass/k8s/k-token",
+            "--set token-file=~/.guestpass/k8s/k-token",
         ] {
             assert!(error.contains(part), "{part}\n{error}");
         }
@@ -1671,7 +1672,7 @@ mod tests {
 
         // With the token where the steps put it, the rest comes from the
         // context, and the CA is saved only once the review is accepted.
-        let token = home.join(".guestpass/k8s/staging-token");
+        let token = home.join(".guestpass/k8s/k-token");
         std::fs::create_dir_all(token.parent().unwrap()).unwrap();
         for private in [home.join(".guestpass"), home.join(".guestpass/k8s")] {
             std::fs::set_permissions(private, std::fs::Permissions::from_mode(0o700)).unwrap();

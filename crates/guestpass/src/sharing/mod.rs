@@ -1724,7 +1724,7 @@ async fn expose_session_once(
             "no project config files found to offer; pass --read <file>, -- <command>, --github or --upstreams <file>"
         );
     }
-    if !upstreams.held_secrets.is_empty() {
+    if !upstreams.held_secrets.is_empty() || !upstreams.explicit_secrets.is_empty() {
         let loaded = guestpass_tools::secrets::SecretValues::load(
             &tools.project_root,
             &tools.home,
@@ -1738,6 +1738,11 @@ async fn expose_session_once(
         );
         ensure!(loaded.notes.is_empty(), "secret scan incomplete");
         tools.secrets = Arc::new(loaded.values);
+        for value in &upstreams.explicit_secrets {
+            Arc::make_mut(&mut tools.secrets)
+                .register_explicit("upstream credential", value)
+                .map_err(anyhow::Error::msg)?;
+        }
         if let Some(grant) = &tools.host_grant {
             grant
                 .register(Arc::make_mut(&mut tools.secrets))
