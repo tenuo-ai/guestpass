@@ -416,6 +416,20 @@ fn describe(item: &Item) -> Value {
             out["timeout_s"] = json!(timeout_s);
             out["network"] = json!(network);
         }
+        Target::Remote {
+            name,
+            host,
+            argv,
+            sudo,
+            timeout_s,
+            ..
+        } => {
+            out["name"] = json!(name);
+            out["host"] = json!(host.alias);
+            out["argv"] = json!(argv);
+            out["sudo"] = json!(sudo);
+            out["timeout_s"] = json!(timeout_s);
+        }
     }
     out
 }

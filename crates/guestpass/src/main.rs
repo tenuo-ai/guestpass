@@ -132,6 +132,9 @@ enum Command {
     Join(sharing::pair::Join),
     /// Manage saved sharing presets in `~/.guestpass/presets.json`.
     Preset(sharing::presets::PresetCmd),
+    /// List built-in recipes: starting points for a preset, such as
+    /// checking and fixing your servers. Make one with `guestpass preset new NAME --from ID`.
+    Recipe(sharing::recipes::RecipeCmd),
     /// Try both sides of a session on a sample project. Nothing is sent.
     ///
     /// Makes a small project whose build fails and opens the dashboard.
@@ -395,6 +398,7 @@ async fn cli_main() -> ExitCode {
         Some(Command::Pair(args)) => sharing::pair::run_pair(args).await,
         Some(Command::Join(args)) => sharing::pair::run_join(args).await,
         Some(Command::Preset(args)) => sharing::presets::run(args),
+        Some(Command::Recipe(args)) => sharing::recipes::run(args),
         Some(Command::Identity(args)) => sharing::identity(args),
         Some(Command::Request(args)) => sharing::request(args).await,
         Some(Command::Standby(args)) => sharing::standby::run(args).await,

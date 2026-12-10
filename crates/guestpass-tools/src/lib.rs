@@ -12,6 +12,7 @@ mod git_view;
 pub mod host_grant;
 mod leak_rules;
 pub mod redact;
+pub mod remote;
 pub mod run;
 pub mod secrets;
 
@@ -124,6 +125,8 @@ pub enum ToolError {
     TooLarge(String),
     #[error(transparent)]
     Run(#[from] RunError),
+    #[error(transparent)]
+    Remote(#[from] remote::RemoteError),
     #[error("{0}")]
     Io(#[from] std::io::Error),
 }
@@ -344,6 +347,7 @@ pub async fn execute(target: &Target, ctx: &RunContext) -> Result<ToolOutput, To
             let out = run(target, ctx).await?;
             Ok(format_run_output(out, ctx))
         }
+        Target::Remote { .. } => Ok(remote::run_remote(target, &serde_json::json!({}), ctx).await?),
     }
 }
 
@@ -353,6 +357,9 @@ pub async fn execute_run_with_args(
     arguments: &serde_json::Value,
     ctx: &RunContext,
 ) -> Result<ToolOutput, ToolError> {
+    if matches!(target, Target::Remote { .. }) {
+        return Ok(remote::run_remote(target, arguments, ctx).await?);
+    }
     let out = run_with_args(target, arguments, ctx).await?;
     Ok(format_run_output(out, ctx))
 }

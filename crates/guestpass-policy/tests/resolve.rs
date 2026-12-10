@@ -69,6 +69,7 @@ fn paths(targets: &[Target]) -> Vec<String> {
             }
             Target::Run { argv, .. } => argv.join(" "),
             Target::Mcp { .. } => panic!("legacy policies must not create upstream tools"),
+            Target::Remote { .. } => panic!("policies must not create server commands"),
             Target::EnvInfo => "env_info".into(),
         })
         .collect()

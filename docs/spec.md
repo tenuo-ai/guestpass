@@ -407,6 +407,7 @@ The tools are fixed and implemented in the binary. Every call names an item by I
 | `read_file` | `read` | The contents of one file, after redaction (§9.3), up to the item's size limit. |
 | `stat` | `stat` | Type, size and symlink target of one path. The home directory is shown as `~`; targets outside the project are shown but not readable. |
 | `run` | `run` | One exact command line, in the sandbox (§9.4), with the item's timeout and network mode. |
+| `run` | `remote` | One exact command line on a server the owner names, run with the owner's own `ssh`. The item pins the server's host key, the command and whether it runs under `sudo -n`. Never offered by a published policy; see [servers](servers.md). |
 | `get_output` | (created by `run`) | The captured, redacted output of a run started by the same claimant. |
 | `propose_patch` | (Flow B only) | Stores a diff for the sharer; never applied by the helper. |
 | `request_item` | — | Asks for an item not in the manifest; handled by §8.4. |

@@ -18,7 +18,7 @@ GRANT SELECT ON ALL TABLES IN SCHEMA public TO guestpass_reader;
 
 Put the same password in a file outside the shared project, readable only by you: `install -m 600 /dev/null ~/.db-password`, then paste the password into it on one line. It must be UTF-8, contain 1–16384 bytes after removing one trailing LF or CRLF, and have no hard links. Its final path must not be a symlink. The connector reads a snapshot at startup; restart it after rotating the password.
 
-Configure the connector as an upstream MCP server:
+To have guestpass write the configuration and a preset for you, run `guestpass preset new db --from postgres-readonly` and answer its questions, then start it with `guestpass expose --preset db`. Every query waits for your approval. Or configure the connector as an upstream MCP server yourself:
 
 ```json
 {

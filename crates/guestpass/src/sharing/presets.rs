@@ -8,7 +8,7 @@ use super::trust;
 use anyhow::{Result, bail, ensure};
 use clap::{Args, Subcommand};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -34,6 +34,9 @@ pub struct PresetSpec {
     pub env_info: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub runs: Vec<String>,
+    /// Commands on servers, run with the owner's own ssh.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub servers: Vec<super::servers::ServerCommand>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub command: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -64,6 +67,17 @@ pub struct PresetSpec {
     pub telegram: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seconds: Option<u64>,
+    /// The built-in recipe this preset was made from, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<RecipeRef>,
+}
+
+/// Which recipe, and which version of it, wrote a preset.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecipeRef {
+    pub recipe: String,
+    pub version: u32,
 }
 
 impl PresetSpec {
@@ -83,6 +97,15 @@ impl PresetSpec {
         }
         if !self.runs.is_empty() {
             parts.push(format!("{} run-json command(s)", self.runs.len()));
+        }
+        if !self.servers.is_empty() {
+            let mut hosts: Vec<&str> = self.servers.iter().map(|c| c.host.as_str()).collect();
+            hosts.dedup();
+            parts.push(format!(
+                "{} server command(s) on {}",
+                self.servers.len(),
+                hosts.join(", ")
+            ));
         }
         if !self.command.is_empty() {
             parts.push(format!("command: {}", self.command.join(" ")));
@@ -117,6 +140,9 @@ impl PresetSpec {
         if self.telegram {
             parts.push("telegram".into());
         }
+        if let Some(from) = &self.from {
+            parts.push(format!("from recipe {}@{}", from.recipe, from.version));
+        }
         if parts.is_empty() {
             "(empty)".into()
         } else {
@@ -132,6 +158,11 @@ struct PresetStore {
     projects: BTreeMap<String, PresetSpec>,
     #[serde(default)]
     named: BTreeMap<String, PresetSpec>,
+    /// The upstreams files recipes wrote. Only these are ever removed,
+    /// and only once no preset uses them: a file you wrote yourself and
+    /// saved a preset with is never removed, wherever it is.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    recipe_files: BTreeSet<PathBuf>,
 }
 
 impl Default for PresetStore {
@@ -140,6 +171,7 @@ impl Default for PresetStore {
             version: PRESETS_VERSION,
             projects: BTreeMap::new(),
             named: BTreeMap::new(),
+            recipe_files: BTreeSet::new(),
         }
     }
 }
@@ -164,6 +196,12 @@ enum PresetSubcommand {
         /// Optional preset name or project path. Defaults to the current directory.
         name: Option<String>,
     },
+    /// Make a named preset from a built-in recipe (see `guestpass recipe list`).
+    ///
+    /// Asks the recipe's questions, shows what the preset will offer, and
+    /// saves it. Answer questions ahead with --set, for example
+    /// `--set servers=web1 --set units.web1=api.service`.
+    New(super::recipes::NewArgs),
 }
 
 pub fn run(args: PresetCmd) -> Result<()> {
@@ -193,6 +231,7 @@ pub fn run(args: PresetCmd) -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&spec)?);
             Ok(())
         }
+        PresetSubcommand::New(args) => super::recipes::new_preset(&home, &cwd, args),
         PresetSubcommand::Remove { name } => {
             let removed = remove_for_cli(&home, &cwd, name.as_deref())?;
             ensure!(removed, "no matching saved preset found");
@@ -332,18 +371,54 @@ fn save_store(home: &Path, store: &PresetStore) -> Result<()> {
     Ok(())
 }
 
-fn change_store<T>(
+/// Changes the store under its lock. The change may leave recipe files
+/// that no preset uses any more. Those named are removed once the store is saved,
+/// under the same lock, if still no preset uses them then.
+fn change_store_dropping<T>(
     home: &Path,
-    mutate: impl FnOnce(&mut PresetStore) -> Result<(T, bool)>,
+    mutate: impl FnOnce(&mut PresetStore) -> Result<(T, bool, Vec<PathBuf>)>,
 ) -> Result<T> {
     let dir = trust::store_dir(home)?;
     let _lock = PresetLock::take(dir.join("presets.lock"))?;
     let mut store = load(home)?;
-    let (result, changed) = mutate(&mut store)?;
+    let (result, changed, dropped) = mutate(&mut store)?;
     if changed {
+        let gone: Vec<PathBuf> = dropped
+            .into_iter()
+            .filter(|path| store.recipe_files.contains(path) && !used(&store, path))
+            .collect();
+        for path in &gone {
+            store.recipe_files.remove(path);
+        }
         save_store(home, &store)?;
+        for path in gone {
+            let _ = std::fs::remove_file(path);
+        }
     }
     Ok(result)
+}
+
+/// Whether `path` is in the folder recipes write their files to.
+fn recipe_owned(home: &Path, path: &Path) -> bool {
+    path.parent() == Some(home.join(".guestpass").join("upstreams").as_path())
+}
+
+/// Whether any saved preset names `path` as its upstreams.
+fn used(store: &PresetStore, path: &Path) -> bool {
+    store
+        .named
+        .values()
+        .chain(store.projects.values())
+        .any(|spec| spec.upstreams.as_deref() == Some(path))
+}
+
+/// The upstreams file `spec` named, as one that may be dropped: it goes
+/// only if it is in the recipes' own folder and no preset uses it any
+/// more, whichever preset, a recipe's or a copy of one, named it last.
+fn dropped_file(spec: Option<&PresetSpec>) -> Vec<PathBuf> {
+    spec.and_then(|spec| spec.upstreams.clone())
+        .into_iter()
+        .collect()
 }
 
 pub(super) fn save_preset(
@@ -352,28 +427,64 @@ pub(super) fn save_preset(
     name: Option<&str>,
     spec: PresetSpec,
 ) -> Result<String> {
-    change_store(home, |store| {
+    save_preset_as(home, project, name, spec, true)
+}
+
+/// As [`save_preset`]; without `replace`, a named preset that exists by
+/// then, saved by another process meanwhile, is kept and this one is not
+/// saved. Checked under the store's lock.
+pub(super) fn save_preset_as(
+    home: &Path,
+    project: &Path,
+    name: Option<&str>,
+    spec: PresetSpec,
+    replace: bool,
+) -> Result<String> {
+    change_store_dropping(home, |store| {
+        // A recipe file another command removed while this preset was
+        // being made is not saved as its configuration.
+        if let Some(path) = spec.upstreams.as_deref() {
+            ensure!(
+                !recipe_owned(home, path) || path.is_file(),
+                "{} was removed while this preset was being saved: make the preset again",
+                path.display()
+            );
+            // A preset a recipe makes names the file it just wrote.
+            if spec.from.is_some() && recipe_owned(home, path) {
+                store.recipe_files.insert(path.to_path_buf());
+            }
+        }
         let total = store.projects.len() + store.named.len();
         let label = match name.filter(|s| !s.trim().is_empty()) {
             Some(n) => {
                 let key = validate_preset_name(n)?;
+                ensure!(
+                    replace || !store.named.contains_key(&key),
+                    "a preset named \"{key}\" exists; choose another name or add --replace"
+                );
                 if !store.named.contains_key(&key) && total >= MAX_PRESETS {
                     bail!("too many saved presets (limit {MAX_PRESETS})");
                 }
-                store.named.insert(key.clone(), spec);
-                format!("@{key}")
+                let dropped = dropped_file(store.named.insert(key.clone(), spec).as_ref());
+                (format!("@{key}"), dropped)
             }
             None => {
                 let key = project_key(project)?;
                 if !store.projects.contains_key(&key) && total >= MAX_PRESETS {
                     bail!("too many saved presets (limit {MAX_PRESETS})");
                 }
-                store.projects.insert(key.clone(), spec);
-                key
+                let dropped = dropped_file(store.projects.insert(key.clone(), spec).as_ref());
+                (key, dropped)
             }
         };
-        Ok((label, true))
+        Ok((label.0, true, label.1))
     })
+}
+
+/// Whether a named preset exists, for commands that would replace it.
+pub(super) fn named_exists(home: &Path, name: &str) -> Result<bool> {
+    let key = validate_preset_name(name)?;
+    Ok(load(home)?.named.contains_key(&key))
 }
 
 pub(super) fn load_preset(
@@ -425,21 +536,26 @@ fn resolve_for_cli(home: &Path, cwd: &Path, arg: Option<&str>) -> Result<(String
 }
 
 fn remove_for_cli(home: &Path, cwd: &Path, arg: Option<&str>) -> Result<bool> {
-    change_store(home, |store| {
+    // The file a recipe wrote for a removed preset goes with it, unless
+    // another preset uses it too.
+    change_store_dropping(home, |store| {
         let removed = if let Some(raw) = arg {
             let trimmed = raw.trim().strip_prefix('@').unwrap_or(raw.trim());
-            if store.named.remove(trimmed).is_some() || store.projects.remove(raw).is_some() {
-                true
-            } else if let Ok(key) = project_key(Path::new(raw)) {
-                store.projects.remove(&key).is_some()
-            } else {
-                false
+            match store.named.remove(trimmed) {
+                Some(spec) => Some(spec),
+                None => match store.projects.remove(raw) {
+                    Some(spec) => Some(spec),
+                    None => project_key(Path::new(raw))
+                        .ok()
+                        .and_then(|key| store.projects.remove(&key)),
+                },
             }
         } else {
             let key = project_key(cwd)?;
-            store.projects.remove(&key).is_some()
+            store.projects.remove(&key)
         };
-        Ok((removed, removed))
+        let dropped = dropped_file(removed.as_ref());
+        Ok((removed.is_some(), removed.is_some(), dropped))
     })
 }
 
@@ -447,6 +563,63 @@ fn remove_for_cli(home: &Path, cwd: &Path, arg: Option<&str>) -> Result<bool> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recipe_file_goes_when_no_preset_uses_it() {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".guestpass").join("upstreams");
+        std::fs::create_dir_all(&dir).unwrap();
+        let own = dir.join("db-abc.json");
+        let elsewhere = home.path().join("mine.json");
+        std::fs::write(&own, "{}").unwrap();
+        std::fs::write(&elsewhere, "{}").unwrap();
+        let spec = |upstreams: &Path| PresetSpec {
+            upstreams: Some(upstreams.to_path_buf()),
+            from: Some(RecipeRef {
+                recipe: "postgres-readonly".into(),
+                version: 1,
+            }),
+            ..Default::default()
+        };
+        let save = |name: &str, upstreams: &Path| {
+            save_preset(home.path(), project.path(), Some(name), spec(upstreams)).unwrap();
+        };
+        let remove = |name: &str| remove_for_cli(home.path(), project.path(), Some(name)).unwrap();
+        // Two presets use it, the second a copy as `expose --save` makes,
+        // with no recipe named: removing one keeps it, both drops it.
+        save("db", &own);
+        let copy = PresetSpec {
+            upstreams: Some(own.clone()),
+            ..Default::default()
+        };
+        save_preset(home.path(), project.path(), Some("copy"), copy).unwrap();
+        assert!(remove("db"));
+        assert!(own.exists());
+        assert!(remove("copy"));
+        assert!(!own.exists());
+        // A copy that names a recipe file removed meanwhile is not saved.
+        let gone = PresetSpec {
+            upstreams: Some(own.clone()),
+            ..Default::default()
+        };
+        assert!(save_preset(home.path(), project.path(), Some("late"), gone).is_err());
+        // A file outside the recipes' folder is never removed.
+        save("hand", &elsewhere);
+        assert!(remove("hand"));
+        assert!(elsewhere.exists());
+        // Nor is one you wrote yourself in that folder and saved a preset
+        // with: no recipe wrote it.
+        let manual = dir.join("manual.json");
+        std::fs::write(&manual, "{}").unwrap();
+        let mine = PresetSpec {
+            upstreams: Some(manual.clone()),
+            ..Default::default()
+        };
+        save_preset(home.path(), project.path(), Some("manual"), mine).unwrap();
+        assert!(remove("manual"));
+        assert!(manual.exists());
+    }
 
     #[test]
     fn deleted_project_can_be_shown_and_removed_by_stored_key() {
@@ -487,6 +660,8 @@ mod tests {
         assert_eq!(loaded, spec);
 
         let named_label = save_preset(&home, &project, Some("ci-local"), spec.clone()).unwrap();
+        // Without replacing, a name taken meanwhile is kept.
+        assert!(save_preset_as(&home, &project, Some("ci-local"), spec.clone(), false).is_err());
         assert_eq!(named_label, "@ci-local");
         let (_, loaded_named) = load_preset(&home, &project, Some("ci-local")).unwrap();
         assert_eq!(loaded_named, spec);
