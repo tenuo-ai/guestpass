@@ -453,6 +453,7 @@ print('Installed',file=sys.stderr,flush=True)
         check(cancelTransition.isWaitingToPair, "stop-and-pair waits for shutdown")
         cancelTransition.useDirectPairing.toggle()
         cancelTransition.startPairing()
+        cancelTransition.pairDockerContainer(LocalDockerContainer(name: "box", image: "test", status: "running"))
         check(cancelTransition.isWaitingToPair, "mode restart cannot bypass pending shutdown")
         cancelTransition.cancelPairing()
         let retryHost = root.appendingPathComponent("retry-host.sh")
@@ -468,6 +469,25 @@ print('Installed',file=sys.stderr,flush=True)
         try await waitUntil { if case .error = retryApp.pairState { return true }; return false }
         check(try String(contentsOf: retryArgs, encoding: .utf8).components(separatedBy: "--direct").count == 3, "both Docker attempts force direct pairing")
         retryApp.cancelPairing()
+
+        let lateHost = root.appendingPathComponent("late-pair-host.py")
+        try #"""
+#!/usr/bin/env python3
+import sys,time
+print('guestpass join pair:'+'a'*64+':123-456',file=sys.stderr,flush=True)
+time.sleep(.5)
+print('Pairing request from: box\nGuest key: key\nConfirm code: one-two-three',file=sys.stderr,flush=True)
+time.sleep(2)
+"""#.write(to: lateHost, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: lateHost.path)
+        let failedDocker = GuestpassController(homeURL: root, loadSystemState: false, dockerCommand: ["/usr/bin/false"])
+        failedDocker.binaryPath = lateHost.path
+        failedDocker.startPairing(dockerTarget: "box", forceDirect: true)
+        try await waitUntil { if case .error = failedDocker.pairState { return true }; return false }
+        try await Task.sleep(nanoseconds: 700_000_000)
+        check(!failedDocker.canConfirmPairing, "failed Docker join cannot enable host trust")
+        check({ if case .error = failedDocker.pairState { return true }; return false }(), "late host output cannot replace Docker failure")
+        failedDocker.cancelPairing()
 
         print("macOS regression tests passed")
     }
