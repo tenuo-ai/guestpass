@@ -390,14 +390,6 @@ pub(crate) async fn run_audit(args: &Audit, home: &Path, cwd: &Path) -> Result<A
                     },
                     Vec::new(),
                 )
-            } else if !srv.owner_controlled && !probe_project {
-                (
-                    ProbeStatus::Skipped {
-                        reason: "checkout config (pass --probe --probe-project to inspect tools)"
-                            .into(),
-                    },
-                    Vec::new(),
-                )
             } else if !should_probe {
                 let reason = if srv.command.is_some() {
                     "not started (pass --probe to inspect tools)"
@@ -407,6 +399,14 @@ pub(crate) async fn run_audit(args: &Audit, home: &Path, cwd: &Path) -> Result<A
                 (
                     ProbeStatus::Skipped {
                         reason: reason.into(),
+                    },
+                    Vec::new(),
+                )
+            } else if srv.command.is_some() && !srv.owner_controlled && !probe_project {
+                (
+                    ProbeStatus::Skipped {
+                        reason: "checkout config (pass --probe --probe-project to inspect tools)"
+                            .into(),
                     },
                     Vec::new(),
                 )
@@ -634,16 +634,18 @@ pub(super) fn discover_codex_servers(
     cwd: &Path,
 ) -> Result<(Vec<DiscoveredServer>, PathBuf)> {
     let path = home.join(".codex/config.toml");
-    if path.exists() {
-        ensure!(
-            config_is_owner_controlled(&path, cwd, home),
-            "~/.codex/config.toml is not yours, or it is inside {}: its servers are not started from here",
-            cwd.display()
+    if std::fs::symlink_metadata(&path).is_err() {
+        bail!(
+            "no ~/.codex/config.toml found; add a stdio MCP server to Codex first, or run `guestpass tap -- <server-cmd>`"
         );
     }
-    let bytes = read_bounded_file(&path, false).with_context(|| {
-        "no ~/.codex/config.toml found; add a stdio MCP server to Codex first, or run `guestpass tap -- <server-cmd>`"
-    })?;
+    ensure!(
+        config_is_owner_controlled(&path, cwd, home),
+        "~/.codex/config.toml is not yours, or it is inside {}: its servers are not started from here",
+        cwd.display()
+    );
+    let bytes = read_bounded_file(&path, false)
+        .with_context(|| format!("could not read {}", path.display()))?;
     let text = std::str::from_utf8(&bytes)
         .with_context(|| format!("invalid UTF-8 in {}", path.display()))?;
     let doc =
@@ -1532,7 +1534,7 @@ fn arg_credentials(args: &[String]) -> Vec<ArgCredential> {
                     if !values.is_empty() {
                         found.push(ArgCredential {
                             index,
-                            label: format!("embedded credential in arg #{n}"),
+                            label: format!("arg #{n} credential"),
                             values,
                         });
                     }
@@ -1569,7 +1571,7 @@ fn arg_credentials(args: &[String]) -> Vec<ArgCredential> {
         if !values.is_empty() {
             found.push(ArgCredential {
                 index,
-                label: format!("embedded credential in arg #{n}"),
+                label: format!("arg #{n} credential"),
                 values,
             });
         }
@@ -1624,7 +1626,7 @@ fn analyze_credentials_and_args(srv: &DiscoveredServer) -> Vec<String> {
         && (guestpass_tools::redact::redact(url).count > 0
             || !url_credential_values(url).is_empty())
     {
-        findings.push("embedded credential in url".into());
+        findings.push("URL credential".into());
     }
 
     let mut seen = BTreeSet::new();
@@ -1710,8 +1712,7 @@ fn inspect_ambient_host(home: &Path, cwd: &Path) -> (AmbientHostAudit, Vec<Strin
         }
     }
 
-    let other_files_spec: [(&str, PathBuf); 8] = [
-        ("~/.pgpass", home.join(".pgpass")),
+    let other_files_spec: [(&str, PathBuf); 7] = [
         ("~/.my.cnf", home.join(".my.cnf")),
         ("~/.git-credentials", home.join(".git-credentials")),
         ("~/.docker/config.json", home.join(".docker/config.json")),
@@ -1734,6 +1735,7 @@ fn inspect_ambient_host(home: &Path, cwd: &Path) -> (AmbientHostAudit, Vec<Strin
         ("~/.azure", home.join(".azure").exists()),
         ("~/.kube", home.join(".kube").exists()),
         ("~/.config/gh", home.join(".config/gh").exists()),
+        ("~/.pgpass", pgpass_exists),
         (
             "~/.config/stripe/config.toml",
             home.join(".config/stripe/config.toml").exists(),
@@ -2107,8 +2109,13 @@ pub(super) fn use_with(upstreams: &str, gated: bool, agent: &str) -> String {
             "Use it with your paired agent:\n  guestpass expose . --no-auto --upstreams {quoted}{control} --listen\n"
         );
     }
+    let flag = if agent == "Codex" {
+        "--codex"
+    } else {
+        "--claude"
+    };
     format!(
-        "Try it with {agent} here:\n  guestpass expose . --no-auto --upstreams {quoted}{control} --admit \"$(guestpass identity 2>/dev/null)\"\nFor an agent on another machine, pair it first: guestpass pair\n"
+        "Try it with {agent} here:\n  guestpass expose . --no-auto --upstreams {quoted}{control} --admit \"$(guestpass identity 2>/dev/null)\"\nthen, in another terminal, the connect line it prints, with --identity ~/.guestpass/ci.key {flag} if the line has no --identity.\nFor an agent on another machine, pair it first: guestpass pair\n"
     )
 }
 
@@ -2167,6 +2174,12 @@ pub(crate) fn render_report(report: &AuditReport, color: bool, show_next_steps: 
                 ),
                 ProbeStatus::Skipped { .. } if srv.app_bundled => {
                     format!("{d}part of an installed app, left alone{x}")
+                }
+                ProbeStatus::Skipped { reason } if reason.starts_with("checkout config") => {
+                    format!(
+                        "{d}{} (checkout, pass --probe-project to inspect){x}",
+                        srv.transport
+                    )
                 }
                 ProbeStatus::Skipped { .. } => format!("{d}{}{x}", srv.transport),
                 ProbeStatus::Failed { error } => format!("{y}probe failed: {error}{x}"),

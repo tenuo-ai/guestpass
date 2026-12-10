@@ -96,7 +96,7 @@ async function runOauthPoll(){
 }
 async function showConnectFirst(){
   show('empty',false);show('connect-first');
-  try{const d=await api('/guest/demo');show('oauth-demo',Boolean(d.available))}catch{show('oauth-demo',false)}
+  try{const d=await api('/guest/demo');const hasDemo=Boolean(d.available);show('oauth-demo',hasDemo);show('oauth-demo-hint',hasDemo)}catch{show('oauth-demo',false);show('oauth-demo-hint',false)}
   if(!oauthPollActive){oauthPollActive=true;scheduleOauthPoll()}
 }
 $('oauth-connect-machine').onclick=async()=>{
