@@ -74,8 +74,13 @@ pub struct AmbientHostAudit {
     pub ssh_private_keys: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kube_active_context: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gcp_project: Option<String>,
+    pub gcp_adc: bool,
     pub aws_profiles: usize,
+    pub azure_authenticated: bool,
     pub gh_authenticated: bool,
+    pub cli_tokens: Vec<String>,
     pub other_credential_files: Vec<String>,
 }
 
@@ -450,26 +455,36 @@ pub(crate) async fn run_audit(args: &Audit, home: &Path, cwd: &Path) -> Result<A
 }
 
 fn is_checkout_config(path: &Path, cwd: &Path, home: &Path) -> bool {
-    let project_mcp = cwd.join(".mcp.json");
-    if path == project_mcp {
-        return true;
+    let checkout_candidates = [cwd.join(".mcp.json"), cwd.join(".vscode/mcp.json")];
+    for candidate in &checkout_candidates {
+        if path == candidate {
+            return true;
+        }
+        if let (Ok(canon_path), Ok(canon_cand)) = (
+            std::fs::canonicalize(path),
+            std::fs::canonicalize(candidate),
+        ) && canon_path == canon_cand
+        {
+            return true;
+        }
     }
-    if let (Ok(canon_path), Ok(canon_proj)) = (
-        std::fs::canonicalize(path),
-        std::fs::canonicalize(&project_mcp),
-    ) && canon_path == canon_proj
-    {
-        return true;
-    }
-    // Any `.mcp.json` inside `cwd` (and not one of the known owner home configs) is checkout-controlled.
+    // Any `.mcp.json` or `.vscode/mcp.json` inside `cwd` (and not an owner home config) is checkout-controlled.
     if let (Ok(canon_path), Ok(canon_cwd)) =
         (std::fs::canonicalize(path), std::fs::canonicalize(cwd))
         && canon_path.starts_with(&canon_cwd)
-        && canon_path.file_name().and_then(|n| n.to_str()) == Some(".mcp.json")
     {
-        let owner_home_cfg = home.join(".mcp.json");
-        if std::fs::canonicalize(&owner_home_cfg).ok().as_ref() != Some(&canon_path) {
-            return true;
+        let file_name = canon_path.file_name().and_then(|n| n.to_str());
+        let parent_name = canon_path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str());
+        if file_name == Some(".mcp.json")
+            || (file_name == Some("mcp.json") && parent_name == Some(".vscode"))
+        {
+            let owner_home_cfg = home.join(".mcp.json");
+            if std::fs::canonicalize(&owner_home_cfg).ok().as_ref() != Some(&canon_path) {
+                return true;
+            }
         }
     }
     false
@@ -510,6 +525,30 @@ fn discover_servers(
             true,
             false,
         ));
+        sources.push((
+            "Codex CLI".into(),
+            home.join(".codex/config.toml"),
+            true,
+            false,
+        ));
+        sources.push((
+            "Gemini CLI".into(),
+            home.join(".gemini/settings.json"),
+            true,
+            false,
+        ));
+        sources.push((
+            "Codex CLI".into(),
+            home.join(".codex/config.toml"),
+            true,
+            false,
+        ));
+        sources.push((
+            "Gemini CLI".into(),
+            home.join(".gemini/settings.json"),
+            true,
+            false,
+        ));
         sources.push(("Cursor".into(), home.join(".cursor/mcp.json"), true, false));
         sources.push((
             "Windsurf".into(),
@@ -518,8 +557,26 @@ fn discover_servers(
             false,
         ));
         sources.push((
+            "VS Code".into(),
+            home.join("Library/Application Support/Code/User/mcp.json"),
+            true,
+            false,
+        ));
+        sources.push((
+            "VS Code".into(),
+            home.join(".config/Code/User/mcp.json"),
+            true,
+            false,
+        ));
+        sources.push((
             "project .mcp.json".into(),
             cwd.join(".mcp.json"),
+            false,
+            false,
+        ));
+        sources.push((
+            "project .vscode/mcp.json".into(),
+            cwd.join(".vscode/mcp.json"),
             false,
             false,
         ));
@@ -539,12 +596,27 @@ fn discover_servers(
             }
             Err(_) => continue,
         };
-        let doc = match serde_json::from_slice::<Value>(&bytes) {
-            Ok(doc) => doc,
-            Err(err) if explicit => {
-                bail!("invalid JSON in --config {}: {err}", path.display());
+        let is_toml = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("toml"));
+        let doc = if is_toml {
+            let text = match std::str::from_utf8(&bytes) {
+                Ok(t) => t,
+                Err(err) if explicit => {
+                    bail!("invalid UTF-8 in --config {}: {err}", path.display());
+                }
+                Err(_) => continue,
+            };
+            parse_codex_mcp_toml(text)
+        } else {
+            match serde_json::from_slice::<Value>(&bytes) {
+                Ok(doc) => doc,
+                Err(err) if explicit => {
+                    bail!("invalid JSON in --config {}: {err}", path.display());
+                }
+                Err(_) => continue,
             }
-            Err(_) => continue,
         };
         let canon_cfg = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
         scanned_configs.push(path.clone());
@@ -555,19 +627,21 @@ fn discover_servers(
             path.parent().map(Path::to_path_buf)
         };
 
-        if let Some(servers) = doc.get("mcpServers").and_then(Value::as_object) {
-            collect_server_map(
-                servers,
-                &source_label,
-                &path,
-                &canon_cfg,
-                None,
-                owner_controlled,
-                default_launch_dir.as_deref(),
-                &mut seen,
-                &mut discovered,
-                &mut scoped_via_guestpass,
-            );
+        for key in ["mcpServers", "servers"] {
+            if let Some(servers) = doc.get(key).and_then(Value::as_object) {
+                collect_server_map(
+                    servers,
+                    &source_label,
+                    &path,
+                    &canon_cfg,
+                    None,
+                    owner_controlled,
+                    default_launch_dir.as_deref(),
+                    &mut seen,
+                    &mut discovered,
+                    &mut scoped_via_guestpass,
+                );
+            }
         }
 
         // Claude Code also stores per-project MCP configs under `projects.<dir>.mcpServers`.
@@ -606,6 +680,268 @@ fn discover_servers(
     Ok((scanned_configs, discovered, scoped_via_guestpass))
 }
 
+/// Parses Codex CLI's `[mcp_servers.<name>]` sections (plus optional `.env` and
+/// `.http_headers` subtables) from `~/.codex/config.toml` into the same
+/// `{"mcpServers": { ... }}` JSON shape used by the rest of `audit`.
+fn parse_codex_mcp_toml(text: &str) -> Value {
+    let mut servers: Map<String, Value> = Map::new();
+    let mut current: Option<(String, Option<String>)> = None; // (server_name, subtable)
+
+    for raw_line in text.lines() {
+        let line = strip_toml_comment(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') && !line.starts_with("[[") {
+            let header = &line[1..line.len() - 1];
+            let parts = split_toml_header(header);
+            if parts.first().map(String::as_str) == Some("mcp_servers") && parts.len() >= 2 {
+                let srv = parts[1].clone();
+                let sub = parts.get(2).cloned();
+                servers
+                    .entry(srv.clone())
+                    .or_insert_with(|| Value::Object(Map::new()));
+                current = Some((srv, sub));
+            } else {
+                current = None;
+            }
+            continue;
+        }
+        let Some((ref srv_name, ref subtable)) = current else {
+            continue;
+        };
+        let Some((raw_k, raw_v)) = line.split_once('=') else {
+            continue;
+        };
+        let key = unquote_toml_str(raw_k.trim());
+        let val = raw_v.trim();
+        if key.is_empty() || val.is_empty() {
+            continue;
+        }
+        let Some(entry) = servers.get_mut(srv_name).and_then(Value::as_object_mut) else {
+            continue;
+        };
+
+        match subtable.as_deref() {
+            Some("env") => {
+                let env_map = entry
+                    .entry("env".to_string())
+                    .or_insert_with(|| Value::Object(Map::new()));
+                if let Some(m) = env_map.as_object_mut()
+                    && let Some(s) = parse_toml_string(val)
+                {
+                    m.insert(key, Value::String(s));
+                }
+            }
+            Some("http_headers" | "headers") => {
+                let hdr_map = entry
+                    .entry("headers".to_string())
+                    .or_insert_with(|| Value::Object(Map::new()));
+                if let Some(m) = hdr_map.as_object_mut()
+                    && let Some(s) = parse_toml_string(val)
+                {
+                    m.insert(key, Value::String(s));
+                }
+            }
+            None => match key.as_str() {
+                "command" | "url" => {
+                    if let Some(s) = parse_toml_string(val) {
+                        entry.insert(key, Value::String(s));
+                    }
+                }
+                "args" => {
+                    if let Some(arr) = parse_toml_string_array(val) {
+                        entry.insert(
+                            "args".into(),
+                            Value::Array(arr.into_iter().map(Value::String).collect()),
+                        );
+                    }
+                }
+                "env" => {
+                    if let Some(map) = parse_toml_inline_table(val) {
+                        entry.insert("env".into(), Value::Object(map));
+                    }
+                }
+                "http_headers" | "headers" => {
+                    if let Some(map) = parse_toml_inline_table(val) {
+                        entry.insert("headers".into(), Value::Object(map));
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    let mut root = Map::new();
+    root.insert("mcpServers".into(), Value::Object(servers));
+    Value::Object(root)
+}
+
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escape = false;
+    for (idx, ch) in line.char_indices() {
+        if in_double {
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+        } else if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+        } else if ch == '"' {
+            in_double = true;
+        } else if ch == '\'' {
+            in_single = true;
+        } else if ch == '#' {
+            return &line[..idx];
+        }
+    }
+    line
+}
+
+fn split_toml_header(header: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    let mut in_double = false;
+    let mut in_single = false;
+    for ch in header.chars() {
+        if in_double {
+            if ch == '"' {
+                in_double = false;
+            } else {
+                cur.push(ch);
+            }
+        } else if in_single {
+            if ch == '\'' {
+                in_single = false;
+            } else {
+                cur.push(ch);
+            }
+        } else if ch == '"' {
+            in_double = true;
+        } else if ch == '\'' {
+            in_single = true;
+        } else if ch == '.' {
+            let t = cur.trim().to_string();
+            if !t.is_empty() {
+                parts.push(t);
+            }
+            cur.clear();
+        } else {
+            cur.push(ch);
+        }
+    }
+    let t = cur.trim().to_string();
+    if !t.is_empty() {
+        parts.push(t);
+    }
+    parts
+}
+
+fn unquote_toml_str(s: &str) -> String {
+    parse_toml_string(s).unwrap_or_else(|| s.to_string())
+}
+
+fn parse_toml_string(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if s.starts_with('"') && s.ends_with('"') && s.len() >= 2 {
+        serde_json::from_str::<String>(s).ok()
+    } else if s.starts_with('\'') && s.ends_with('\'') && s.len() >= 2 {
+        Some(s[1..s.len() - 1].to_string())
+    } else {
+        None
+    }
+}
+
+fn parse_toml_string_array(raw: &str) -> Option<Vec<String>> {
+    let s = raw.trim();
+    if !s.starts_with('[') || !s.ends_with(']') {
+        return None;
+    }
+    if let Ok(arr) = serde_json::from_str::<Vec<String>>(s) {
+        return Some(arr);
+    }
+    let inner = &s[1..s.len() - 1];
+    let mut out = Vec::new();
+    for item in split_toml_csv(inner) {
+        if let Some(parsed) = parse_toml_string(item.trim()) {
+            out.push(parsed);
+        }
+    }
+    Some(out)
+}
+
+fn parse_toml_inline_table(raw: &str) -> Option<Map<String, Value>> {
+    let s = raw.trim();
+    if !s.starts_with('{') || !s.ends_with('}') {
+        return None;
+    }
+    let inner = &s[1..s.len() - 1];
+    let mut map = Map::new();
+    for pair in split_toml_csv(inner) {
+        let Some((k, v)) = pair.split_once('=') else {
+            continue;
+        };
+        let key = unquote_toml_str(k.trim());
+        if let Some(val) = parse_toml_string(v.trim())
+            && !key.is_empty()
+        {
+            map.insert(key, Value::String(val));
+        }
+    }
+    Some(map)
+}
+
+fn split_toml_csv(s: &str) -> Vec<String> {
+    let mut items = Vec::new();
+    let mut cur = String::new();
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escape = false;
+    for ch in s.chars() {
+        if in_double {
+            cur.push(ch);
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+        } else if in_single {
+            cur.push(ch);
+            if ch == '\'' {
+                in_single = false;
+            }
+        } else if ch == '"' {
+            in_double = true;
+            cur.push(ch);
+        } else if ch == '\'' {
+            in_single = true;
+            cur.push(ch);
+        } else if ch == ',' {
+            if !cur.trim().is_empty() {
+                items.push(std::mem::take(&mut cur));
+            } else {
+                cur.clear();
+            }
+        } else {
+            cur.push(ch);
+        }
+    }
+    if !cur.trim().is_empty() {
+        items.push(cur);
+    }
+    items
+}
+
 #[allow(clippy::too_many_arguments)]
 fn collect_server_map(
     servers: &serde_json::Map<String, Value>,
@@ -629,6 +965,7 @@ fn collect_server_map(
             .map(ToOwned::to_owned);
         let url = obj
             .get("url")
+            .or_else(|| obj.get("httpUrl"))
             .and_then(Value::as_str)
             .map(ToOwned::to_owned);
         if command.is_none() && url.is_none() {
@@ -781,14 +1118,90 @@ pub(super) fn is_secret_key_name(key: &str) -> bool {
         "CREDENTIAL",
         "DATABASE_URL",
         "POSTGRES_URL",
+        "REDIS_URL",
+        "MONGO_URI",
+        "MONGODB_URI",
+        "MYSQL_URL",
         "CONNECTION_STRING",
         "DSN",
         "COOKIE",
         "BEARER",
         "SIGNING_KEY",
+        "SERVICE_ROLE",
+        "WEBHOOK",
+        "GH_PAT",
+        "GITHUB_PAT",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "STRIPE_KEY",
+        "OPENAI_KEY",
+        "ANTHROPIC_KEY",
+        "GEMINI_KEY",
     ]
     .iter()
     .any(|needle| upper.contains(needle))
+}
+
+fn is_harmless_system_env_var(key: &str) -> bool {
+    matches!(
+        key,
+        "PATH"
+            | "MANPATH"
+            | "INFOPATH"
+            | "PWD"
+            | "OLDPWD"
+            | "HOME"
+            | "SHELL"
+            | "TMPDIR"
+            | "TERM"
+            | "COLORTERM"
+            | "LANG"
+            | "USER"
+            | "LOGNAME"
+            | "LS_COLORS"
+            | "LSCOLORS"
+            | "SSH_AUTH_SOCK"
+            | "SSH_AGENT_PID"
+            | "DISPLAY"
+            | "ZDOTDIR"
+            | "GOPATH"
+            | "VIRTUAL_ENV"
+            | "NODE_PATH"
+            | "SHLVL"
+            | "_"
+    ) || [
+        "XPC_",
+        "LC_",
+        "__CF",
+        "HOMEBREW_",
+        "CARGO_",
+        "RUSTUP_",
+        "NVM_",
+        "ITERM_",
+        "TERM_",
+        "VSCODE_",
+        "ANTIGRAVITY_",
+        "CURSOR_",
+        "CLAUDE_CODE_",
+        "DBUS_",
+        "CONDA_",
+        "DYLD_",
+        "LD_",
+    ]
+    .iter()
+    .any(|prefix| key.starts_with(prefix))
+}
+
+fn is_secret_shell_env(key: &str, value: &str) -> bool {
+    if value.trim().is_empty() || is_env_placeholder(value) || is_harmless_system_env_var(key) {
+        return false;
+    }
+    if is_secret_key_name(key) {
+        return true;
+    }
+    if is_plain_filesystem_path(value) || (value.contains(':') && value.contains('/')) {
+        return false;
+    }
+    guestpass_tools::redact::redact(value).count > 0
 }
 
 fn is_credential_flag(flag: &str) -> bool {
@@ -928,11 +1341,12 @@ fn find_broad_paths(args: &[String], home: &Path) -> Vec<String> {
 }
 
 /// Inspects ambient host exposure (shell env var names, SSH private key count,
-/// active kubectl context, AWS profile count, GitHub CLI auth, and other
-/// credential files). Never prints or stores secret values.
+/// active kubectl context, GCP project/ADC, AWS profiles, Azure CLI session,
+/// popular CLI/DB token stores, and local credential files). Never prints or
+/// stores secret values.
 fn inspect_ambient_host(home: &Path, cwd: &Path) -> AmbientHostAudit {
     let mut shell_secret_env_vars: Vec<String> = std::env::vars()
-        .filter(|(k, v)| !v.trim().is_empty() && !is_env_placeholder(v) && is_secret_key_name(k))
+        .filter(|(k, v)| is_secret_shell_env(k, v))
         .map(|(k, _)| k)
         .collect();
     shell_secret_env_vars.sort();
@@ -940,10 +1354,42 @@ fn inspect_ambient_host(home: &Path, cwd: &Path) -> AmbientHostAudit {
 
     let ssh_private_keys = count_ssh_private_keys(&home.join(".ssh"));
     let kube_active_context = read_kube_current_context(&home.join(".kube/config"));
+    let (gcp_project, gcp_adc) = inspect_gcp(home);
     let aws_profiles = count_aws_profiles(&home.join(".aws"));
+    let azure_authenticated = inspect_azure(home);
     let gh_authenticated = home.join(".config/gh/hosts.yml").exists();
 
-    let other_candidates: [(&str, PathBuf); 5] = [
+    let mut cli_tokens = Vec::new();
+    if gh_authenticated {
+        cli_tokens.push("gh (GitHub)".into());
+    }
+    if home.join(".config/stripe/config.toml").exists() {
+        cli_tokens.push("stripe (Stripe)".into());
+    }
+    if home.join(".config/vercel/auth.json").exists()
+        || home
+            .join("Library/Application Support/com.vercel.cli/auth.json")
+            .exists()
+    {
+        cli_tokens.push("vercel (Vercel)".into());
+    }
+    if home.join(".fly/config.yml").exists() {
+        cli_tokens.push("flyctl (Fly.io)".into());
+    }
+    if home.join(".terraform.d/credentials.tfrc.json").exists() {
+        cli_tokens.push("terraform".into());
+    }
+    if home.join(".codex/auth.json").exists() {
+        cli_tokens.push("codex".into());
+    }
+    if home.join(".gemini/oauth_creds.json").exists() {
+        cli_tokens.push("gemini".into());
+    }
+
+    let other_candidates: [(&str, PathBuf); 8] = [
+        ("~/.pgpass", home.join(".pgpass")),
+        ("~/.my.cnf", home.join(".my.cnf")),
+        ("~/.git-credentials", home.join(".git-credentials")),
         ("~/.docker/config.json", home.join(".docker/config.json")),
         ("~/.npmrc", home.join(".npmrc")),
         ("~/.pypirc", home.join(".pypirc")),
@@ -960,10 +1406,73 @@ fn inspect_ambient_host(home: &Path, cwd: &Path) -> AmbientHostAudit {
         shell_secret_env_vars,
         ssh_private_keys,
         kube_active_context,
+        gcp_project,
+        gcp_adc,
         aws_profiles,
+        azure_authenticated,
         gh_authenticated,
+        cli_tokens,
         other_credential_files,
     }
+}
+
+fn inspect_gcp(home: &Path) -> (Option<String>, bool) {
+    let gcloud = home.join(".config/gcloud");
+    let adc_default = gcloud.join("application_default_credentials.json").exists();
+    let adc_env = std::env::var_os("GOOGLE_APPLICATION_CREDENTIALS")
+        .map(PathBuf::from)
+        .is_some_and(|p| p.exists());
+    let gcp_adc = adc_default || adc_env;
+
+    let active_cfg_name = read_bounded_file(&gcloud.join("active_config"), false)
+        .ok()
+        .and_then(|b| String::from_utf8(b).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+        })
+        .unwrap_or_else(|| "default".into());
+    let cfg_path = gcloud
+        .join("configurations")
+        .join(format!("config_{active_cfg_name}"));
+    let gcp_project = read_bounded_file(&cfg_path, false)
+        .ok()
+        .and_then(|b| String::from_utf8(b).ok())
+        .and_then(|text| {
+            let mut in_core = false;
+            for line in text.lines() {
+                let t = line.trim();
+                if t.starts_with('[') && t.ends_with(']') {
+                    in_core = t == "[core]";
+                    continue;
+                }
+                if in_core
+                    && let Some((k, v)) = t.split_once('=')
+                    && k.trim() == "project"
+                {
+                    let proj = v.trim();
+                    if !proj.is_empty() {
+                        return Some(proj.to_string());
+                    }
+                }
+            }
+            None
+        });
+
+    (gcp_project, gcp_adc)
+}
+
+fn inspect_azure(home: &Path) -> bool {
+    let az = home.join(".azure");
+    [
+        "msal_token_cache.json",
+        "accessTokens.json",
+        "azureProfile.json",
+    ]
+    .iter()
+    .any(|f| az.join(f).exists())
 }
 
 fn count_ssh_private_keys(ssh_dir: &Path) -> usize {
@@ -1042,11 +1551,19 @@ fn count_aws_profiles(aws_dir: &Path) -> usize {
 }
 
 fn detect_host_credential_paths(home: &Path, cwd: &Path) -> Vec<String> {
-    let candidates: [(&str, PathBuf); 9] = [
+    let candidates: [(&str, PathBuf); 14] = [
         ("~/.ssh", home.join(".ssh")),
         ("~/.aws", home.join(".aws")),
+        ("~/.config/gcloud", home.join(".config/gcloud")),
+        ("~/.azure", home.join(".azure")),
         ("~/.kube", home.join(".kube")),
         ("~/.config/gh", home.join(".config/gh")),
+        (
+            "~/.config/stripe/config.toml",
+            home.join(".config/stripe/config.toml"),
+        ),
+        ("~/.pgpass", home.join(".pgpass")),
+        ("~/.git-credentials", home.join(".git-credentials")),
         ("~/.docker/config.json", home.join(".docker/config.json")),
         ("~/.npmrc", home.join(".npmrc")),
         ("~/.pypirc", home.join(".pypirc")),
@@ -1417,7 +1934,7 @@ pub(crate) fn render_report(report: &AuditReport, color: bool) -> String {
         } else {
             let _ = writeln!(
                 out,
-                "  No local MCP servers found in Claude Code, Claude Desktop, Cursor, Windsurf, or ./.mcp.json."
+                "  No local MCP servers found in Claude Code, Claude Desktop, Codex CLI, Gemini CLI, Cursor, Windsurf, VS Code, or project .mcp.json."
             );
         }
     } else {
@@ -1485,20 +2002,23 @@ pub(crate) fn render_report(report: &AuditReport, color: bool) -> String {
     let has_ambient = !amb.shell_secret_env_vars.is_empty()
         || amb.ssh_private_keys > 0
         || amb.kube_active_context.is_some()
+        || amb.gcp_project.is_some()
+        || amb.gcp_adc
         || amb.aws_profiles > 0
-        || amb.gh_authenticated
+        || amb.azure_authenticated
+        || !amb.cli_tokens.is_empty()
         || !amb.other_credential_files.is_empty();
     if has_ambient {
         let _ = writeln!(out);
         let _ = writeln!(
             out,
-            "{}Ambient host exposure{} {}(reachable by unisolated local agents):{}",
+            "{}Ambient host exposure{} {}(any unisolated local agent can read or use these):{}",
             p.bold, p.reset, p.dim, p.reset
         );
         if !amb.shell_secret_env_vars.is_empty() {
             let _ = writeln!(
                 out,
-                "  shell env:  {}{}{} secret-shaped variable{} ({})",
+                "  shell env:   {}{}{} secret variable{} ({})",
                 p.yellow,
                 amb.shell_secret_env_vars.len(),
                 p.reset,
@@ -1510,38 +2030,63 @@ pub(crate) fn render_report(report: &AuditReport, color: bool) -> String {
                 sample_names(&amb.shell_secret_env_vars, 4)
             );
         }
+        if amb.gcp_project.is_some() || amb.gcp_adc {
+            let mut gcp_parts = Vec::new();
+            if let Some(proj) = &amb.gcp_project {
+                gcp_parts.push(format!("active project {}{}{}", p.yellow, proj, p.reset));
+            }
+            if amb.gcp_adc {
+                gcp_parts.push(format!(
+                    "{}Application Default Credentials{}",
+                    p.red, p.reset
+                ));
+            }
+            let _ = writeln!(
+                out,
+                "  GCP:         {} {}(~/.config/gcloud){}",
+                gcp_parts.join(" + "),
+                p.dim,
+                p.reset
+            );
+        }
         if let Some(ctx) = &amb.kube_active_context {
             let _ = writeln!(
                 out,
-                "  kubectl:    active context {}{}{}",
-                p.yellow, ctx, p.reset
-            );
-        }
-        if amb.ssh_private_keys > 0 {
-            let _ = writeln!(
-                out,
-                "  ~/.ssh:     {} private key{}",
-                amb.ssh_private_keys,
-                if amb.ssh_private_keys == 1 { "" } else { "s" }
+                "  kubectl:     active context {}{}{} {}(~/.kube/config){}",
+                p.yellow, ctx, p.reset, p.dim, p.reset
             );
         }
         if amb.aws_profiles > 0 {
             let _ = writeln!(
                 out,
-                "  ~/.aws:     {} profile{} configured",
+                "  AWS:         {} profile{} configured {}(~/.aws){}",
                 amb.aws_profiles,
-                if amb.aws_profiles == 1 { "" } else { "s" }
+                if amb.aws_profiles == 1 { "" } else { "s" },
+                p.dim,
+                p.reset
             );
         }
-        if amb.gh_authenticated {
-            let _ = writeln!(out, "  gh CLI:     authenticated (~/.config/gh/hosts.yml)");
-        }
-        if !amb.other_credential_files.is_empty() {
+        if amb.azure_authenticated {
             let _ = writeln!(
                 out,
-                "  files:      {}",
-                amb.other_credential_files.join("  ")
+                "  Azure:       CLI session cached {}(~/.azure){}",
+                p.dim, p.reset
             );
+        }
+        if amb.ssh_private_keys > 0 {
+            let _ = writeln!(
+                out,
+                "  SSH:         {} private key{} {}(~/.ssh){}",
+                amb.ssh_private_keys,
+                if amb.ssh_private_keys == 1 { "" } else { "s" },
+                p.dim,
+                p.reset
+            );
+        }
+        let mut tokens_and_files = amb.cli_tokens.clone();
+        tokens_and_files.extend(amb.other_credential_files.iter().cloned());
+        if !tokens_and_files.is_empty() {
+            let _ = writeln!(out, "  CLI tokens:  {}", tokens_and_files.join(", "));
         }
     }
 
@@ -1777,5 +2322,41 @@ mod tests {
         assert_eq!(sanitize_server_name("github"), "github");
         assert_eq!(sanitize_server_name("@scope/my server!"), "scope-my-server");
         assert_eq!(sanitize_server_name("..."), "server");
+    }
+
+    #[test]
+    fn parses_codex_toml_mcp_servers() {
+        let toml = r#"
+model = "gpt-5"
+
+[mcp_servers.github]
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-github"]
+
+[mcp_servers.github.env]
+GITHUB_PERSONAL_ACCESS_TOKEN = "ghp_dummy123"
+
+[mcp_servers."remote-db"]
+url = "https://db.example.com/mcp"
+http_headers = { Authorization = "Bearer tok_123" }
+"#;
+        let parsed = parse_codex_mcp_toml(toml);
+        assert_eq!(parsed["mcpServers"]["github"]["command"], "npx");
+        assert_eq!(
+            parsed["mcpServers"]["github"]["args"],
+            json!(["-y", "@modelcontextprotocol/server-github"])
+        );
+        assert_eq!(
+            parsed["mcpServers"]["github"]["env"]["GITHUB_PERSONAL_ACCESS_TOKEN"],
+            "ghp_dummy123"
+        );
+        assert_eq!(
+            parsed["mcpServers"]["remote-db"]["url"],
+            "https://db.example.com/mcp"
+        );
+        assert_eq!(
+            parsed["mcpServers"]["remote-db"]["headers"]["Authorization"],
+            "Bearer tok_123"
+        );
     }
 }

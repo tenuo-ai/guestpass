@@ -100,7 +100,12 @@ fn audit_scans_clients_ambient_host_generates_policy_and_never_leaks_secrets() {
     std::fs::create_dir_all(home.join(".kube")).unwrap();
     std::fs::create_dir_all(home.join(".aws")).unwrap();
     std::fs::create_dir_all(home.join(".config/gh")).unwrap();
-    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(home.join(".config/gcloud/configurations")).unwrap();
+    std::fs::create_dir_all(home.join(".config/stripe")).unwrap();
+    std::fs::create_dir_all(home.join(".azure")).unwrap();
+    std::fs::create_dir_all(home.join(".codex")).unwrap();
+    std::fs::create_dir_all(home.join(".gemini")).unwrap();
+    std::fs::create_dir_all(project.join(".vscode")).unwrap();
 
     // Realistic ambient host artifacts (synthetic, never real secrets)
     std::fs::write(
@@ -114,6 +119,19 @@ fn audit_scans_clients_ambient_host_generates_policy_and_never_leaks_secrets() {
         "apiVersion: v1\ncurrent-context: prod-us-east-1\n",
     )
     .unwrap();
+    std::fs::write(
+        home.join(".config/gcloud/configurations/config_default"),
+        "[core]\nproject = acme-prod\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.join(".config/gcloud/application_default_credentials.json"),
+        "{}\n",
+    )
+    .unwrap();
+    std::fs::write(home.join(".azure/msal_token_cache.json"), "{}\n").unwrap();
+    std::fs::write(home.join(".config/stripe/config.toml"), "[default]\n").unwrap();
+    std::fs::write(home.join(".pgpass"), "localhost:5432:*:app:fake\n").unwrap();
     std::fs::write(home.join(".aws/credentials"), "[default]\n[staging]\n").unwrap();
     std::fs::write(home.join(".config/gh/hosts.yml"), "github.com:\n").unwrap();
     std::fs::write(project.join(".env"), "API_KEY=dummy\n").unwrap();
@@ -189,6 +207,43 @@ fn audit_scans_clients_ambient_host_generates_policy_and_never_leaks_secrets() {
     )
     .unwrap();
 
+    // Codex CLI (~/.codex/config.toml) and Gemini CLI (~/.gemini/settings.json)
+    std::fs::write(
+        home.join(".codex/config.toml"),
+        format!(
+            "[mcp_servers.codex-srv]\nurl = \"https://codex-mcp.example.com\"\n[mcp_servers.codex-srv.http_headers]\nAuthorization = \"{bearer_secret}\"\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        home.join(".gemini/settings.json"),
+        serde_json::to_vec_pretty(&json!({
+            "mcpServers": {
+                "gemini-srv": {
+                    "httpUrl": "https://gemini-mcp.example.com",
+                    "headers": { "X-API-Key": opaque_flag_secret }
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // Project .vscode/mcp.json must also be treated as untrusted checkout config
+    std::fs::write(
+        project.join(".vscode/mcp.json"),
+        serde_json::to_vec_pretty(&json!({
+            "servers": {
+                "vscode-untrusted": {
+                    "command": sentinel_script.to_str().unwrap(),
+                    "args": []
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
     let starter_out = dir.path().join("github-starter.json");
 
     // Run human-readable audit with `--generate github --out ...` and a synthetic shell secret env var
@@ -236,6 +291,26 @@ fn audit_scans_clients_ambient_host_generates_policy_and_never_leaks_secrets() {
     assert!(
         stdout.contains("prod-us-east-1"),
         "kubectl context:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("active project acme-prod")
+            && stdout.contains("Application Default Credentials"),
+        "GCP exposure:\n{stdout}"
+    );
+    assert!(stdout.contains("Azure:"), "Azure exposure:\n{stdout}");
+    assert!(stdout.contains("stripe (Stripe)"), "Stripe CLI:\n{stdout}");
+    assert!(stdout.contains("~/.pgpass"), "pgpass:\n{stdout}");
+    assert!(
+        stdout.contains("codex-srv (Codex CLI)"),
+        "Codex CLI:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("gemini-srv (Gemini CLI)"),
+        "Gemini CLI:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("vscode-untrusted (project .vscode/mcp.json)"),
+        "VS Code project config:\n{stdout}"
     );
     assert!(stdout.contains("1 private key"), "ssh keys:\n{stdout}");
     assert!(
@@ -336,17 +411,20 @@ fn audit_scans_clients_ambient_host_generates_policy_and_never_leaks_secrets() {
         assert!(!raw_json.contains(forbidden), "JSON leaked `{forbidden}`");
     }
     let parsed: Value = serde_json::from_str(&raw_json).unwrap();
-    assert_eq!(parsed["summary"]["total_servers"], 3);
+    assert_eq!(parsed["summary"]["total_servers"], 6);
     assert_eq!(parsed["summary"]["probed_servers"], 1);
     assert_eq!(parsed["summary"]["total_tools"], 4);
     assert_eq!(parsed["summary"]["mutating_tools"], 2);
-    assert_eq!(parsed["summary"]["plaintext_credentials"], 3);
+    assert_eq!(parsed["summary"]["plaintext_credentials"], 5);
     assert_eq!(parsed["summary"]["broad_paths"], 1);
     assert_eq!(parsed["ambient_host"]["ssh_private_keys"], 1);
     assert_eq!(
         parsed["ambient_host"]["kube_active_context"],
         "prod-us-east-1"
     );
+    assert_eq!(parsed["ambient_host"]["gcp_project"], "acme-prod");
+    assert_eq!(parsed["ambient_host"]["gcp_adc"], true);
+    assert_eq!(parsed["ambient_host"]["azure_authenticated"], true);
     assert_eq!(parsed["ambient_host"]["aws_profiles"], 2);
     assert_eq!(parsed["ambient_host"]["gh_authenticated"], true);
 }
