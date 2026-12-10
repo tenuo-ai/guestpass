@@ -456,6 +456,38 @@ print('Installed',file=sys.stderr,flush=True)
         let emptyToolSave = editApp.saveMcpUpstreamPreset(server: editApp.discoveredMcpServers.first { $0.name == "proj-tool" }!, tools: [disabled], manualTools: [], manualAsk: [])
         check(!emptyToolSave && editApp.sessionError != nil, "MCP preset save returns false when no tools selected")
 
+        // Same-named projects retain distinct identities and launch directories.
+        let twinProject = root.appendingPathComponent("other/proj-mcp")
+        try FileManager.default.createDirectory(at: twinProject, withIntermediateDirectories: true)
+        try Data(contentsOf: projectMcpFile).write(to: twinProject.appendingPathComponent(".mcp.json"))
+        check(editApp.saveNewPreset(projectPath: twinProject.path, named: nil, reads: [], listRoot: true, envInfo: false, commandText: "", githubRepo: "", githubPR: "", allowComments: false), "save twin project")
+        let twins = editApp.discoveredMcpServers.filter { $0.name == "proj-tool" }
+        check(twins.count == 2 && Set(twins.map(\.id)).count == 2, "same basenames have distinct server IDs")
+        for server in twins {
+            check(editApp.saveMcpUpstreamPreset(server: server, tools: [], manualTools: [], manualAsk: []), "save each project's MCP preset")
+            let key = upstreamKey(source: server.sourceIdentity, name: server.name)
+            let preset = editApp.presets.first { $0.key == "mcp-\(key)" }!
+            check(preset.spec.projectPath == server.projectPath, "MCP preset retains project working directory")
+        }
+        check(Set(twins.map { upstreamKey(source: $0.sourceIdentity, name: $0.name) }).count == 2, "twin servers have distinct persistence keys")
+        let probeScript = mcpProject.appendingPathComponent("probe.py")
+        try #"""
+import json, os, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    if req.get('id') == 1:
+        print(json.dumps({'jsonrpc':'2.0','id':1,'result':{}}), flush=True)
+    if req.get('id') == 2:
+        print(json.dumps({'jsonrpc':'2.0','id':2,'result':{'tools':[{'name':os.getcwd()}]}}), flush=True)
+"""#.write(to: probeScript, atomically: true, encoding: .utf8)
+        let cwdTools = try probeTools(command: "python3", args: ["probe.py"], environment: ProcessInfo.processInfo.environment, workingDirectory: mcpProject.path)
+        let probedDirectory = URL(fileURLWithPath: cwdTools.first?["name"] as! String).resolvingSymlinksInPath()
+        check(probedDirectory.path == mcpProject.resolvingSymlinksInPath().path, "relative server script probes from project directory")
+        cancelTransition.stopSessionAndStartPairing(dockerTarget: "box")
+        cancelTransition.cancelPairing()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        check({ if case .idle = cancelTransition.pairState { return true }; return false }(), "cancel invalidates pending Docker stop-and-pair")
+
         // Deep links switch the shared tab state appropriately.
         editApp.binaryPath = nil
         editApp.selectedTab = .passes
@@ -487,6 +519,10 @@ print('Installed',file=sys.stderr,flush=True)
         check(cliApp.installCliToPath(bundledPath: bundledBin.path, candidateDirs: [existingDir.path], existingSearchPaths: [existingBin.path]), "respects existing CLI on PATH")
         check(try String(contentsOf: existingBin, encoding: .utf8).contains("custom"), "existing CLI binary left untouched")
 
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: existingBin.path)
+        check(!cliApp.installCliToPath(bundledPath: bundledBin.path, candidateDirs: [existingDir.path], existingSearchPaths: []), "installer preserves non-executable existing file")
+        check(cliApp.cliInstallMessage?.contains("sudo ln -s ") == true && cliApp.cliInstallMessage?.contains("ln -sf") == false, "fallback command cannot force replacement")
+        check(try String(contentsOf: existingBin, encoding: .utf8).contains("custom"), "protected file remains intact")
         print("macOS regression tests passed")
     }
 }

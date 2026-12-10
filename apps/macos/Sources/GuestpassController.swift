@@ -322,7 +322,7 @@ final class GuestpassController: ObservableObject {
                 continue
             }
         }
-        cliInstallMessage = "Could not write to /usr/local/bin or ~/.local/bin. Run: sudo ln -sf \(Self.shellQuote(source)) /usr/local/bin/guestpass"
+        cliInstallMessage = "Could not write to /usr/local/bin or ~/.local/bin. Run: sudo ln -s \(Self.shellQuote(source)) /usr/local/bin/guestpass"
         return false
     }
 
@@ -618,18 +618,7 @@ final class GuestpassController: ObservableObject {
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
 
-        stopSession()
-        let generation = sessionGeneration
-        let shutdown = shutdownTask
-        pairState = .dockerPairing(containerName: container.name)
-        Task {
-            await shutdown?.value
-            guard self.sessionGeneration == generation, !self.isSharing else {
-                if case .dockerPairing = self.pairState { self.pairState = .idle }
-                return
-            }
-            self.startPairing(overrideState: .dockerPairing(containerName: container.name), dockerTarget: container.name, forceDirect: true)
-        }
+        stopSessionAndStartPairing(dockerTarget: container.name)
     }
 
     static func formatDockerJoinError(containerName: String, output: String) -> String {
@@ -731,7 +720,8 @@ final class GuestpassController: ObservableObject {
                     args: args,
                     env: envMap,
                     url: serverUrl,
-                    headers: headers
+                    headers: headers,
+                    projectPath: bounded ? url.deletingLastPathComponent().path : nil
                 ))
             }
         }
@@ -760,7 +750,7 @@ final class GuestpassController: ObservableObject {
             var choices: [McpToolChoice] = []
             var note: String?
             do {
-                let tools = try probeTools(command: cmd, args: server.args, environment: env)
+                let tools = try probeTools(command: cmd, args: server.args, environment: env, workingDirectory: server.projectPath)
                 choices = tools.compactMap { tool in
                     guard let name = tool["name"] as? String else { return nil }
                     let mutating = ["write", "create", "delete", "update", "post", "send", "exec", "run", "drop", "insert", "comment", "merge"].contains { name.lowercased().contains($0) }
@@ -786,7 +776,7 @@ final class GuestpassController: ObservableObject {
             try ensurePrivateDir(guestpassDir)
             try ensurePrivateDir(upstreamsDir)
 
-            let serverKey = upstreamKey(source: server.source, name: server.name)
+            let serverKey = upstreamKey(source: server.sourceIdentity, name: server.name)
             var entry: [String: Any] = [:]
             if let cmd = server.command {
                 entry["command"] = cmd
@@ -812,7 +802,7 @@ final class GuestpassController: ObservableObject {
             try atomicPrivateWrite(data, to: fileURL)
 
             return saveNewPreset(
-                projectPath: homeURL.path,
+                projectPath: server.projectPath ?? homeURL.path,
                 named: "mcp-\(serverKey)",
                 reads: [],
                 listRoot: false,
@@ -1014,21 +1004,21 @@ final class GuestpassController: ObservableObject {
 
     /// Stops the active session cleanly, waits for the host address lock to clear,
     /// and starts pairing.
-    func stopSessionAndStartPairing() {
+    func stopSessionAndStartPairing(dockerTarget: String? = nil) {
         stopSession()
         let generation = sessionGeneration
         let shutdown = shutdownTask
         stopPairProcessSync()
         let pairingGeneration = pairGeneration
-        pairState = .starting
+        pairState = dockerTarget.map { .dockerPairing(containerName: $0) } ?? .starting
         Task {
             await shutdown?.value
             guard self.pairGeneration == pairingGeneration else { return }
             guard self.sessionGeneration == generation, !self.isSharing else {
-                if case .starting = self.pairState { self.pairState = .idle }
+                self.pairState = .idle
                 return
             }
-            self.startPairing()
+            self.startPairing(overrideState: dockerTarget.map { .dockerPairing(containerName: $0) }, dockerTarget: dockerTarget, forceDirect: dockerTarget != nil)
         }
     }
 

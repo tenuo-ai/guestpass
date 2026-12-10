@@ -181,8 +181,9 @@ func readBoundedRegularFile(at url: URL, maxBytes: Int = 256 * 1024) -> Data? {
 
 /// Bounded stdio JSON-RPC probe. poll() bounds even a silent server's reads;
 /// stderr goes to /dev/null, and the child is stopped and reaped on every exit.
-func probeTools(command: String, args: [String], environment: [String: String], timeout: TimeInterval = 6) throws -> [[String: Any]] {
+func probeTools(command: String, args: [String], environment: [String: String], timeout: TimeInterval = 6, workingDirectory: String? = nil) throws -> [[String: Any]] {
     let proc = Process(), input = Pipe(), output = Pipe()
+    if let workingDirectory { proc.currentDirectoryURL = URL(fileURLWithPath: workingDirectory) }
     proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
     proc.arguments = [command] + args
     proc.environment = environment

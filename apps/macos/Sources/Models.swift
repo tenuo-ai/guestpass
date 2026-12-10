@@ -139,7 +139,7 @@ struct LocalDockerContainer: Identifiable, Equatable {
 // MARK: - Discovered Local MCP Servers & Tool Selection
 
 struct DiscoveredMcpServer: Identifiable, Equatable {
-    var id: String { "\(source):\(name)" }
+    var id: String { "\(sourceIdentity):\(name)" }
     let name: String
     let source: String
     let command: String?
@@ -147,6 +147,9 @@ struct DiscoveredMcpServer: Identifiable, Equatable {
     let env: [String: String]
     let url: String?
     let headers: [String: String]
+
+    var projectPath: String? = nil
+    var sourceIdentity: String { projectPath.map { "Project:\($0)" } ?? source }
 
     var isStdio: Bool { command != nil }
 }
