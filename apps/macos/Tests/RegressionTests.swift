@@ -10,10 +10,10 @@ struct RegressionTests {
         func rejects(_ action: () throws -> Void) {
             do { try action(); fatalError("Expected rejection") } catch {}
         }
-        func waitUntil(_ ready: () -> Bool) async throws {
+        func waitUntil(line: UInt = #line, _ ready: () -> Bool) async throws {
             let deadline = Date().addingTimeInterval(10)
             while !ready() {
-                check(Date() < deadline, "Timed out waiting for subprocess")
+                check(Date() < deadline, "Timed out waiting for subprocess at line \(line)")
                 try await Task.sleep(nanoseconds: 50_000_000)
             }
         }
@@ -242,12 +242,13 @@ lock=os.path.join(root,'host.lock')
 try: fd=os.open(lock,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
 except FileExistsError:
     sys.stderr.write('address lock collision\n'); sys.exit(1)
-with open(os.path.join(root,'launches'),'a') as f: f.write(json.dumps(args)+'\n')
 def stop(*_):
     time.sleep(.15)
     os.close(fd); os.unlink(lock); sys.exit(0)
 signal.signal(signal.SIGINT,stop)
 signal.signal(signal.SIGTERM,stop)
+# The launch record is the readiness handshake: handlers are installed first.
+with open(os.path.join(root,'launches'),'a') as f: f.write(json.dumps(args)+'\n')
 while True: time.sleep(.05)
 """#.write(to: fakeCLI, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fakeCLI.path)
@@ -280,8 +281,11 @@ while True: time.sleep(.05)
         // Quitting while End Pass is still stopping the host must stop it too.
         let quitting = GuestpassController(homeURL: root, loadSystemState: false)
         quitting.binaryPath = fakeCLI.path
+        let beforeQuitLaunch = try String(contentsOf: root.appendingPathComponent("launches"), encoding: .utf8).split(separator: "\n").count
         quitting.startSession(preset: item, viaWebBridge: false)
-        try await waitUntil { FileManager.default.fileExists(atPath: root.appendingPathComponent("host.lock").path) && quitting.activePresetId == item.id }
+        try await waitUntil {
+            ((try? String(contentsOf: root.appendingPathComponent("launches"), encoding: .utf8)) ?? "").split(separator: "\n").count == beforeQuitLaunch + 1 && quitting.activePresetId == item.id
+        }
         quitting.stopSession()
         quitting.cleanupBeforeQuit()
         check(!FileManager.default.fileExists(atPath: root.appendingPathComponent("host.lock").path), "quit during End Pass stops the host")
@@ -593,9 +597,12 @@ time.sleep(2)
         // Canceling a pending transition must not let a fresh attempt bypass shutdown.
         let restartPair = GuestpassController(homeURL: root, loadSystemState: false)
         restartPair.binaryPath = fakeCLI.path
+        let beforeSession = try String(contentsOf: root.appendingPathComponent("launches"), encoding: .utf8).split(separator: "\n").count
         restartPair.startSession(preset: item, viaWebBridge: false)
-        try await waitUntil { FileManager.default.fileExists(atPath: root.appendingPathComponent("host.lock").path) }
-        let beforeRestart = try String(contentsOf: root.appendingPathComponent("launches"), encoding: .utf8).split(separator: "\n").count
+        try await waitUntil {
+            ((try? String(contentsOf: root.appendingPathComponent("launches"), encoding: .utf8)) ?? "").split(separator: "\n").count == beforeSession + 1
+        }
+        let beforeRestart = beforeSession + 1
         restartPair.stopSessionAndStartPairing()
         restartPair.cancelPairing()
         restartPair.startPairing()
