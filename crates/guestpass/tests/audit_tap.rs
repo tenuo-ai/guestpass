@@ -276,7 +276,8 @@ fn audit_is_static_by_default_maps_recipes_probes_on_opt_in_and_never_leaks_secr
     );
     assert!(
         static_stdout.contains("guestpass preset new ops --from servers")
-            && static_stdout.contains("--ssh-sign-in HOST"),
+            && static_stdout
+                .contains("--ssh-sign-in HOST --control-file ~/.guestpass/control.json"),
         "ssh recipe links:\n{static_stdout}"
     );
     assert!(

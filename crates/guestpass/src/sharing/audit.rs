@@ -2122,7 +2122,7 @@ pub(crate) fn render_report(report: &AuditReport, color: bool, show_next_steps: 
             );
             let _ = writeln!(
                 out,
-                "               → or host-bound sign-in: guestpass expose . --listen --ssh-sign-in HOST"
+                "               → or host-bound sign-in: guestpass expose . --listen --ssh-sign-in HOST --control-file ~/.guestpass/control.json"
             );
         }
         if amb.gcp_project.is_some() || amb.gcp_adc {
