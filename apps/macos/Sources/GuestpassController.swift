@@ -402,6 +402,9 @@ final class GuestpassController: ObservableObject {
         replacing: PresetItem? = nil
     ) -> Bool {
         do {
+            if let replacing, activePresetId == replacing.id {
+                throw AppFailure(message: "Stop sharing this project before editing it")
+            }
             let trimmedPath = projectPath.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedPath.isEmpty else {
                 throw AppFailure(message: "Choose a project folder")
@@ -412,7 +415,7 @@ final class GuestpassController: ObservableObject {
             let rawPR = githubPR.trimmingCharacters(in: .whitespacesAndNewlines)
             let strippedPR = rawPR.hasPrefix("#") ? String(rawPR.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines) : rawPR
             var prNum: UInt64?
-            if !gh.isEmpty && !strippedPR.isEmpty {
+            if !gh.isEmpty && !rawPR.isEmpty {
                 guard let parsed = UInt64(strippedPR), parsed > 0 else {
                     throw AppFailure(message: "Pull request number must be a positive integer")
                 }
@@ -433,7 +436,7 @@ final class GuestpassController: ObservableObject {
                 github: gh.isEmpty ? nil : gh,
                 pr: (!gh.isEmpty && prNum != nil) ? prNum : nil,
                 allowComments: (!gh.isEmpty && allowComments) ? true : nil,
-                listen: base?.listen ?? true,
+                listen: replacing == nil ? true : base?.listen,
                 telegram: base?.telegram,
                 seconds: base?.seconds,
                 projectPath: nil,
@@ -456,16 +459,30 @@ final class GuestpassController: ObservableObject {
                 }
                 let section = cleanName.isEmpty ? "projects" : "named"
                 let newKey = cleanName.isEmpty ? canon : cleanName
+                var saved = try JSONSerialization.jsonObject(with: JSONEncoder().encode(spec)) as! [String: Any]
                 if let old = replacing {
                     let oldSection = old.isNamed ? "named" : "projects"
+                    let oldRecord = (document[oldSection] as? [String: [String: Any]])?[old.key]
+                    guard var preserved = oldRecord else {
+                        throw AppFailure(message: "This preset was removed; reopen the project form")
+                    }
+                    // Change only fields the form edits; preserve CLI and future fields.
+                    for key in ["reads", "lists", "env_info", "command", "github", "pr", "allow_comments", "project_path"] {
+                        preserved[key] = saved[key]
+                    }
+                    if upstreamsPath != nil { preserved["upstreams"] = saved["upstreams"] }
+                    saved = preserved
                     if oldSection != section || old.key != newKey {
+                        guard (document[section] as? [String: Any])?[newKey] == nil else {
+                            throw AppFailure(message: "A preset with that name or project folder already exists")
+                        }
                         var oldEntries = document[oldSection] as? [String: Any] ?? [:]
                         oldEntries.removeValue(forKey: old.key)
                         document[oldSection] = oldEntries
                     }
                 }
                 var entries = document[section] as? [String: Any] ?? [:]
-                entries[newKey] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(spec))
+                entries[newKey] = saved
                 document[section] = entries
                 let count = (document["projects"] as? [String: Any])?.count ?? 0
                 let namedCount = (document["named"] as? [String: Any])?.count ?? 0
@@ -1001,9 +1018,12 @@ final class GuestpassController: ObservableObject {
         stopSession()
         let generation = sessionGeneration
         let shutdown = shutdownTask
+        stopPairProcessSync()
+        let pairingGeneration = pairGeneration
         pairState = .starting
         Task {
             await shutdown?.value
+            guard self.pairGeneration == pairingGeneration else { return }
             guard self.sessionGeneration == generation, !self.isSharing else {
                 if case .starting = self.pairState { self.pairState = .idle }
                 return
@@ -1879,11 +1899,19 @@ final class GuestpassController: ObservableObject {
                 let stopped = await sendActionSucceeded(desc, body: ["op": "stop"])
                 ended = closed || stopped
             }
-            // A terminal session has no process of ours to stop: unless the
-            // CLI confirmed or has exited, it is still running, so show it.
-            if let external, let desc, !ended,
-               !(external.pid > 0 && isProcessGone(external.pid)) {
-                restoreExternalSession(external, desc: desc)
+            // A stop response precedes host teardown and release of address.lock.
+            // Wait for exit before letting a pending pairing task use the address.
+            if let external, let desc {
+                if ended {
+                    let deadline = Date().addingTimeInterval(5)
+                    while !isProcessGone(external.pid) && Date() < deadline && !Task.isCancelled {
+                        try? await Task.sleep(nanoseconds: 50_000_000)
+                    }
+                }
+                if !isProcessGone(external.pid) {
+                    restoreExternalSession(external, desc: desc)
+                    sessionError = "The terminal session is still stopping. Try pairing again after it exits."
+                }
             }
             if let proc {
                 if proc.isRunning {

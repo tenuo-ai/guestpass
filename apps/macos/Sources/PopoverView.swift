@@ -934,7 +934,7 @@ struct PopoverView: View {
         newReadFiles = (item.spec.reads ?? []).joined(separator: ", ")
         newListRoot = !(item.spec.lists ?? []).isEmpty
         newEnvInfo = item.spec.envInfo == true
-        newCommand = displayCommand(item.spec.command ?? [])
+        newCommand = editableCommand(item.spec.command ?? [])
         newGithubRepo = item.spec.github ?? ""
         newGithubPR = item.spec.pr.map(String.init) ?? ""
         newAllowComments = item.spec.allowComments == true

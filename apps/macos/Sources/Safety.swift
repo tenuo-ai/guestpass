@@ -7,6 +7,11 @@ struct AppFailure: LocalizedError {
     var errorDescription: String? { message }
 }
 
+/// Editable quoting that round-trips literal whitespace and shell characters.
+func editableCommand(_ argv: [String]) -> String {
+    argv.map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }.joined(separator: " ")
+}
+
 func parseCommand(_ input: String) throws -> [String] {
     var args: [String] = [], word = ""
     var token = false, single = false, double = false
