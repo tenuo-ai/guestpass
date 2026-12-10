@@ -8,7 +8,8 @@
 //! configuration containing only confirmed tools observed during the session.
 
 use super::audit::{
-    is_confident_readonly, is_jsonrpc_response, sanitize_server_name, shell_quote, use_color,
+    DiscoveredServer, discover_claude_code_servers, ensure_private_dir, is_confident_readonly,
+    is_jsonrpc_response, sanitize_server_name, shell_quote, use_color,
 };
 use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
@@ -21,15 +22,29 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
 const LOG_QUEUE_CAPACITY: usize = 256;
+const FORWARD_CHUNK_BYTES: usize = 8 * 1024;
+const MAX_INSPECT_LINE_BYTES: usize = 256 * 1024;
 
 #[derive(Args, Clone, Debug)]
 pub struct Tap {
+    /// Start Claude Code with a temporary MCP config wrapping every stdio MCP
+    /// server in `~/.claude.json` with `guestpass tap` (leaving `~/.claude.json`
+    /// untouched). Logs and generated configs are written under `~/.guestpass/tap/`.
+    #[arg(long, conflicts_with_all = ["name", "log", "out"])]
+    pub claude: bool,
+    /// Project directory used with `--claude` to also pick up project-scoped
+    /// MCP servers from `~/.claude.json`.
+    #[arg(long = "dir", value_name = "PATH", default_value = ".")]
+    pub dir: PathBuf,
+    /// Override the Claude Code binary path for `--claude` (hidden; for tests).
+    #[arg(long = "claude-bin", hide = true, default_value = "claude")]
+    pub claude_bin: PathBuf,
     /// Upstream server name used in logs and the generated `--upstreams` config
     /// (defaults to the command's basename).
     #[arg(long = "name", value_name = "NAME")]
@@ -49,8 +64,13 @@ pub struct Tap {
     /// Do not print the generated `--upstreams` JSON on exit.
     #[arg(long)]
     pub no_policy: bool,
-    /// Command and arguments of the stdio MCP server to wrap.
-    #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+    /// Command and arguments of the stdio MCP server to wrap (or extra args
+    /// passed through to Claude Code when `--claude` is set).
+    #[arg(
+        required_unless_present = "claude",
+        trailing_var_arg = true,
+        allow_hyphen_values = true
+    )]
     pub command: Vec<String>,
 }
 
@@ -87,9 +107,18 @@ pub(crate) struct TapRecorder {
     args: Vec<String>,
     /// Maps discovered tool name -> `confident_readonly`.
     exposed_tools: BTreeMap<String, bool>,
+    /// Staging buffer for an in-progress paginated `tools/list` sequence.
+    staged_catalog: BTreeMap<String, bool>,
+    /// True once at least one complete (non-truncated) `tools/list` finished
+    /// and has not been invalidated by `notifications/tools/list_changed`.
+    catalog_complete: bool,
+    /// True when the latest `tools/list` response returned a non-empty `nextCursor`,
+    /// meaning the client did not fetch the full catalog.
+    catalog_incomplete: bool,
     observed: BTreeMap<String, ToolStats>,
     pending_calls: HashMap<String, PendingCall>,
-    pending_list_ids: BTreeSet<String>,
+    /// Maps in-flight `tools/list` request id -> `is_first_page` (cursor absent).
+    pending_list_ids: HashMap<String, bool>,
     total_calls: usize,
     total_gated_calls: usize,
     total_secret_hits: u32,
@@ -102,9 +131,12 @@ impl TapRecorder {
             command,
             args,
             exposed_tools: BTreeMap::new(),
+            staged_catalog: BTreeMap::new(),
+            catalog_complete: false,
+            catalog_incomplete: false,
             observed: BTreeMap::new(),
             pending_calls: HashMap::new(),
-            pending_list_ids: BTreeSet::new(),
+            pending_list_ids: HashMap::new(),
             total_calls: 0,
             total_gated_calls: 0,
             total_secret_hits: 0,
@@ -112,10 +144,7 @@ impl TapRecorder {
     }
 
     fn is_tool_readonly(&self, tool: &str) -> bool {
-        self.exposed_tools
-            .get(tool)
-            .copied()
-            .unwrap_or_else(|| is_confident_readonly(tool, None))
+        self.exposed_tools.get(tool).copied().unwrap_or(false)
     }
 
     fn on_client_line(&mut self, line: &str) -> Option<LogLine> {
@@ -129,7 +158,12 @@ impl TapRecorder {
 
         if method == "tools/list" {
             if let Some(id) = id_key {
-                self.pending_list_ids.insert(id);
+                let has_cursor = msg
+                    .get("params")
+                    .and_then(|p| p.get("cursor"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|c| !c.is_empty());
+                self.pending_list_ids.insert(id, !has_cursor);
             }
             return None;
         }
@@ -158,6 +192,7 @@ impl TapRecorder {
                 entry.confirmed = true;
             }
             entry.secret_hits += secret_hits;
+            let confirmed_so_far = entry.confirmed;
 
             if let Some(id) = id_key {
                 self.pending_calls.insert(
@@ -169,6 +204,7 @@ impl TapRecorder {
                 );
             }
 
+            let display_tool = safe_display_tool_name(&tool, confirmed_so_far);
             let meta = summarize_arguments(&arguments, raw_args.len());
             let secret_plain = if secret_hits > 0 {
                 format!(
@@ -180,7 +216,7 @@ impl TapRecorder {
                 String::new()
             };
             let secret_colored = if secret_hits > 0 {
-                format!("  \x1b[33m{secret_plain}\x1b[0m").replace("  \x1b[33m  ", "  \x1b[33m")
+                format!("  \x1b[33m{}\x1b[0m", secret_plain.trim_start())
             } else {
                 String::new()
             };
@@ -191,9 +227,9 @@ impl TapRecorder {
                 (" [MUTATING]", " \x1b[31m[MUTATING]\x1b[0m")
             };
             return Some(LogLine {
-                plain: format!("{ts}  CALL{tag_plain}  {tool}  {meta}{secret_plain}"),
+                plain: format!("{ts}  CALL{tag_plain}  {display_tool}  {meta}{secret_plain}"),
                 colored: format!(
-                    "\x1b[2m{ts}\x1b[0m  CALL{tag_colored}  \x1b[1m{tool}\x1b[0m  {meta}{secret_colored}"
+                    "\x1b[2m{ts}\x1b[0m  CALL{tag_colored}  \x1b[1m{display_tool}\x1b[0m  {meta}{secret_colored}"
                 ),
             });
         }
@@ -207,6 +243,13 @@ impl TapRecorder {
             return None;
         }
         let msg: Value = serde_json::from_str(trimmed).ok()?;
+        if msg.get("method").and_then(Value::as_str) == Some("notifications/tools/list_changed") {
+            self.exposed_tools.clear();
+            self.staged_catalog.clear();
+            self.catalog_complete = false;
+            self.catalog_incomplete = false;
+            return None;
+        }
         if !is_jsonrpc_response(&msg) {
             return None;
         }
@@ -215,30 +258,50 @@ impl TapRecorder {
             .filter(|v| !v.is_null())
             .map(Value::to_string)?;
 
-        if self.pending_list_ids.remove(&id_key) {
-            if let Some(tools) = msg
-                .get("result")
-                .and_then(|r| r.get("tools"))
-                .and_then(Value::as_array)
+        if let Some(is_first_page) = self.pending_list_ids.remove(&id_key) {
+            if let Some(result) = msg.get("result")
+                && let Some(tools) = result.get("tools").and_then(Value::as_array)
             {
+                if is_first_page {
+                    self.staged_catalog.clear();
+                }
                 for t in tools {
                     let Some(name) = t.get("name").and_then(Value::as_str) else {
                         continue;
                     };
                     let readonly = is_confident_readonly(name, t.get("annotations"));
-                    self.exposed_tools.insert(name.to_string(), readonly);
+                    self.staged_catalog.insert(name.to_string(), readonly);
                     if let Some(obs) = self.observed.get_mut(name) {
                         obs.confirmed = true;
                     }
                 }
+                let has_next = result
+                    .get("nextCursor")
+                    .and_then(Value::as_str)
+                    .is_some_and(|c| !c.is_empty());
+                if has_next {
+                    self.catalog_incomplete = true;
+                    self.catalog_complete = false;
+                    self.exposed_tools = self.staged_catalog.clone();
+                } else {
+                    self.catalog_incomplete = false;
+                    self.catalog_complete = true;
+                    self.exposed_tools = std::mem::take(&mut self.staged_catalog);
+                }
                 let gated_count = self.exposed_tools.values().filter(|&&ro| !ro).count();
                 let ts = utc_hms();
+                let plus = if self.catalog_incomplete { "+" } else { "" };
+                let partial = if self.catalog_incomplete {
+                    ", partial list"
+                } else {
+                    ""
+                };
                 let plain = format!(
-                    "{ts}  LIST  {} tools exposed ({gated_count} mutating/unclassified)",
+                    "{ts}  LIST  {}{plus} tools listed ({gated_count} mutating/unannotated{partial})",
                     self.exposed_tools.len()
                 );
                 let colored = format!(
-                    "\x1b[2m{ts}\x1b[0m  LIST  {} tools exposed (\x1b[31m{gated_count} mutating/unclassified\x1b[0m)",
+                    "\x1b[2m{ts}\x1b[0m  LIST  {}{plus} tools listed (\x1b[31m{gated_count} mutating/unannotated\x1b[0m{partial})",
                     self.exposed_tools.len()
                 );
                 return Some(LogLine { plain, colored });
@@ -258,6 +321,7 @@ impl TapRecorder {
             let secret_hits = scan_secret_count(trimmed);
             self.total_secret_hits += secret_hits;
 
+            let mut verified = self.exposed_tools.contains_key(&pending.tool);
             if let Some(entry) = self.observed.get_mut(&pending.tool) {
                 if is_err {
                     entry.errors += 1;
@@ -266,10 +330,12 @@ impl TapRecorder {
                 // (not a JSON-RPC protocol/unknown-tool error).
                 if !rpc_err {
                     entry.confirmed = true;
+                    verified = true;
                 }
                 entry.secret_hits += secret_hits;
             }
 
+            let display_tool = safe_display_tool_name(&pending.tool, verified);
             let status_plain = if is_err { "ERR " } else { "OK  " };
             let status_colored = if is_err {
                 "\x1b[31mERR \x1b[0m"
@@ -294,12 +360,10 @@ impl TapRecorder {
             let size = format_bytes(trimmed.len());
             return Some(LogLine {
                 plain: format!(
-                    "{ts}  {status_plain}  {}  ({elapsed_ms}ms, {size}){secret_plain}",
-                    pending.tool
+                    "{ts}  {status_plain}  {display_tool}  ({elapsed_ms}ms, {size}){secret_plain}",
                 ),
                 colored: format!(
-                    "\x1b[2m{ts}\x1b[0m  {status_colored}  {}  \x1b[2m({elapsed_ms}ms, {size})\x1b[0m{secret_colored}",
-                    pending.tool
+                    "\x1b[2m{ts}\x1b[0m  {status_colored}  {display_tool}  \x1b[2m({elapsed_ms}ms, {size})\x1b[0m{secret_colored}",
                 ),
             });
         }
@@ -308,12 +372,16 @@ impl TapRecorder {
     }
 
     /// Re-evaluates every confirmed observed tool against the latest catalog
-    /// (failing closed into `"ask"` for any tool not confidently read-only).
+    /// (failing closed into `"ask"` for any tool without explicit `readOnlyHint: true`,
+    /// and omitting tools removed from a refreshed complete catalog).
     fn confirmed_tools_and_ask(&self) -> (Vec<String>, Vec<String>) {
         let mut tools = Vec::new();
         let mut ask = Vec::new();
         for (name, st) in &self.observed {
             if !st.confirmed {
+                continue;
+            }
+            if self.catalog_complete && !self.exposed_tools.contains_key(name) {
                 continue;
             }
             tools.push(name.clone());
@@ -379,18 +447,39 @@ impl TapRecorder {
             return s;
         }
         let (confirmed_tools, ask_tools) = self.confirmed_tools_and_ask();
+        let listed_called = confirmed_tools
+            .iter()
+            .filter(|t| self.exposed_tools.contains_key(*t))
+            .count();
+        let unlisted_called = confirmed_tools.len().saturating_sub(listed_called);
         let exposed_note = if self.exposed_tools.is_empty() {
-            format!("{} distinct tools", self.observed.len())
+            format!("{} distinct tools", confirmed_tools.len())
+        } else if self.catalog_incomplete {
+            if unlisted_called > 0 {
+                format!(
+                    "{listed_called} of {}+ listed tools (partial list; +{unlisted_called} outside listed pages)",
+                    self.exposed_tools.len()
+                )
+            } else {
+                format!(
+                    "{listed_called} of {}+ listed tools (partial list)",
+                    self.exposed_tools.len()
+                )
+            }
+        } else if unlisted_called > 0 {
+            format!(
+                "{listed_called} of {} listed tools (+{unlisted_called} outside listed pages)",
+                self.exposed_tools.len()
+            )
         } else {
             format!(
-                "{} of {} exposed tools",
-                confirmed_tools.len(),
+                "{listed_called} of {} listed tools",
                 self.exposed_tools.len()
             )
         };
         let _ = writeln!(
             s,
-            "Observed: {} call{} across {} ({} mutating/unclassified, {} secret pattern{} flagged)",
+            "Observed: {} call{} across {} ({} mutating/unannotated, {} secret pattern{} flagged)",
             self.total_calls,
             if self.total_calls == 1 { "" } else { "s" },
             exposed_note,
@@ -398,21 +487,30 @@ impl TapRecorder {
             self.total_secret_hits,
             if self.total_secret_hits == 1 { "" } else { "s" },
         );
-        let width = self
+        let display_rows: Vec<(String, &ToolStats, &str)> = self
             .observed
-            .keys()
-            .map(String::len)
+            .iter()
+            .map(|(name, st)| {
+                let display = safe_display_tool_name(name, st.confirmed);
+                let kind = if !st.confirmed {
+                    "rejected / unknown tool (excluded from policy)"
+                } else if self.catalog_complete && !self.exposed_tools.contains_key(name) {
+                    "removed from latest tool list (excluded from policy)"
+                } else if !self.is_tool_readonly(name) {
+                    "mutating/unannotated -> gate with \"ask\""
+                } else {
+                    "read-only"
+                };
+                (display, st, kind)
+            })
+            .collect();
+        let width = display_rows
+            .iter()
+            .map(|(d, _, _)| d.len())
             .max()
             .unwrap_or(10)
             .min(40);
-        for (name, st) in &self.observed {
-            let kind = if !st.confirmed {
-                "rejected / unknown tool (excluded from policy)"
-            } else if !self.is_tool_readonly(name) {
-                "mutating/unclassified -> gate with \"ask\""
-            } else {
-                "read-only"
-            };
+        for (display, st, kind) in display_rows {
             let err_note = if st.errors > 0 {
                 format!(", {} err", st.errors)
             } else {
@@ -421,7 +519,7 @@ impl TapRecorder {
             let _ = writeln!(
                 s,
                 "  {:<width$}  {} call{} ({}{})",
-                name,
+                display,
                 st.calls,
                 if st.calls == 1 { "" } else { "s" },
                 kind,
@@ -442,44 +540,43 @@ impl TapRecorder {
                 format!("guestpass expose . --no-auto --upstreams {quoted} --listen")
             } else {
                 format!(
-                    "guestpass expose . --no-auto --upstreams {quoted} --listen --control-file /tmp/guestpass-ctl.json\n  (or replace --control-file with --telegram to approve gated calls on your phone)"
+                    "guestpass expose . --no-auto --upstreams {quoted} --listen --control-file ~/.guestpass/control.json\n  (or replace --control-file with --telegram to approve gated calls on your phone)"
                 )
             }
         };
 
+        let default_out = format!("~/.guestpass/tap/{}-scoped.json", self.server_name);
         if let Some(policy) = self.generated_policy() {
             if let Some(path) = out_path {
                 let _ = writeln!(s);
                 let _ = writeln!(s, "Wrote least-privilege config to {}", path.display());
                 let _ = writeln!(s, "Use with: {}", expose_hint(&path.to_string_lossy()));
+                let _ = writeln!(
+                    s,
+                    "  Note: if this server needs per-server env vars from your MCP client config, add an \"env\" object to that private file."
+                );
             } else if print_policy {
                 let _ = writeln!(s);
                 if self.args.is_empty() {
                     let _ = writeln!(
                         s,
-                        "Least-privilege upstreams config (only confirmed observed tools; mutating/unclassified calls require approval):"
+                        "Least-privilege upstreams config (only confirmed observed tools; mutating/unannotated calls require approval):"
                     );
                     if let Ok(pretty) = serde_json::to_string_pretty(&policy) {
                         let _ = writeln!(s, "{pretty}");
                     }
                     let _ = writeln!(
                         s,
-                        "Save with --out {}-scoped.json, then run: {}",
-                        self.server_name,
-                        expose_hint(&format!("{}-scoped.json", self.server_name))
+                        "Save with --out {default_out}, then run: {}",
+                        expose_hint(&default_out)
                     );
                 } else {
                     // Do not echo raw launch arguments to terminal/log output; direct user to private --out file.
                     let _ = writeln!(
                         s,
-                        "Re-run with --out {}-scoped.json to write a private (chmod 600) least-privilege config without echoing launch arguments here.",
-                        self.server_name
+                        "Re-run with --out {default_out} to write a private (chmod 600) least-privilege config without echoing launch arguments here."
                     );
-                    let _ = writeln!(
-                        s,
-                        "Then run: {}",
-                        expose_hint(&format!("{}-scoped.json", self.server_name))
-                    );
+                    let _ = writeln!(s, "Then run: {}", expose_hint(&default_out));
                 }
             }
         }
@@ -488,7 +585,261 @@ impl TapRecorder {
     }
 }
 
+struct TempFileGuard(PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+struct WrappedClaudeServer {
+    name: String,
+    slug: String,
+    log_path: PathBuf,
+    out_path: PathBuf,
+    before_sig: Option<(u64, u64)>,
+    server: DiscoveredServer,
+}
+
+fn file_sig(path: &Path) -> Option<(u64, u64)> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    Some((meta.ino(), meta.len()))
+}
+
+fn ensure_guestpass_parent(path: &Path) -> Result<()> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
+        && parent.components().any(|c| c.as_os_str() == ".guestpass")
+    {
+        ensure_private_dir(parent)?;
+    }
+    Ok(())
+}
+
+async fn run_claude_tap(args: Tap) -> Result<()> {
+    let home = super::trust::home_dir()?;
+    let cwd = if args.dir.is_absolute() {
+        args.dir.clone()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(&args.dir)
+    };
+    let (stdio_servers, passthrough_servers) = discover_claude_code_servers(&home, &cwd)?;
+    ensure!(
+        !stdio_servers.is_empty(),
+        "no stdio MCP servers found in ~/.claude.json for this directory; add one or run `guestpass tap -- <server-cmd>`"
+    );
+
+    let guestpass_dir = home.join(".guestpass");
+    ensure_private_dir(&guestpass_dir)?;
+    let tap_dir = guestpass_dir.join("tap");
+    ensure_private_dir(&tap_dir)?;
+
+    let exe = std::env::current_exe().context("could not locate current `guestpass` executable")?;
+    let exe_str = exe.to_string_lossy().to_string();
+
+    let mut mcp_servers = Map::new();
+    for (name, val) in passthrough_servers {
+        mcp_servers.insert(name, val);
+    }
+
+    let mut used_slugs = BTreeSet::new();
+    let mut wrapped = Vec::with_capacity(stdio_servers.len());
+    for (name, srv) in stdio_servers {
+        let Some(cmd) = srv.command.clone() else {
+            continue;
+        };
+        let base_slug = sanitize_server_name(&name);
+        let mut slug = base_slug.clone();
+        let mut n = 2usize;
+        while !used_slugs.insert(slug.clone()) {
+            slug = format!("{base_slug}-{n}");
+            n += 1;
+        }
+        let log_path = tap_dir.join(format!("{slug}.log"));
+        let out_path = tap_dir.join(format!("{slug}-scoped.json"));
+        let before_sig = file_sig(&out_path);
+
+        let mut tap_args = vec![
+            "tap".to_string(),
+            "--name".to_string(),
+            name.clone(),
+            "--log".to_string(),
+            log_path.to_string_lossy().to_string(),
+            "--out".to_string(),
+            out_path.to_string_lossy().to_string(),
+        ];
+        if args.show_server_stderr {
+            tap_args.push("--show-server-stderr".to_string());
+        }
+        tap_args.push("--".to_string());
+        tap_args.push(cmd);
+        tap_args.extend(srv.args.iter().cloned());
+
+        let mut entry = Map::new();
+        entry.insert("command".into(), Value::String(exe_str.clone()));
+        entry.insert(
+            "args".into(),
+            Value::Array(tap_args.into_iter().map(Value::String).collect()),
+        );
+        if !srv.env.is_empty() {
+            entry.insert(
+                "env".into(),
+                Value::Object(
+                    srv.env
+                        .iter()
+                        .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+                        .collect(),
+                ),
+            );
+        }
+        mcp_servers.insert(name.clone(), Value::Object(entry));
+
+        wrapped.push(WrappedClaudeServer {
+            name,
+            slug,
+            log_path,
+            out_path,
+            before_sig,
+            server: srv,
+        });
+    }
+
+    let mut root = Map::new();
+    root.insert("mcpServers".into(), Value::Object(mcp_servers));
+    let mut cfg_bytes = serde_json::to_vec_pretty(&Value::Object(root))?;
+    cfg_bytes.push(b'\n');
+
+    let nonce: u64 = rand::random();
+    let tmp_cfg = tap_dir.join(format!(".claude-tap-{nonce:016x}.json"));
+    write_private_atomic(&tmp_cfg, &cfg_bytes)?;
+    let _guard = TempFileGuard(tmp_cfg.clone());
+
+    let watched_names: Vec<&str> = wrapped.iter().map(|w| w.name.as_str()).collect();
+    eprintln!(
+        "guestpass tap --claude: watching {} stdio MCP server{} ({})",
+        wrapped.len(),
+        if wrapped.len() == 1 { "" } else { "s" },
+        watched_names.join(", ")
+    );
+    eprintln!("  ~/.claude.json is untouched; temporary MCP config will be removed on exit.");
+    if let Some(first) = wrapped.first() {
+        eprintln!("  Live log: tail -f ~/.guestpass/tap/{}.log", first.slug);
+    }
+
+    let status = Command::new(&args.claude_bin)
+        .arg("--strict-mcp-config")
+        .arg("--mcp-config")
+        .arg(&tmp_cfg)
+        .args(&args.command)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status()
+        .await
+        .with_context(|| {
+            format!(
+                "could not start `{}` (is Claude Code installed and on PATH?)",
+                args.claude_bin.display()
+            )
+        })?;
+
+    drop(_guard);
+
+    // Enrich any newly written scoped configs with original `env` + `cwd` from `~/.claude.json`
+    // and print a concise session summary.
+    let mut written_any = false;
+    eprintln!();
+    eprintln!("── guestpass tap --claude summary ──");
+    for w in &wrapped {
+        let after_sig = file_sig(&w.out_path);
+        if after_sig.is_none() || after_sig == w.before_sig {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&w.out_path) else {
+            continue;
+        };
+        let Ok(mut policy) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        let server_key = sanitize_server_name(&w.name);
+        let mut tool_count = 0usize;
+        let mut ask_count = 0usize;
+        if let Some(srv_obj) = policy
+            .get_mut("mcpServers")
+            .and_then(Value::as_object_mut)
+            .and_then(|m| m.get_mut(&server_key))
+            .and_then(Value::as_object_mut)
+        {
+            if let Some(dir) = &w.server.launch_dir {
+                srv_obj.insert("cwd".into(), json!(dir));
+            }
+            if !w.server.env.is_empty() {
+                srv_obj.insert(
+                    "env".into(),
+                    Value::Object(
+                        w.server
+                            .env
+                            .iter()
+                            .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+                            .collect(),
+                    ),
+                );
+            }
+            tool_count = srv_obj
+                .get("tools")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            ask_count = srv_obj
+                .get("ask")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+        }
+        let mut enriched = serde_json::to_vec_pretty(&policy)?;
+        enriched.push(b'\n');
+        write_private_atomic(&w.out_path, &enriched)?;
+
+        written_any = true;
+        let display_out = format!("~/.guestpass/tap/{}-scoped.json", w.slug);
+        let quoted_out = shell_quote(&display_out);
+        eprintln!(
+            "  {}: {} tool{} ({} gated under \"ask\") -> {display_out}",
+            w.name,
+            tool_count,
+            if tool_count == 1 { "" } else { "s" },
+            ask_count
+        );
+        if ask_count > 0 {
+            eprintln!(
+                "    Use with: guestpass expose . --no-auto --upstreams {quoted_out} --listen --control-file ~/.guestpass/control.json"
+            );
+        } else {
+            eprintln!(
+                "    Use with: guestpass expose . --no-auto --upstreams {quoted_out} --listen"
+            );
+        }
+    }
+    if !written_any {
+        eprintln!("No MCP tool calls were observed during this session.");
+        if let Some(first) = wrapped.first() {
+            eprintln!(
+                "Logs: {}",
+                first.log_path.parent().unwrap_or(&tap_dir).display()
+            );
+        }
+    }
+
+    if !status.success() && status.code() != Some(130) {
+        bail!("`{}` exited with {status}", args.claude_bin.display());
+    }
+    Ok(())
+}
+
 pub async fn run(args: Tap) -> Result<()> {
+    if args.claude {
+        return run_claude_tap(args).await;
+    }
     let (cmd_bin, cmd_args) = args
         .command
         .split_first()
@@ -580,31 +931,40 @@ pub async fn run(args: Tap) -> Result<()> {
         cmd_args.to_vec(),
     )));
 
-    // Client stdin -> child stdin (lock released before non-blocking log enqueue)
+    // Client stdin -> child stdin (bounded chunk forwarding + capped line inspection)
     let rec_in = Arc::clone(&recorder);
     let tx_in = log_tx.clone();
     let drop_in = Arc::clone(&dropped_logs);
     let in_task = tokio::spawn(async move {
-        let mut reader = BufReader::new(tokio::io::stdin());
-        let mut buf = Vec::new();
-        loop {
-            buf.clear();
-            let n = match reader.read_until(b'\n', &mut buf).await {
-                Ok(n) => n,
-                Err(_) => break,
-            };
+        let mut stdin = tokio::io::stdin();
+        let mut chunk = [0u8; FORWARD_CHUNK_BYTES];
+        let mut inspect_buf = Vec::new();
+        let mut oversized = false;
+        while let Ok(n) = stdin.read(&mut chunk).await {
             if n == 0 {
+                if !oversized && !inspect_buf.is_empty() {
+                    let log_line = std::str::from_utf8(&inspect_buf)
+                        .ok()
+                        .and_then(|text| rec_in.lock().ok()?.on_client_line(text));
+                    if let Some(line) = log_line
+                        && tx_in.try_send(line).is_err()
+                    {
+                        drop_in.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
                 break;
             }
-            let log_line = std::str::from_utf8(&buf)
-                .ok()
-                .and_then(|text| rec_in.lock().ok()?.on_client_line(text));
-            if let Some(line) = log_line
-                && tx_in.try_send(line).is_err()
-            {
-                drop_in.fetch_add(1, Ordering::Relaxed);
-            }
-            if child_stdin.write_all(&buf).await.is_err() {
+            let slice = &chunk[..n];
+            feed_inspect_chunk(
+                slice,
+                &mut inspect_buf,
+                &mut oversized,
+                &rec_in,
+                &tx_in,
+                &drop_in,
+                true,
+            );
+            if child_stdin.write_all(slice).await.is_err() {
                 break;
             }
             if child_stdin.flush().await.is_err() {
@@ -614,50 +974,79 @@ pub async fn run(args: Tap) -> Result<()> {
         let _ = child_stdin.shutdown().await;
     });
 
-    // Child stdout -> client stdout (lock released before non-blocking log enqueue)
+    // Child stdout -> client stdout (bounded chunk forwarding + capped line inspection)
     let rec_out = Arc::clone(&recorder);
     let tx_out = log_tx.clone();
     let drop_out = Arc::clone(&dropped_logs);
     let out_task = tokio::spawn(async move {
-        let mut reader = BufReader::new(child_stdout);
+        let mut child_stdout = child_stdout;
         let mut stdout = tokio::io::stdout();
-        let mut buf = Vec::new();
+        let mut chunk = [0u8; FORWARD_CHUNK_BYTES];
+        let mut inspect_buf = Vec::new();
+        let mut oversized = false;
         loop {
-            buf.clear();
-            let n = match reader.read_until(b'\n', &mut buf).await {
-                Ok(n) => n,
-                Err(_) => break,
-            };
+            let n = child_stdout
+                .read(&mut chunk)
+                .await
+                .context("failed reading wrapped MCP server stdout")?;
             if n == 0 {
+                if !oversized && !inspect_buf.is_empty() {
+                    let log_line = std::str::from_utf8(&inspect_buf)
+                        .ok()
+                        .and_then(|text| rec_out.lock().ok()?.on_server_line(text));
+                    if let Some(line) = log_line
+                        && tx_out.try_send(line).is_err()
+                    {
+                        drop_out.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
                 break;
             }
-            let log_line = std::str::from_utf8(&buf)
-                .ok()
-                .and_then(|text| rec_out.lock().ok()?.on_server_line(text));
-            if let Some(line) = log_line
-                && tx_out.try_send(line).is_err()
-            {
-                drop_out.fetch_add(1, Ordering::Relaxed);
-            }
-            if stdout.write_all(&buf).await.is_err() {
-                break;
-            }
-            if stdout.flush().await.is_err() {
-                break;
-            }
+            let slice = &chunk[..n];
+            feed_inspect_chunk(
+                slice,
+                &mut inspect_buf,
+                &mut oversized,
+                &rec_out,
+                &tx_out,
+                &drop_out,
+                false,
+            );
+            stdout
+                .write_all(slice)
+                .await
+                .context("failed forwarding MCP server response to client stdout")?;
+            stdout
+                .flush()
+                .await
+                .context("failed flushing MCP server response to client stdout")?;
         }
+        Ok::<(), anyhow::Error>(())
     });
 
     let mut sigterm =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+    let mut in_task = in_task;
     let mut out_task = out_task;
     let mut signal_shutdown = false;
+    let mut forward_err: Option<anyhow::Error> = None;
 
-    // Wait for child stdout EOF (natural end, even after client half-closes stdin)
+    // Wait for child stdout EOF, client stdin EOF (followed by a bounded stdout drain),
     // or explicit SIGINT/SIGTERM shutdown.
     tokio::select! {
-        _ = &mut out_task => {
+        res = &mut out_task => {
             in_task.abort();
+            if let Ok(Err(e)) = res {
+                forward_err = Some(e);
+            }
+        }
+        _ = &mut in_task => {
+            // Client closed stdin; allow a bounded drain for in-flight server responses.
+            match tokio::time::timeout(Duration::from_secs(5), &mut out_task).await {
+                Ok(Ok(Err(e))) => forward_err = Some(e),
+                Ok(_) => {}
+                Err(_) => out_task.abort(),
+            }
         }
         _ = tokio::signal::ctrl_c() => {
             signal_shutdown = true;
@@ -680,8 +1069,7 @@ pub async fn run(args: Tap) -> Result<()> {
         let _ = child.kill().await;
         child.wait().await.ok()
     } else {
-        // Child closed stdout; wait briefly for natural exit before forcing termination.
-        match tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await {
+        match tokio::time::timeout(Duration::from_secs(5), child.wait()).await {
             Ok(Ok(status)) => Some(status),
             _ => {
                 let _ = child.kill().await;
@@ -690,19 +1078,13 @@ pub async fn run(args: Tap) -> Result<()> {
         }
     };
 
-    let dropped = dropped_logs.load(Ordering::Relaxed);
-    let (policy, summary) = {
+    let policy = {
         let guard = recorder.lock().expect("tap recorder lock");
-        let policy = guard.generated_policy();
-        let write_target = if policy.is_some() {
-            args.out.as_deref()
-        } else {
-            None
-        };
-        let summary = guard.render_summary(write_target, !args.no_policy, dropped);
-        (policy, summary)
+        guard.generated_policy()
     };
 
+    // Write the private policy BEFORE rendering the summary so success instructions
+    // are only printed when the file was actually written.
     let write_res = if let (Some(path), Some(policy_val)) = (&args.out, &policy) {
         let mut bytes = serde_json::to_vec_pretty(policy_val)?;
         bytes.push(b'\n');
@@ -711,13 +1093,37 @@ pub async fn run(args: Tap) -> Result<()> {
         Ok(())
     };
 
+    let dropped = dropped_logs.load(Ordering::Relaxed);
+    let summary = {
+        let guard = recorder.lock().expect("tap recorder lock");
+        let write_target = if policy.is_some() && write_res.is_ok() {
+            args.out.as_deref()
+        } else {
+            None
+        };
+        guard.render_summary(write_target, !args.no_policy, dropped)
+    };
+
+    let drain_deadline = Instant::now() + Duration::from_secs(1);
     for line in summary.lines() {
-        let _ = log_tx.send(LogLine::same(line.to_string())).await;
+        let remaining = drain_deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        if tokio::time::timeout(remaining, log_tx.send(LogLine::same(line.to_string())))
+            .await
+            .is_err()
+        {
+            break;
+        }
     }
     drop(log_tx);
-    let _ = writer_task.await;
+    let _ = tokio::time::timeout(Duration::from_secs(1), writer_task).await;
 
     write_res?;
+    if let Some(err) = forward_err {
+        return Err(err);
+    }
 
     if !signal_shutdown
         && let Some(status) = exit_status
@@ -729,21 +1135,76 @@ pub async fn run(args: Tap) -> Result<()> {
     Ok(())
 }
 
-/// Summarizes tool arguments by key names and payload size only — never logs
-/// raw argument values so short credentials in ordinary fields cannot leak.
+fn feed_inspect_chunk(
+    slice: &[u8],
+    inspect_buf: &mut Vec<u8>,
+    oversized: &mut bool,
+    recorder: &Arc<Mutex<TapRecorder>>,
+    tx: &mpsc::Sender<LogLine>,
+    dropped: &AtomicUsize,
+    from_client: bool,
+) {
+    let mut start = 0usize;
+    for (idx, &b) in slice.iter().enumerate() {
+        if b == b'\n' {
+            let part = &slice[start..idx];
+            if !*oversized && inspect_buf.len() + part.len() <= MAX_INSPECT_LINE_BYTES {
+                inspect_buf.extend_from_slice(part);
+                let log_line = std::str::from_utf8(inspect_buf).ok().and_then(|text| {
+                    let mut guard = recorder.lock().ok()?;
+                    if from_client {
+                        guard.on_client_line(text)
+                    } else {
+                        guard.on_server_line(text)
+                    }
+                });
+                if let Some(line) = log_line
+                    && tx.try_send(line).is_err()
+                {
+                    dropped.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            inspect_buf.clear();
+            *oversized = false;
+            start = idx + 1;
+        }
+    }
+    let tail = &slice[start..];
+    if !tail.is_empty() && !*oversized {
+        if inspect_buf.len() + tail.len() <= MAX_INSPECT_LINE_BYTES {
+            inspect_buf.extend_from_slice(tail);
+        } else {
+            inspect_buf.clear();
+            *oversized = true;
+        }
+    }
+}
+
+/// Sanitizes tool names for terminal/log display and hides unverified names so
+/// rejected requests cannot smuggle secrets or terminal control sequences into logs.
+fn safe_display_tool_name(name: &str, verified: bool) -> String {
+    if !verified {
+        return "<unverified tool>".to_string();
+    }
+    let cleaned: String = name.chars().filter(|c| !c.is_control()).take(64).collect();
+    if cleaned.is_empty() {
+        "<unverified tool>".to_string()
+    } else {
+        cleaned
+    }
+}
+
+/// Summarizes tool arguments by key count and payload size only — never logs
+/// raw argument values or caller-controlled key strings.
 fn summarize_arguments(arguments: &Value, raw_bytes: usize) -> String {
     match arguments.as_object() {
         Some(map) if map.is_empty() => "{}".to_string(),
-        Some(map) => {
-            let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
-            keys.sort_unstable();
-            let shown = if keys.len() <= 5 {
-                keys.join(", ")
-            } else {
-                format!("{}, +{} more", keys[..5].join(", "), keys.len() - 5)
-            };
-            format!("keys=[{shown}] ({})", format_bytes(raw_bytes))
-        }
+        Some(map) => format!(
+            "{} key{} ({})",
+            map.len(),
+            if map.len() == 1 { "" } else { "s" },
+            format_bytes(raw_bytes)
+        ),
         None => format!("({})", format_bytes(raw_bytes)),
     }
 }
@@ -763,6 +1224,7 @@ fn scan_secret_count(text: &str) -> u32 {
 
 fn open_private_log(path: &Path) -> Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
+    ensure_guestpass_parent(path)?;
     let file = OpenOptions::new()
         .create(true)
         .append(true)
@@ -787,6 +1249,7 @@ fn open_private_log(path: &Path) -> Result<std::fs::File> {
 
 pub(crate) fn write_private_atomic(path: &Path, data: &[u8]) -> Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
+    ensure_guestpass_parent(path)?;
     if let Ok(meta) = std::fs::symlink_metadata(path) {
         ensure!(
             meta.is_file() && !meta.file_type().is_symlink(),

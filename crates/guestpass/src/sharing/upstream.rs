@@ -80,6 +80,11 @@ impl Upstreams {
                     held_secrets.push(token.into());
                 }
             }
+            for secret in
+                super::audit::extract_arg_and_url_secrets(&config.args, config.url.as_deref())
+            {
+                held_secrets.push(secret);
+            }
             ensure!(
                 !name.is_empty()
                     && name.len() <= 64

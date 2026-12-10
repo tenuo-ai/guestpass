@@ -74,6 +74,9 @@ messages.";
 const START: &str = "Your agent can use another machine: listed files, exact offline commands and \
 local MCP tools.
 
+See what your agents can use from this machine and how to share each one cleanly:
+    guestpass audit
+
 Try both sides of a session on a sample project. Nothing is sent anywhere:
     guestpass demo
 
@@ -142,17 +145,18 @@ enum Command {
     /// List built-in recipes: starting points for a preset, such as
     /// checking and fixing your servers. Make one with `guestpass preset new NAME --from ID`.
     Recipe(sharing::recipes::RecipeCmd),
-    /// Scan local MCP client configs and show exposed mutating tools and plaintext credentials.
+    /// See what your agents can use from this machine and how to share each one cleanly.
     ///
-    /// Inspects Claude Code, Claude Desktop, Cursor, Windsurf, and project `.mcp.json`
-    /// without printing secret values, and probes owner-configured stdio MCP servers
-    /// to show what is reachable without approval.
+    /// Static and offline by default (starts no servers). Inspects Claude Code,
+    /// Claude Desktop, Codex CLI, Gemini CLI, Cursor, Windsurf, VS Code, project
+    /// configs, and local host tools/credentials without printing secret values.
+    /// Pass `--probe` to inspect stdio MCP server tool lists.
     Audit(sharing::audit::Audit),
-    /// Watch a stdio MCP server's live tool calls and generate a least-privilege config.
+    /// Watch live MCP tool calls and generate a least-privilege config.
     ///
-    /// Forwards all JSON-RPC traffic unchanged without blocking calls, logs each call
-    /// with latency, mutating status, and secret-pattern flags to stderr, and prints or
-    /// writes a `--upstreams` JSON allowlist containing only the tools actually called.
+    /// Use `guestpass tap --claude` to launch Claude Code with every stdio MCP
+    /// server wrapped via a temporary config (leaving `~/.claude.json` untouched),
+    /// or `guestpass tap -- <server-cmd>` to wrap one server directly.
     Tap(sharing::tap::Tap),
     /// Try both sides of a session on a sample project. Nothing is sent.
     ///
