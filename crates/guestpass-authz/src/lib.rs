@@ -1421,4 +1421,91 @@ mod tests {
                 .is_err()
         );
     }
+    #[test]
+    fn sign_in_binds_every_request_field_to_proof_and_approval() {
+        let key =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEr/1jivRd3VWwmIZz+CrvCvuWaQUY1Esk+7y8qOP5S2";
+        let m = Manifest::from_groups(
+            PolicyRef {
+                source: "owner-selected".into(),
+                commit: "sharing-v2".into(),
+            },
+            vec![(
+                "sign in".into(),
+                vec![Target::SignIn {
+                    key: key.into(),
+                    hosts: vec![guestpass_manifest::RemoteHost {
+                        alias: "host".into(),
+                        host_key: key.into(),
+                    }],
+                    plain: vec![],
+                }],
+            )],
+        )
+        .unwrap();
+        let item = m.get(1).unwrap();
+        let root = SigningKey::generate();
+        let holder = SigningKey::generate();
+        let session = Session::new(root.public_key(), m.clone()).unwrap();
+        let items = BTreeSet::from([1]);
+        let warrant =
+            mint_guest_asking(&root, holder.public_key(), &m, &items, &items, TTL, 0).unwrap();
+        let chain = std::slice::from_ref(&warrant);
+        let tool = item.target.tool().name();
+        // Cryptographic SSH validity is checked by the tools crate. Here the
+        // authorization layer must bind every byte of the request it receives.
+        let request = serde_json::json!({
+            "host_key": "aG9zdA==", "session_id": "c2Vzc2lvbg==",
+            "host_signature": "cHJvb2Y=", "data": "c2lnbiBpbg==", "flags": 0
+        });
+        let call = call_args_with(item, &request).unwrap();
+        let pop = warrant.sign(&holder, tool, &call).unwrap();
+        let Denial::ApprovalNeeded(hash) = session
+            .authorize_approved(chain, &holder.public_key(), tool, &call, &pop, &[])
+            .unwrap_err()
+        else {
+            panic!("expected approval gate")
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let approval = approve(&root, hash, now, &request).unwrap();
+        let approvals = std::slice::from_ref(&approval);
+        assert!(
+            session
+                .authorize_approved(chain, &holder.public_key(), tool, &call, &pop, approvals)
+                .is_ok()
+        );
+        for field in ["host_key", "session_id", "host_signature", "data", "flags"] {
+            let mut changed = request.clone();
+            changed[field] = if field == "flags" {
+                serde_json::json!(2)
+            } else {
+                serde_json::json!("Y2hhbmdlZA==")
+            };
+            let other = call_args_with(item, &changed).unwrap();
+            assert!(!approval_is_for(&approval, &changed), "{field}");
+            assert!(
+                session
+                    .authorize_approved(chain, &holder.public_key(), tool, &other, &pop, approvals)
+                    .is_err(),
+                "old proof accepted changed {field}"
+            );
+            let fresh_pop = warrant.sign(&holder, tool, &other).unwrap();
+            assert!(
+                session
+                    .authorize_approved(
+                        chain,
+                        &holder.public_key(),
+                        tool,
+                        &other,
+                        &fresh_pop,
+                        approvals
+                    )
+                    .is_err(),
+                "old approval accepted changed {field}"
+            );
+        }
+    }
 }

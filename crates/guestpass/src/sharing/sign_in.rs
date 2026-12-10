@@ -128,6 +128,7 @@ fn said_hostbound(log: &str) -> Option<bool> {
     let after = &lines[verified + 1..];
     if after.iter().any(|line| {
         line.starts_with("debug1: kex_ext_info_check_ver: publickey-hostbound@openssh.com=")
+            || line.starts_with("debug1: kex_input_ext_info: publickey-hostbound@openssh.com=")
     }) {
         Some(true)
     } else if after.contains(&"debug1: SSH2_MSG_EXT_INFO received") {
@@ -212,6 +213,9 @@ mod tests {
             "{known}debug1: SSH2_MSG_EXT_INFO received\ndebug1: kex_ext_info_check_ver: ping@openssh.com=<0>\n"
         );
         assert_eq!(said_hostbound(&github), Some(true));
+        let older = github.replace("kex_ext_info_check_ver:", "kex_input_ext_info:");
+        assert_eq!(said_hostbound(&older), Some(true));
+        assert_eq!(said_hostbound(&older.replace(known, "")), None);
         assert_eq!(said_hostbound(&gitlab), Some(false));
         assert_eq!(
             said_hostbound("ssh: connect to host x port 22: Connection refused"),
