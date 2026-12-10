@@ -767,7 +767,7 @@ struct PopoverView: View {
                         .foregroundColor(brandAccent)
                     Text(srv.name)
                         .font(.system(size: 13, weight: .semibold))
-                    Text("(\(srv.source))")
+                    Text(srv.projectPath ?? srv.source)
                         .font(.system(size: 11.5))
                         .foregroundColor(.secondary)
                     Spacer()
@@ -883,7 +883,7 @@ struct PopoverView: View {
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(srv.name)
                                     .font(.system(size: 13, weight: .medium))
-                                Text("\(srv.source) · \(srv.isStdio ? "stdio" : "HTTP")")
+                                Text("\(srv.projectPath ?? srv.source) · \(srv.isStdio ? "stdio" : "HTTP")")
                                     .font(.system(size: 11))
                                     .foregroundColor(.secondary)
                             }
