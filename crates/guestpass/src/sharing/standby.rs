@@ -1481,7 +1481,9 @@ pub async fn run(args: Standby) -> Result<()> {
             // standby serves it: ssh there would go through that agent's
             // guestpass, so this one does not start.
             Err(error) => {
-                endpoint.close().await;
+                if let Some(id) = &server.identity {
+                    id.endpoint.close().await;
+                }
                 return Err(error.context(
                     "the SSH sign-in socket asked for with --ssh-agent-socket cannot be served: only one agent in this box can use it at a time",
                 ));
