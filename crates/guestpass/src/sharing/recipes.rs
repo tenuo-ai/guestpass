@@ -286,6 +286,94 @@ pub struct NewArgs {
     /// Replace a preset that already has this name.
     #[arg(long)]
     replace: bool,
+    /// The active kubectl context's cluster, read when the recipe starts.
+    #[arg(skip)]
+    kube: Option<KubeCluster>,
+}
+
+/// The cluster of the active kubectl context, read from the kubeconfig
+/// without contacting the cluster.
+#[derive(Clone, Debug, Default)]
+pub struct KubeCluster {
+    context: String,
+    server: String,
+    namespace: Option<String>,
+    ca: Option<KubeCa>,
+}
+
+#[derive(Clone, Debug)]
+enum KubeCa {
+    File(PathBuf),
+    Pem(Vec<u8>),
+}
+
+/// Reads the active context as kubectl would: the files in `KUBECONFIG`, the
+/// first to set a value winning, else `~/.kube/config`.
+fn active_cluster(home: &Path) -> Option<KubeCluster> {
+    let paths: Vec<PathBuf> = match std::env::var_os("KUBECONFIG").filter(|v| !v.is_empty()) {
+        Some(list) => std::env::split_paths(&list).collect(),
+        None => vec![home.join(".kube/config")],
+    };
+    cluster_from(paths)
+}
+
+fn cluster_from(paths: Vec<PathBuf>) -> Option<KubeCluster> {
+    use serde_yaml::Value as Yaml;
+    let docs: Vec<(PathBuf, Yaml)> = paths
+        .into_iter()
+        .filter_map(|path| {
+            let meta = std::fs::metadata(&path).ok()?;
+            if !meta.is_file() || meta.len() > 4 * 1024 * 1024 {
+                return None;
+            }
+            let doc = serde_yaml::from_slice(&std::fs::read(&path).ok()?).ok()?;
+            Some((path, doc))
+        })
+        .collect();
+    fn text(v: Option<&serde_yaml::Value>) -> Option<&str> {
+        v.and_then(serde_yaml::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+    let context = docs
+        .iter()
+        .find_map(|(_, d)| text(d.get("current-context")))?
+        .to_string();
+    let named = |list: &str, name: &str| {
+        docs.iter().find_map(|(path, d)| {
+            d.get(list)?
+                .as_sequence()?
+                .iter()
+                .find(|e| text(e.get("name")) == Some(name))
+                .map(|e| (path.clone(), e.clone()))
+        })
+    };
+    let (_, ctx) = named("contexts", &context)?;
+    let ctx = ctx.get("context")?;
+    let namespace = text(ctx.get("namespace")).map(String::from);
+    let (file, cluster) = named("clusters", text(ctx.get("cluster"))?)?;
+    let cluster = cluster.get("cluster")?;
+    let server = text(cluster.get("server"))?.to_string();
+    let ca = if let Some(data) = text(cluster.get("certificate-authority-data")) {
+        data_encoding::BASE64
+            .decode(data.as_bytes())
+            .ok()
+            .map(KubeCa::Pem)
+    } else {
+        text(cluster.get("certificate-authority")).map(|path| {
+            let path = PathBuf::from(path);
+            KubeCa::File(match (path.is_relative(), file.parent()) {
+                (true, Some(dir)) => dir.join(path),
+                _ => path,
+            })
+        })
+    };
+    Some(KubeCluster {
+        context,
+        server,
+        namespace,
+        ca,
+    })
 }
 
 type Ask<'a> = Box<dyn FnMut(&str) -> Result<String> + 'a>;
@@ -354,6 +442,8 @@ pub(super) struct Plan {
     review: Vec<String>,
     /// Whether some tool waits for the owner at each call.
     asks: bool,
+    /// Files written, private, once the review is accepted.
+    files: Vec<(PathBuf, Vec<u8>)>,
 }
 
 /// Where the owner answers calls that wait.
@@ -404,6 +494,10 @@ pub fn new_preset(home: &Path, cwd: &Path, args: NewArgs) -> Result<()> {
         Box::new(|host: &str, key: &str, words: &[&str]| servers::look(host, key, words)) as Look
     });
     let confirm = !args.yes;
+    let mut args = args;
+    if args.from == "k8s-readonly" {
+        args.kube = active_cluster(home);
+    }
     let label = make(home, cwd, &args, ask, look, |review| {
         eprintln!();
         for line in review {
@@ -466,7 +560,7 @@ fn make(
     let mut plan = match recipe.id {
         "servers" => servers_plan(home, &mut answers)?,
         "postgres-readonly" => postgres(&mut answers)?,
-        "k8s-readonly" => kubernetes(&mut answers)?,
+        "k8s-readonly" => kubernetes(home, args, &mut answers)?,
         _ => bail!(unknown(recipe.id)),
     };
     let approve = match plan.asks {
@@ -498,6 +592,13 @@ fn make(
     lines.extend(plan.review.iter().cloned());
     if !review(&lines)? {
         return Ok(None);
+    }
+
+    for (path, data) in &plan.files {
+        if let Some(dir) = path.parent() {
+            super::audit::ensure_private_dir(dir)?;
+        }
+        super::tap::write_private_atomic(path, data)?;
     }
 
     // A file of its own for each preset made: replacing or removing a
@@ -848,6 +949,7 @@ fn servers_plan(home: &Path, answers: &mut Answers) -> Result<Plan> {
         upstreams: None,
         review,
         asks,
+        files: vec![],
     })
 }
 
@@ -855,6 +957,10 @@ fn servers_plan(home: &Path, answers: &mut Answers) -> Result<Plan> {
 /// `path` made absolute, without following links: a link such as a
 /// rotated token's is kept, so each read finds what it points to then.
 fn absolute(path: &str) -> Result<PathBuf> {
+    // `--set key=~/x` reaches us with the tilde unexpanded in most shells.
+    if let Some(rest) = path.strip_prefix("~/") {
+        return Ok(trust::home_dir()?.join(rest));
+    }
     let path = PathBuf::from(path);
     Ok(match path.is_absolute() {
         true => path,
@@ -929,26 +1035,64 @@ fn postgres(answers: &mut Answers) -> Result<Plan> {
         servers: vec![],
         review,
         asks: true,
+        files: vec![],
     })
 }
 
-fn kubernetes(answers: &mut Answers) -> Result<Plan> {
-    let namespace = answers.get("namespace", "Namespace", None)?;
+/// The commands that make a read-only service account in `namespace` and
+/// save a token for it at `token`.
+fn token_steps(namespace: &str, logs: bool, token: &str) -> String {
+    let sa = "guestpass-diagnostics";
+    let mut lines = vec![
+        format!(
+            "No token file yet. These make a read-only service account in namespace {namespace} and save a token for it. They run with your own cluster access:"
+        ),
+        format!("  kubectl -n {namespace} create serviceaccount {sa}"),
+        format!(
+            "  kubectl -n {namespace} create role {sa} --verb=get,list --resource=pods,events,deployments.apps,replicasets.apps,statefulsets.apps,daemonsets.apps,jobs.batch"
+        ),
+        format!(
+            "  kubectl -n {namespace} create rolebinding {sa} --role={sa} --serviceaccount={namespace}:{sa}"
+        ),
+    ];
+    if logs {
+        lines.push(format!(
+            "  kubectl -n {namespace} create role {sa}-logs --verb=get --resource=pods/log"
+        ));
+        lines.push(format!("  kubectl -n {namespace} create rolebinding {sa}-logs --role={sa}-logs --serviceaccount={namespace}:{sa}"));
+    }
+    lines.push(format!(
+        "  (umask 077; mkdir -p ~/.guestpass/k8s && kubectl -n {namespace} create token {sa} --duration=24h > {token})"
+    ));
+    lines.push(
+        "The token lasts a day; run the last line again to renew it. Nothing needs restarting."
+            .into(),
+    );
+    lines.join("\n")
+}
+
+fn kubernetes(home: &Path, args: &NewArgs, answers: &mut Answers) -> Result<Plan> {
+    let cluster = args.kube.as_ref();
+    if let Some(c) = cluster
+        && answers.ask.is_some()
+    {
+        eprintln!("From kubectl context {}:", c.context);
+    }
+    let namespace = answers.get(
+        "namespace",
+        "Namespace",
+        cluster.map(|c| c.namespace.as_deref().unwrap_or("default")),
+    )?;
     super::kubernetes::namespace(&namespace)?;
     let deployment = answers.get("deployment", "Deployment", None)?;
     super::kubernetes::name(&deployment)?;
-    let api = answers.get("api-server", "API server URL", None)?;
+    let api = answers.get(
+        "api-server",
+        "API server URL",
+        cluster.map(|c| c.server.as_str()),
+    )?;
     let url = super::kubernetes::api_origin(&api)?;
     ensure!(url.scheme() == "https", "the API server must use https");
-    let token = private_file(
-        &answers.get(
-            "token-file",
-            "File holding a read-only service-account token",
-            None,
-        )?,
-        "token file",
-    )?;
-    let ca = answers.get("ca-file", "Cluster CA file (PEM)", None)?;
     let logs = match answers
         .get("logs", "Offer bounded pod logs too? (yes/no)", Some("no"))?
         .to_ascii_lowercase()
@@ -958,6 +1102,44 @@ fn kubernetes(answers: &mut Answers) -> Result<Plan> {
         "no" | "n" => false,
         other => bail!("logs takes yes or no, not \"{other}\""),
     };
+    // One token file for each preset, beside its CA: two clusters with the
+    // same namespace never share one.
+    let preset = args.name.trim();
+    let shown = format!("~/.guestpass/k8s/{preset}-token");
+    let saved = home.join(".guestpass/k8s").join(format!("{preset}-token"));
+    let default = saved
+        .is_file()
+        .then(|| saved.to_string_lossy().into_owned());
+    if default.is_none() && !answers.set.contains_key("token-file") {
+        let steps = token_steps(&namespace, logs, &shown);
+        match answers.ask {
+            Some(_) => eprintln!("{steps}"),
+            None => bail!("{steps}\nThen run this again with --set token-file={shown}"),
+        }
+    }
+    let token = private_file(
+        &answers.get(
+            "token-file",
+            "File holding the service account's token",
+            default.as_deref(),
+        )?,
+        "token file",
+    )?;
+    // A CA given inline in the kubeconfig is saved next to the token.
+    let inline_ca = home
+        .join(".guestpass/k8s")
+        .join(format!("{}-ca.pem", args.name.trim()));
+    let ca_default = match cluster.and_then(|c| c.ca.as_ref()) {
+        Some(KubeCa::File(path)) => Some(path.to_string_lossy().into_owned()),
+        Some(KubeCa::Pem(_)) => Some(inline_ca.to_string_lossy().into_owned()),
+        None => None,
+    };
+    let ca = absolute(&answers.get("ca-file", "Cluster CA file (PEM)", ca_default.as_deref())?)?;
+    let mut files = vec![];
+    match cluster.and_then(|c| c.ca.as_ref()) {
+        Some(KubeCa::Pem(pem)) if ca == inline_ca => files.push((ca.clone(), pem.clone())),
+        _ => ensure!(ca.is_file(), "CA file {} does not exist", ca.display()),
+    }
     let mut args = vec![
         "k8s-tools".to_string(),
         "--namespace".into(),
@@ -968,11 +1150,9 @@ fn kubernetes(answers: &mut Answers) -> Result<Plan> {
         api,
         "--token-file".into(),
         token.to_string_lossy().into_owned(),
+        "--ca-file".into(),
+        ca.to_string_lossy().into_owned(),
     ];
-    let ca = absolute(&ca)?;
-    ensure!(ca.is_file(), "CA file {} does not exist", ca.display());
-    args.push("--ca-file".into());
-    args.push(ca.to_string_lossy().into_owned());
     let mut tools = vec!["k8s_list", "k8s_get", "k8s_events"];
     if logs {
         args.push("--allow-logs".into());
@@ -991,6 +1171,7 @@ fn kubernetes(answers: &mut Answers) -> Result<Plan> {
         servers: vec![],
         review,
         asks: false,
+        files,
     })
 }
 
@@ -1010,6 +1191,7 @@ mod tests {
             set: set.iter().map(|s| s.to_string()).collect(),
             yes: true,
             replace: false,
+            kube: None,
         }
     }
 
@@ -1454,6 +1636,95 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn kubernetes_recipe_starts_from_the_active_context() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, home, cwd) = home();
+        // Two files, as KUBECONFIG may list: the first to set a value wins.
+        let first = dir.path().join("a.yaml");
+        std::fs::write(&first, "current-context: gke_p_z_c\n").unwrap();
+        let second = dir.path().join("b.yaml");
+        std::fs::write(
+            &second,
+            "apiVersion: v1\ncurrent-context: other\nclusters:\n- name: gke_p_z_c\n  cluster:\n    server: https://203.0.113.10\n    certificate-authority-data: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCg==\ncontexts:\n- name: gke_p_z_c\n  context:\n    cluster: gke_p_z_c\n    user: gke_p_z_c\n    namespace: staging\nusers:\n- name: gke_p_z_c\n  user:\n    exec:\n      command: gke-gcloud-auth-plugin\n",
+        )
+        .unwrap();
+        let cluster = cluster_from(vec![first, second]).unwrap();
+        assert_eq!(cluster.context, "gke_p_z_c");
+        assert_eq!(cluster.server, "https://203.0.113.10");
+        assert_eq!(cluster.namespace.as_deref(), Some("staging"));
+        let ca = home.join(".guestpass/k8s/k-ca.pem");
+
+        // No token file yet: the error says how to make one, and where.
+        let mut first_try = from("k", "k8s-readonly", &["deployment=api"]);
+        first_try.kube = Some(cluster.clone());
+        let error = make(&home, &cwd, &first_try, None, None, |_| Ok(true))
+            .unwrap_err()
+            .to_string();
+        for part in [
+            "kubectl -n staging create serviceaccount guestpass-diagnostics",
+            "--serviceaccount=staging:guestpass-diagnostics",
+            "create token guestpass-diagnostics --duration=24h > ~/.guestpass/k8s/k-token",
+            "--set token-file=~/.guestpass/k8s/k-token",
+        ] {
+            assert!(error.contains(part), "{part}\n{error}");
+        }
+        assert!(!error.contains("pods/log"), "{error}");
+        assert!(!ca.exists());
+
+        // With the token where the steps put it, the rest comes from the
+        // context, and the CA is saved only once the review is accepted.
+        let token = home.join(".guestpass/k8s/k-token");
+        std::fs::create_dir_all(token.parent().unwrap()).unwrap();
+        for private in [home.join(".guestpass"), home.join(".guestpass/k8s")] {
+            std::fs::set_permissions(private, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        std::fs::write(&token, "t").unwrap();
+        std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let mut again = from("k", "k8s-readonly", &["deployment=api"]);
+        again.kube = Some(cluster);
+        assert!(
+            make(&home, &cwd, &again, None, None, |_| Ok(false))
+                .unwrap()
+                .is_none()
+        );
+        assert!(!ca.exists());
+        make(&home, &cwd, &again, None, None, |_| Ok(true)).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&ca).unwrap(),
+            "-----BEGIN CERTIFICATE-----\n"
+        );
+        assert_eq!(
+            std::fs::metadata(&ca).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let args = upstreams_of(&home, &cwd, "k")["mcpServers"]["k8s"]["args"].clone();
+        let args: Vec<&str> = args
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap())
+            .collect();
+        for pair in [
+            ["--namespace", "staging"],
+            ["--api-server", "https://203.0.113.10"],
+            ["--token-file", token.to_str().unwrap()],
+            ["--ca-file", ca.to_str().unwrap()],
+        ] {
+            assert!(args.windows(2).any(|w| w == pair), "{pair:?} in {args:?}");
+        }
+    }
+
+    #[test]
+    fn token_steps_add_the_log_role_only_when_asked() {
+        let with = token_steps("default", true, "~/t");
+        assert!(
+            with.contains("--resource=pods/log")
+                && with.contains("rolebinding guestpass-diagnostics-logs")
+        );
+        assert!(!token_steps("default", false, "~/t").contains("pods/log"));
     }
 
     #[test]

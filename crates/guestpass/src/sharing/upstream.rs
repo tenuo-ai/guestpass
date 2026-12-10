@@ -46,6 +46,9 @@ struct ServerConfig {
 pub(super) struct Upstreams {
     servers: BTreeMap<String, Mutex<Slot>>,
     pub held_secrets: Vec<String>,
+    /// Credentials given in launch arguments or URLs. Each is registered as
+    /// it is, however short or common, since its place says it is one.
+    pub explicit_secrets: Vec<String>,
     /// The tools the owner approves call by call, as (server, tool).
     pub ask: Vec<(String, String)>,
     /// The built-in GitHub connector, when the session has one. Its tools
@@ -72,6 +75,7 @@ impl Upstreams {
         let mut servers = BTreeMap::new();
         let mut targets = vec![];
         let mut held_secrets = vec![];
+        let mut explicit_secrets = vec![];
         let mut ask = vec![];
         for (name, config) in config.servers {
             for value in config.env.values().chain(config.headers.values()) {
@@ -80,6 +84,10 @@ impl Upstreams {
                     held_secrets.push(token.into());
                 }
             }
+            explicit_secrets.extend(super::audit::extract_arg_and_url_secrets(
+                &config.args,
+                config.url.as_deref(),
+            ));
             ensure!(
                 !name.is_empty()
                     && name.len() <= 64
@@ -169,6 +177,7 @@ impl Upstreams {
             Self {
                 servers,
                 held_secrets,
+                explicit_secrets,
                 ask,
                 github: None,
             },

@@ -494,11 +494,15 @@ pub struct Connect {
     #[arg(long, value_name = "FILE")]
     identity: Option<PathBuf>,
     /// Print the MCP configuration to paste into your agent, and exit.
-    #[arg(long, conflicts_with_all = ["claude", "agent"])]
+    #[arg(long, conflicts_with_all = ["claude", "codex", "agent"])]
     print_config: bool,
     /// Start Claude Code with this guestpass as its only MCP server.
-    #[arg(long, conflicts_with = "agent")]
+    #[arg(long, conflicts_with_all = ["agent", "codex"])]
     claude: bool,
+    /// Start Codex with this guestpass in place of the MCP servers in
+    /// `~/.codex/config.toml`. Codex keeps its own built-in tools.
+    #[arg(long, conflicts_with = "agent")]
+    codex: bool,
     /// Start another agent, after `--`. `{mcp-config}` in the command is
     /// replaced with the path of a temporary MCP configuration file.
     #[arg(last = true, value_name = "AGENT")]
@@ -1744,7 +1748,7 @@ async fn expose_session_once(
             "no project config files found to offer; pass --read <file>, -- <command>, --github or --upstreams <file>"
         );
     }
-    if !upstreams.held_secrets.is_empty() {
+    if !upstreams.held_secrets.is_empty() || !upstreams.explicit_secrets.is_empty() {
         let loaded = guestpass_tools::secrets::SecretValues::load(
             &tools.project_root,
             &tools.home,
@@ -1758,6 +1762,11 @@ async fn expose_session_once(
         );
         ensure!(loaded.notes.is_empty(), "secret scan incomplete");
         tools.secrets = Arc::new(loaded.values);
+        for value in &upstreams.explicit_secrets {
+            Arc::make_mut(&mut tools.secrets)
+                .register_explicit("upstream credential", value)
+                .map_err(anyhow::Error::msg)?;
+        }
         if let Some(grant) = &tools.host_grant {
             grant
                 .register(Arc::make_mut(&mut tools.secrets))
@@ -2122,16 +2131,60 @@ async fn expose_session_once(
             );
         }
     } else if args.public_demo.is_none() && !args.demo {
-        if host.gateway.is_none() && host.listen.is_none() {
+        // The key `guestpass identity` keeps, when it is one let in: then
+        // the agent is on this machine, and its connect line can be given
+        // whole.
+        let own_key = trust::home_dir()
+            .ok()
+            .map(|home| home.join(".guestpass").join("ci.key"))
+            .filter(|path| path.is_file())
+            .and_then(|path| load_private_identity(&path).ok())
+            .map(|key| public(&key.public_key()).0);
+        let is_own = |key: &str| own_key.as_deref() == Some(key);
+        let only_local = !admitted.is_empty() && admitted.iter().all(|(key, _)| is_own(key));
+        if host.gateway.is_none() && host.listen.is_none() && !only_local {
             eprintln!(
                 "No --via set: guests connect with the guestpass CLI. Pass --via https://guest.tenuo.ai for browser links and QR codes."
             );
         }
         for (key, ticket) in &admitted {
+            if !is_own(key) {
+                eprintln!(
+                    "The guest with key {key} is let in without asking, until the session ends. No other key can use this:"
+                );
+                println!("guestpass connect {ticket}");
+                continue;
+            }
+            // This machine's own key: the whole line, for the agent here.
+            let codex = client::on_path("codex");
+            let agent = if client::on_path("claude") || !codex {
+                "claude"
+            } else {
+                "codex"
+            };
             eprintln!(
-                "The guest with key {key} is let in without asking, until the session ends. No other key can use this:"
+                "In another terminal, start {} with these tools:",
+                if agent == "claude" {
+                    "Claude Code"
+                } else {
+                    "Codex"
+                }
             );
-            println!("guestpass connect {ticket}");
+            let _ = std::io::Write::flush(&mut std::io::stderr());
+            let whole =
+                format!("guestpass connect {ticket} --identity ~/.guestpass/ci.key --{agent}");
+            // Scripts read the bare line from stdout; a person gets the whole one.
+            if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+                println!("  {whole}");
+            } else {
+                println!("guestpass connect {ticket}");
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+                eprintln!("  {whole}");
+            }
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            if agent == "claude" && codex {
+                eprintln!("For Codex, use --codex in place of --claude.");
+            }
         }
         if host.asks_guest {
             eprintln!(
@@ -2150,19 +2203,32 @@ async fn expose_session_once(
             eprintln!(
                 "Waiting for requests from the {kept} agent key(s) this machine keeps (paired with `guestpass pair` or added with `guestpass trust`). Each request waits for your answer; any other key is refused.\nThis machine's address, for them to ask at:"
             );
+            if kept == 0 {
+                eprintln!(
+                    "No agent key is kept here yet, so no agent can ask. Pair one first: `guestpass pair` here, then `guestpass join CODE` where the agent runs. For an agent on this machine, use --admit \"$(guestpass identity 2>/dev/null)\" in place of --listen."
+                );
+            }
             let _ = std::io::Write::flush(&mut std::io::stderr());
             println!("{}", host.endpoint);
         }
-        eprintln!(
-            "{} Ctrl-C ends the session for all guests.",
-            if admitted.is_empty() && host.listen.is_some() {
-                "Nothing is shared until you approve a request."
-            } else if admitted.is_empty() {
-                "No guest has access until you create an invitation and approve its claimant."
-            } else {
-                "Any other guest needs an invitation and your approval."
-            }
-        );
+        let only_own = !admitted.is_empty()
+            && admitted
+                .iter()
+                .all(|(key, _)| own_key.as_deref() == Some(key.as_str()));
+        if only_own && host.listen.is_none() {
+            eprintln!("Ctrl-C ends the session.");
+        } else {
+            eprintln!(
+                "{} Ctrl-C ends the session for all guests.",
+                if admitted.is_empty() && host.listen.is_some() {
+                    "Nothing is shared until you approve a request."
+                } else if admitted.is_empty() {
+                    "No guest has access until you create an invitation and approve its claimant."
+                } else {
+                    "Any other guest needs an invitation and your approval."
+                }
+            );
+        }
     }
     let remote = tokio::spawn(network::serve(endpoint.clone(), host.clone()));
     let ui = tokio::spawn(owner::serve(listener, host.clone()));
@@ -3263,6 +3329,7 @@ pub async fn request(args: RequestPass) -> Result<()> {
             identity: Some(args.identity),
             print_config: false,
             claude: args.claude,
+            codex: false,
             agent: args.agent,
         })
         .await;
@@ -3327,6 +3394,7 @@ pub async fn request(args: RequestPass) -> Result<()> {
         identity: Some(args.identity),
         print_config: false,
         claude: args.claude,
+        codex: false,
         agent: args.agent,
     })
     .await
