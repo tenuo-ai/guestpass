@@ -211,6 +211,14 @@ fn name(target: &Target) -> String {
         }
         Target::Run { argv, .. } => argv.join(" "),
         Target::Remote { argv, host, .. } => format!("{} on {}", argv.join(" "), host.alias),
+        Target::SignIn { hosts, .. } => format!(
+            "sign-in to {}",
+            hosts
+                .iter()
+                .map(|h| h.alias.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
     }
 }
 
@@ -220,7 +228,7 @@ fn refers(span: &str, target: &Target) -> bool {
     let span = squash(span);
     let span = span.strip_prefix("./").unwrap_or(&span);
     match target {
-        Target::Mcp { .. } | Target::Remote { .. } => false,
+        Target::Mcp { .. } | Target::Remote { .. } | Target::SignIn { .. } => false,
         Target::EnvInfo => span == "env_info",
         Target::List { path, .. } => span == path || (path == "." && span.is_empty()),
         Target::Read { path, .. } | Target::Stat { path } => span == path,

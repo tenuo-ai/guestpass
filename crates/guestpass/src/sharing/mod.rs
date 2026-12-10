@@ -18,6 +18,8 @@ mod qr;
 pub mod recipes;
 mod remote;
 pub mod servers;
+mod sign_in;
+pub mod ssh_agent;
 pub mod standby;
 pub mod support;
 pub mod systemd;
@@ -73,6 +75,19 @@ pub struct Expose {
     /// servers` writes these for you.
     #[arg(long = "server-json", value_name = "JSON", value_parser = servers::ServerCommand::parse)]
     servers: Vec<servers::ServerCommand>,
+    /// Let `ssh` and `git` on the guest's side sign in to this host with
+    /// your SSH key, through `guestpass ssh-agent` there. The key stays in
+    /// your SSH agent, and the host must be in your known_hosts. Each
+    /// sign-in asks you first. Repeatable.
+    #[arg(long = "ssh-sign-in", value_name = "HOST")]
+    ssh_sign_in: Vec<String>,
+    /// The key for --ssh-sign-in, when your SSH agent holds more than one:
+    /// its .pub file, or its SHA256 fingerprint.
+    #[arg(long, value_name = "KEY")]
+    ssh_key: Option<String>,
+    /// Sign in to the --ssh-sign-in hosts without asking you each time.
+    #[arg(long)]
+    ssh_sign_in_without_asking: bool,
     /// Do not offer the project's configuration files on their own: only
     /// what you name is offered.
     #[arg(long)]
@@ -417,6 +432,9 @@ fn named_items(
                     "run {}",
                     guestpass_manifest::remote_summary(target).unwrap_or_default()
                 ),
+                target @ Target::SignIn { .. } => {
+                    guestpass_manifest::sign_in_summary(target).unwrap_or_default()
+                }
             };
             (item.id, what)
         })
@@ -1102,6 +1120,11 @@ fn apply_preset(args: &mut Expose, spec: presets::PresetSpec) {
             args.servers.push(command);
         }
     }
+    extend_unique(&mut args.ssh_sign_in, spec.ssh_sign_in);
+    if args.ssh_key.is_none() {
+        args.ssh_key = spec.ssh_key;
+    }
+    args.ssh_sign_in_without_asking |= spec.ssh_sign_in_without_asking;
     args.env_info |= spec.env_info;
     args.no_auto |= spec.no_auto;
     args.listen |= spec.listen;
@@ -1157,6 +1180,17 @@ fn capture_preset(args: &Expose) -> Result<presets::PresetSpec> {
         .evidence_dir
         .as_deref()
         .map(|dir| absolute_unresolved(dir, &cwd));
+    // A key named by its file is kept as an absolute path, so the preset
+    // finds the same file from any folder; a fingerprint is kept as it is.
+    let ssh_key = args
+        .ssh_key
+        .as_deref()
+        .map(|key| match key.starts_with("SHA256:") {
+            true => key.to_string(),
+            false => absolute_unresolved(std::path::Path::new(key), &cwd)
+                .to_string_lossy()
+                .into_owned(),
+        });
     Ok(presets::PresetSpec {
         project_path: Some(resolve_preset_path(&args.project)?),
         reads: args.reads.clone(),
@@ -1165,6 +1199,9 @@ fn capture_preset(args: &Expose) -> Result<presets::PresetSpec> {
         env_info: args.env_info,
         runs: args.runs.clone(),
         servers: args.servers.clone(),
+        ssh_sign_in: args.ssh_sign_in.clone(),
+        ssh_key,
+        ssh_sign_in_without_asking: args.ssh_sign_in_without_asking,
         command: args.command.clone(),
         no_auto: args.no_auto,
         upstreams,
@@ -1451,8 +1488,9 @@ async fn expose_session_once(
             args.upstreams.is_none()
                 && args.github.is_none()
                 && args.servers.is_empty()
+                && args.ssh_sign_in.is_empty()
                 && profile.is_none(),
-            "a public demo shares files and exact commands: use --read, --run-json, or -- <command>, without --upstreams, --server-json or --github"
+            "a public demo shares files and exact commands: use --read, --run-json, or -- <command>, without --upstreams, --server-json, --ssh-sign-in or --github"
         );
         ensure!(
             !args.reads.is_empty() || !run_argvs.is_empty(),
@@ -1473,6 +1511,7 @@ async fn expose_session_once(
         || args.env_info
         || !run_argvs.is_empty()
         || !args.servers.is_empty()
+        || !args.ssh_sign_in.is_empty()
         || args.upstreams.is_some()
         || args.github.is_some();
     let auto_reads = args.reads.is_empty()
@@ -1481,6 +1520,7 @@ async fn expose_session_once(
         && !args.env_info
         && args.upstreams.is_none()
         && args.servers.is_empty()
+        && args.ssh_sign_in.is_empty()
         && args.github.is_none()
         && args.public_demo.is_none()
         && !args.no_auto
@@ -1620,6 +1660,28 @@ async fn expose_session_once(
         }
         targets.push(target);
     }
+    ensure!(
+        !args.ssh_sign_in.is_empty()
+            || (args.ssh_key.is_none() && !args.ssh_sign_in_without_asking),
+        "--ssh-key and --ssh-sign-in-without-asking go with --ssh-sign-in HOST"
+    );
+    if !args.ssh_sign_in.is_empty() {
+        let target =
+            sign_in::target(&tools.home, &args.ssh_sign_in, args.ssh_key.as_deref()).await?;
+        eprintln!(
+            "SSH sign-ins: the guest's ssh and git may {}, through `guestpass ssh-agent`. Each server is checked against your known_hosts, and your key stays in your SSH agent.{}",
+            guestpass_manifest::sign_in_summary(&target).unwrap_or_default(),
+            if args.ssh_sign_in_without_asking {
+                " Sign-ins do not ask you."
+            } else {
+                " Each sign-in asks you first."
+            }
+        );
+        if !args.ssh_sign_in_without_asking {
+            server_asks.push(target.clone());
+        }
+        targets.push(target);
+    }
     let mut upstreams = if let Some(path) = args.upstreams {
         eprintln!(
             "Connecting to owner-configured MCP servers. Upstream programs run with your configured credentials, outside the diagnostic sandbox."
@@ -1707,7 +1769,8 @@ async fn expose_session_once(
             guestpass_manifest::Target::Mcp { server, tool, .. } => {
                 upstreams.ask.iter().any(|(s, t)| s == server && t == tool)
             }
-            target @ guestpass_manifest::Target::Remote { .. } => server_asks.contains(target),
+            target @ (guestpass_manifest::Target::Remote { .. }
+            | guestpass_manifest::Target::SignIn { .. }) => server_asks.contains(target),
             _ => false,
         })
         .map(|item| item.id)
@@ -1727,7 +1790,7 @@ async fn expose_session_once(
     // dashboard does not show waiting calls.
     ensure!(
         asks.is_empty() || phone.is_some() || args.control_file.is_some(),
-        "a tool under \"ask\" or a server command with \"ask\" waits for your answer at each call, and this session has nowhere for you to give it: start it with --telegram, or with --control-file FILE to answer with `guestpass owner`"
+        "a tool under \"ask\", a server command with \"ask\" or an SSH sign-in waits for your answer at each call, and this session has nowhere for you to give it: start it with --telegram, or with --control-file FILE to answer with `guestpass owner`"
     );
     if !asks.is_empty() || phone.is_some() {
         eprintln!(
@@ -2801,7 +2864,7 @@ fn format_session_summary(evidence: &Evidence, header: String) -> String {
                 }
             }
             "allowed" => allowed += 1,
-            "denied" => denied += 1,
+            "denied" | "sign_in_refused" => denied += 1,
             "approval_answered" => match ev.details["approved"].as_bool() {
                 Some(true) => approvals_approved += 1,
                 Some(false) => approvals_denied += 1,

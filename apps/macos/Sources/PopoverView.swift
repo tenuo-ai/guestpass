@@ -85,13 +85,6 @@ func makeMenuBarBoardingPassImage(active: Bool) -> NSImage {
     return img
 }
 
-private enum AppTab: String, CaseIterable, Identifiable {
-    case passes = "Projects"
-    case devices = "Agents"
-    case activity = "Activity"
-    var id: String { rawValue }
-}
-
 private enum PassOverlay {
     case none
     case addProject
@@ -101,18 +94,19 @@ private enum PassOverlay {
 struct PopoverView: View {
     @ObservedObject var controller: GuestpassController
 
-    @State private var selectedTab: AppTab = .passes
     @State private var passOverlay: PassOverlay = .none
     @State private var expandedPresetId: String?
     @State private var searchText: String = ""
     @State private var copiedFeedback = false
     @State private var copiedWebLinkFeedback = false
+    @State private var showAllActivity = false
     @FocusState private var searchFocused: Bool
 
-    // Add-project form state
+    // Add/edit-project form state
+    @State private var editingPreset: PresetItem?
     @State private var newProjectPath: String = ""
     @State private var newPresetName: String = ""
-    @State private var newReadFiles: String = "package.json"
+    @State private var newReadFiles: String = ""
     @State private var newListRoot: Bool = true
     @State private var newEnvInfo: Bool = true
     @State private var newCommand: String = ""
@@ -165,7 +159,7 @@ struct PopoverView: View {
                     if controller.pendingApprovalCount > 0 {
                         approvalsSection
                     }
-                    switch selectedTab {
+                    switch controller.selectedTab {
                     case .passes:
                         passesTab
                     case .devices:
@@ -187,15 +181,15 @@ struct PopoverView: View {
             controller.reloadDiskState()
         }
         .onChange(of: controller.hotkeyFocusTick) { _, _ in
-            if controller.pendingApprovalCount == 0 {
-                selectedTab = .passes
+            if controller.pendingApprovalCount == 0, case .idle = controller.pairState {
+                controller.selectedTab = .passes
                 passOverlay = .none
                 searchFocused = true
             }
         }
         .onChange(of: controller.pairState) { _, newState in
             if case .confirming = newState {
-                selectedTab = .devices
+                controller.selectedTab = .devices
             }
         }
     }
@@ -286,7 +280,7 @@ struct PopoverView: View {
     // MARK: - Tab Bar
 
     private var tabBar: some View {
-        Picker("", selection: $selectedTab) {
+        Picker("", selection: $controller.selectedTab) {
             Text("Projects").tag(AppTab.passes)
             Text(controller.trustedGuests.isEmpty ? "Agents" : "Agents (\(controller.trustedGuests.count))")
                 .tag(AppTab.devices)
@@ -399,7 +393,7 @@ struct PopoverView: View {
                         .fixedSize(horizontal: false, vertical: true)
 
                     HStack(spacing: 8) {
-                        Button(action: { passOverlay = .addProject }) {
+                        Button(action: { openAddProject() }) {
                             Label("Add Project", systemImage: "folder.badge.plus")
                                 .font(.system(size: 12.5, weight: .medium))
                         }
@@ -407,14 +401,15 @@ struct PopoverView: View {
                         .tint(brandAccent)
                         .controlSize(.small)
 
-                        if !controller.discoveredMcpServers.isEmpty {
-                            Button(action: { passOverlay = .shareMcp }) {
-                                Label("Share MCP", systemImage: "puzzlepiece.extension")
-                                    .font(.system(size: 12.5))
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                        Button(action: {
+                            controller.discoverLocalMcpServers()
+                            passOverlay = .shareMcp
+                        }) {
+                            Label("Share MCP", systemImage: "puzzlepiece.extension")
+                                .font(.system(size: 12.5))
                         }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                     }
                     .padding(.top, 2)
                 }
@@ -428,7 +423,7 @@ struct PopoverView: View {
                 }
 
                 HStack(spacing: 8) {
-                    Button(action: { passOverlay = .addProject }) {
+                    Button(action: { openAddProject() }) {
                         Label("Add Project", systemImage: "plus.circle")
                             .font(.system(size: 12.5, weight: .medium))
                             .frame(maxWidth: .infinity)
@@ -438,33 +433,41 @@ struct PopoverView: View {
                     }
                     .buttonStyle(.plain)
 
-                    if !controller.discoveredMcpServers.isEmpty {
-                        Button(action: { passOverlay = .shareMcp }) {
-                            Label("Share Local MCP", systemImage: "puzzlepiece.extension")
-                                .font(.system(size: 12.5, weight: .medium))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 6)
-                                .background(Color.primary.opacity(0.04))
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                        }
-                        .buttonStyle(.plain)
+                    Button(action: {
+                        controller.discoverLocalMcpServers()
+                        passOverlay = .shareMcp
+                    }) {
+                        Label("Share Local MCP", systemImage: "puzzlepiece.extension")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                            .background(Color.primary.opacity(0.04))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
                     }
+                    .buttonStyle(.plain)
                 }
                 .foregroundColor(.secondary)
             }
 
-            if controller.trustedGuests.isEmpty && !controller.presets.isEmpty {
+            if controller.trustedGuests.isEmpty {
                 HStack(spacing: 8) {
                     Image(systemName: "link.badge.plus")
                         .foregroundColor(brandAccent)
                         .font(.system(size: 13))
-                    Text("No paired agents yet.")
+                    Text(controller.isSharing
+                         ? "No paired agents yet. Stop sharing to pair one, or copy a web link."
+                         : "No paired agents yet.")
                         .font(.system(size: 12))
                         .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     Spacer()
-                    Button("Pair") {
-                        selectedTab = .devices
-                        controller.startPairing()
+                    Button(controller.isSharing ? "Stop & Pair" : "Pair") {
+                        controller.selectedTab = .devices
+                        if controller.isSharing {
+                            controller.stopSessionAndStartPairing()
+                        } else {
+                            controller.startPairing()
+                        }
                     }
                     .font(.system(size: 12, weight: .medium))
                     .buttonStyle(.bordered)
@@ -581,8 +584,15 @@ struct PopoverView: View {
                         .disabled(controller.isCreatingWebLinkForPresetId == item.id)
                         .help("Start via https://guest.tenuo.ai and copy a browser link for a teammate")
 
+                        if item.spec.upstreams == nil {
+                            Button("Edit") { openEditProject(item) }
+                                .font(.system(size: 11.5))
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                        }
+
                         if isOn {
-                            Button("Activity") { selectedTab = .activity }
+                            Button("Activity") { controller.selectedTab = .activity }
                                 .font(.system(size: 11.5))
                                 .buttonStyle(.bordered)
                                 .controlSize(.mini)
@@ -631,12 +641,15 @@ struct PopoverView: View {
     private var addPresetCard: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Text("Add Project")
+                Text(editingPreset != nil ? "Edit Project" : "Add Project")
                     .font(.system(size: 13.5, weight: .semibold))
                 Spacer()
-                Button("Cancel") { passOverlay = .none }
-                    .font(.system(size: 12))
-                    .buttonStyle(.borderless)
+                Button("Cancel") {
+                    resetProjectForm()
+                    passOverlay = .none
+                }
+                .font(.system(size: 12))
+                .buttonStyle(.borderless)
             }
 
             formField("Project folder") {
@@ -697,12 +710,9 @@ struct PopoverView: View {
 
             HStack {
                 Spacer()
-                Button("Save Project") {
-                    let reads = newReadFiles
-                        .split(separator: ",")
-                        .map { $0.trimmingCharacters(in: .whitespaces) }
-                        .filter { !$0.isEmpty }
-                    controller.saveNewPreset(
+                Button(editingPreset != nil ? "Save Changes" : "Save Project") {
+                    let reads = editedReadPaths(newReadFiles, original: editingPreset?.spec.reads)
+                    let saved = controller.saveNewPreset(
                         projectPath: newProjectPath,
                         named: newPresetName.isEmpty ? nil : newPresetName,
                         reads: reads,
@@ -711,10 +721,13 @@ struct PopoverView: View {
                         commandText: newCommand,
                         githubRepo: newGithubRepo,
                         githubPR: newGithubPR,
-                        allowComments: newAllowComments
+                        allowComments: newAllowComments,
+                        replacing: editingPreset
                     )
-                    passOverlay = .none
-                    newPresetName = ""
+                    if saved {
+                        resetProjectForm()
+                        passOverlay = .none
+                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(brandAccent)
@@ -743,9 +756,10 @@ struct PopoverView: View {
                 .buttonStyle(.borderless)
             }
 
-            Text("Detected in Claude Code / Cursor. Credentials stay on this Mac.")
+            Text("Detected in Claude Code, Claude Desktop, Cursor, or saved projects' .mcp.json. Credentials stay on this Mac.")
                 .font(.system(size: 11.5))
                 .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
 
             if let srv = selectedMcpServer {
                 HStack {
@@ -753,7 +767,7 @@ struct PopoverView: View {
                         .foregroundColor(brandAccent)
                     Text(srv.name)
                         .font(.system(size: 13, weight: .semibold))
-                    Text("(\(srv.source))")
+                    Text(srv.projectPath ?? srv.source)
                         .font(.system(size: 11.5))
                         .foregroundColor(.secondary)
                     Spacer()
@@ -822,22 +836,41 @@ struct PopoverView: View {
                     Button("Save MCP Preset") {
                         let mTools = manualMcpTools.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
                         let mAsk = manualMcpAsk.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-                        controller.saveMcpUpstreamPreset(
+                        let saved = controller.saveMcpUpstreamPreset(
                             server: srv,
                             tools: controller.probedTools,
                             manualTools: mTools,
                             manualAsk: mAsk
                         )
-                        selectedMcpServer = nil
-                        manualMcpTools = ""
-                        manualMcpAsk = ""
-                        passOverlay = .none
+                        if saved {
+                            selectedMcpServer = nil
+                            manualMcpTools = ""
+                            manualMcpAsk = ""
+                            passOverlay = .none
+                        }
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(brandAccent)
                     .controlSize(.small)
                     .disabled(controller.probingMcpServerId == srv.id)
                 }
+            } else if controller.discoveredMcpServers.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("No local MCP servers found.")
+                        .font(.system(size: 12.5, weight: .medium))
+                    Text("Guestpass checks ~/.claude.json, Claude Desktop's claude_desktop_config.json, ~/.cursor/mcp.json, and .mcp.json inside saved projects.")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Refresh") { controller.discoverLocalMcpServers() }
+                        .font(.system(size: 11.5))
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.primary.opacity(0.04))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
             } else {
                 ForEach(controller.discoveredMcpServers) { srv in
                     Button(action: {
@@ -850,7 +883,7 @@ struct PopoverView: View {
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(srv.name)
                                     .font(.system(size: 13, weight: .medium))
-                                Text("\(srv.source) · \(srv.isStdio ? "stdio" : "HTTP")")
+                                Text("\(srv.projectPath ?? srv.source) · \(srv.isStdio ? "stdio" : "HTTP")")
                                     .font(.system(size: 11))
                                     .foregroundColor(.secondary)
                             }
@@ -872,6 +905,40 @@ struct PopoverView: View {
         .clipShape(RoundedRectangle(cornerRadius: 10))
     }
 
+    private func resetProjectForm() {
+        editingPreset = nil
+        newProjectPath = ""
+        newPresetName = ""
+        newReadFiles = ""
+        newListRoot = true
+        newEnvInfo = true
+        newCommand = ""
+        newGithubRepo = ""
+        newGithubPR = ""
+        newAllowComments = false
+        showAdvancedPresetFields = false
+    }
+
+    private func openAddProject() {
+        resetProjectForm()
+        passOverlay = .addProject
+    }
+
+    private func openEditProject(_ item: PresetItem) {
+        editingPreset = item
+        newProjectPath = item.isNamed ? (item.spec.projectPath ?? "") : item.key
+        newPresetName = item.isNamed ? item.key : ""
+        newReadFiles = (item.spec.reads ?? []).joined(separator: ", ")
+        newListRoot = !(item.spec.lists ?? []).isEmpty
+        newEnvInfo = item.spec.envInfo == true
+        newCommand = editableCommand(item.spec.command ?? [])
+        newGithubRepo = item.spec.github ?? ""
+        newGithubPR = item.spec.pr.map(String.init) ?? ""
+        newAllowComments = item.spec.allowComments == true
+        showAdvancedPresetFields = !(newGithubRepo.isEmpty && newGithubPR.isEmpty && !newAllowComments)
+        passOverlay = .addProject
+    }
+
     private func pickProjectFolder() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
@@ -881,11 +948,10 @@ struct PopoverView: View {
         NSApp.activate(ignoringOtherApps: true)
         if panel.runModal() == .OK, let url = panel.url {
             newProjectPath = url.path
-            for candidate in ["Cargo.toml", "package.json", "pyproject.toml", "go.mod", "README.md"] {
-                if FileManager.default.fileExists(atPath: url.appendingPathComponent(candidate).path) {
-                    newReadFiles = candidate
-                    break
-                }
+            if editingPreset == nil || newReadFiles.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let detected = ["Cargo.toml", "package.json", "pyproject.toml", "go.mod", "README.md"]
+                    .first { FileManager.default.fileExists(atPath: url.appendingPathComponent($0).path) }
+                newReadFiles = detected ?? ""
             }
         }
     }
@@ -896,23 +962,42 @@ struct PopoverView: View {
     private var devicesTab: some View {
         switch controller.pairState {
         case .idle:
-            Button(action: { controller.startPairing() }) {
-                HStack {
-                    Image(systemName: "plus.circle.fill")
-                        .foregroundColor(brandAccent)
-                    Text("Pair a Remote VPS or Container")
-                        .font(.system(size: 13, weight: .semibold))
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11))
+            if controller.isSharing {
+                HStack(spacing: 8) {
+                    Image(systemName: "pause.circle")
                         .foregroundColor(.secondary)
+                    Text("Stop sharing to pair a new agent.")
+                        .font(.system(size: 12))
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Button("Stop & Pair") {
+                        controller.stopSessionAndStartPairing()
+                    }
+                    .font(.system(size: 11.5, weight: .medium))
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
                 }
                 .padding(10)
                 .background(Color.primary.opacity(0.05))
                 .clipShape(RoundedRectangle(cornerRadius: 9))
+            } else {
+                Button(action: { controller.startPairing() }) {
+                    HStack {
+                        Image(systemName: "plus.circle.fill")
+                            .foregroundColor(brandAccent)
+                        Text("Pair a Remote VPS or Container")
+                            .font(.system(size: 13, weight: .semibold))
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11))
+                            .foregroundColor(.secondary)
+                    }
+                    .padding(10)
+                    .background(Color.primary.opacity(0.05))
+                    .clipShape(RoundedRectangle(cornerRadius: 9))
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
-            .disabled(controller.isSharing)
 
         case .starting:
             VStack(alignment: .leading, spacing: 8) {
@@ -1077,7 +1162,7 @@ struct PopoverView: View {
                 Spacer()
                 Button("Go to Projects") {
                     controller.cancelPairing()
-                    selectedTab = .passes
+                    controller.selectedTab = .passes
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
@@ -1093,7 +1178,7 @@ struct PopoverView: View {
                     .font(.system(size: 12))
                     .foregroundColor(.red)
                 HStack {
-                    Button("Try Again") { controller.startPairing() }
+                    Button("Try Again") { controller.retryPairing() }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                     Spacer()
@@ -1137,11 +1222,17 @@ struct PopoverView: View {
                                 .lineLimit(1)
                         }
                         Spacer()
-                        Button("Pair") { controller.pairDockerContainer(c) }
-                            .font(.system(size: 11.5, weight: .medium))
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                            .disabled(controller.isSharing)
+                        Button(controller.isSharing ? "Stop & Pair" : "Pair") {
+                            if controller.isSharing {
+                                controller.stopSessionAndPairDockerContainer(c)
+                            } else {
+                                controller.pairDockerContainer(c)
+                            }
+                        }
+                        .font(.system(size: 11.5, weight: .medium))
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .disabled(controller.isWaitingToPair)
                     }
                     .padding(.horizontal, 9)
                     .padding(.vertical, 6)
@@ -1226,6 +1317,7 @@ struct PopoverView: View {
                 }
                 .pickerStyle(.segmented)
                 .controlSize(.mini)
+                .disabled(controller.isWaitingToPair)
                 .onChange(of: controller.useDirectPairing) { _, _ in
                     controller.startPairing()
                 }
@@ -1266,29 +1358,10 @@ struct PopoverView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8))
             }
 
-            VStack(alignment: .leading, spacing: 5) {
-                Text("ACTIVITY")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(.secondary)
-                ForEach(Array(state.activityLines.prefix(12)), id: \.id) { row in
-                    HStack(spacing: 6) {
-                        Text(row.time)
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundColor(.secondary)
-                        Circle()
-                            .fill(row.warning ? Color.orange : Color.green)
-                            .frame(width: 5, height: 5)
-                        Text(row.text)
-                            .font(.system(size: 12))
-                            .foregroundColor(.primary)
-                            .lineLimit(2)
-                        Spacer()
-                    }
-                }
-            }
-            .padding(9)
-            .background(Color.primary.opacity(0.04))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            activityListCard(title: "ACTIVITY", lines: state.activityLines)
+        } else if !controller.lastSessionActivity.isEmpty {
+            let title = controller.lastSessionLabel.map { "LAST SESSION · \($0.uppercased())" } ?? "LAST SESSION ACTIVITY"
+            activityListCard(title: title, lines: controller.lastSessionActivity)
         } else {
             Text("Nothing is shared right now. Turn on a project in Projects to see its calls here.")
                 .font(.system(size: 12.5))
@@ -1545,11 +1618,12 @@ struct PopoverView: View {
 
                 ForEach(state.asking) { call in
                     VStack(alignment: .leading, spacing: 7) {
-                        HStack {
+                        HStack(alignment: .top, spacing: 6) {
                             Image(systemName: "lock.shield.fill")
                                 .foregroundColor(brandAccent)
-                            Text("\(call.name) · tool #\(call.item)")
+                            Text("\(call.name) · \(state.toolLabel(for: call))")
                                 .font(.system(size: 13, weight: .semibold))
+                                .fixedSize(horizontal: false, vertical: true)
                             Spacer()
                         }
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -1587,6 +1661,44 @@ struct PopoverView: View {
                 }
             }
         }
+    }
+
+    private func activityListCard(title: String, lines: [ActivityEntry]) -> some View {
+        let visible = showAllActivity ? lines : Array(lines.prefix(12))
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                Spacer()
+                if lines.count > 12 {
+                    Button(showAllActivity ? "Show less" : "Show all (\(lines.count))") {
+                        showAllActivity.toggle()
+                    }
+                    .font(.system(size: 11))
+                    .buttonStyle(.borderless)
+                }
+            }
+            ForEach(visible) { row in
+                HStack(spacing: 6) {
+                    Text(row.time)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundColor(.secondary)
+                    Circle()
+                        .fill(row.warning ? Color.orange : Color.green)
+                        .frame(width: 5, height: 5)
+                    Text(row.text)
+                        .font(.system(size: 12))
+                        .foregroundColor(.primary)
+                        .lineLimit(2)
+                    Spacer()
+                }
+            }
+        }
+        .padding(9)
+        .background(Color.primary.opacity(0.04))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
     // MARK: - Error Banner & Footer
@@ -1721,12 +1833,36 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Toggle("Require Touch ID to approve", isOn: $controller.requireTouchID)
+            Toggle("Require Touch ID or password to approve", isOn: $controller.requireTouchID)
             LabeledContent("Show Guestpass", value: "⌃⌥⌘G")
             LabeledContent("Command-line tool", value: controller.binaryVersion)
+            LabeledContent("Terminal PATH") {
+                HStack(spacing: 8) {
+                    Text(controller.cliPathStatus)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if controller.cliPathLocation == nil, controller.bundledBinaryPath != nil {
+                        Button("Install CLI") {
+                            controller.installCliToPath()
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+            if let message = controller.cliInstallMessage {
+                Text(message)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .formStyle(.grouped)
-        .frame(width: 380)
+        .frame(width: 420)
         .fixedSize()
+        .onAppear {
+            controller.refreshCliPathStatus()
+        }
     }
 }

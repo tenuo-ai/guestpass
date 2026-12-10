@@ -64,6 +64,9 @@ fn describe(target: &Target) -> String {
             "run {}",
             guestpass_manifest::remote_summary(target).unwrap_or_default()
         ),
+        target @ Target::SignIn { .. } => {
+            guestpass_manifest::sign_in_summary(target).unwrap_or_default()
+        }
     }
 }
 

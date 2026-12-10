@@ -1676,6 +1676,41 @@ impl Room {
         }
         result
     }
+    /// Records a call refused before it was judged, for a reason found by
+    /// what would run it, such as an SSH sign-in that fails its checks.
+    /// It counts as one of the grant's refusals, so one grant cannot fill
+    /// the log with them, and nothing is recorded for a grant, holder or
+    /// item that is not this session's. Whether it was recorded.
+    pub fn refuse_call(
+        &mut self,
+        id: &str,
+        holder: &B64,
+        item: u32,
+        kind: &str,
+        reason: &str,
+    ) -> Result<bool> {
+        let Ok(grant) = self.active(id) else {
+            return Ok(false);
+        };
+        if grant.holder != *holder || !grant.items.contains(&item) {
+            return Ok(false);
+        }
+        let (added, denials) = self.usage.get(id).copied().unwrap_or_default();
+        if denials >= GRANT_DENIALS
+            || added + 1 > self.grant_events
+            || self.room_for_guest_events(1).is_err()
+        {
+            return Ok(false);
+        }
+        self.record(
+            kind,
+            json!({"grant": id, "item": item, "holder": holder, "reason": reason}),
+        )?;
+        let usage = self.usage.entry(id.into()).or_default();
+        usage.0 += 1;
+        usage.1 += 1;
+        Ok(true)
+    }
     /// The calls waiting for the owner's word.
     pub fn asking(&self) -> Vec<&Asking> {
         let now = self.clock();
@@ -2937,6 +2972,37 @@ mod tests {
         assert_eq!(room.events.len(), before + GRANT_DENIALS);
         assert!(call(&mut room, &n, &noisy, 1).is_ok());
         assert!(call(&mut room, &q, &quiet, 2).is_ok());
+        room.close().unwrap();
+        assert!(room.evidence().verify(&room.root()).unwrap());
+    }
+    #[test]
+    fn refusals_found_before_a_call_share_the_grants_limit() {
+        let mut room = room();
+        let key = SigningKey::generate();
+        let id = guest(&mut room, &key, &[1], 0);
+        let holder = public(&key.public_key());
+        let before = room.events.len();
+        // Not this grant's item, or not its holder: nothing is recorded.
+        assert!(
+            !room
+                .refuse_call(&id, &holder, 2, "sign_in_refused", "x")
+                .unwrap()
+        );
+        let other = public(&SigningKey::generate().public_key());
+        assert!(
+            !room
+                .refuse_call(&id, &other, 1, "sign_in_refused", "x")
+                .unwrap()
+        );
+        assert_eq!(room.events.len(), before);
+        for _ in 0..GRANT_DENIALS + 20 {
+            room.refuse_call(&id, &holder, 1, "sign_in_refused", "x")
+                .unwrap();
+        }
+        assert_eq!(room.events.len(), before + GRANT_DENIALS);
+        // Ordinary refusals are counted against the same share.
+        assert!(call(&mut room, &id, &key, 2).is_err());
+        assert_eq!(room.events.len(), before + GRANT_DENIALS);
         room.close().unwrap();
         assert!(room.evidence().verify(&room.root()).unwrap());
     }

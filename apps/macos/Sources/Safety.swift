@@ -7,6 +7,11 @@ struct AppFailure: LocalizedError {
     var errorDescription: String? { message }
 }
 
+/// Editable quoting that round-trips literal whitespace and shell characters.
+func editableCommand(_ argv: [String]) -> String {
+    argv.map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }.joined(separator: " ")
+}
+
 func parseCommand(_ input: String) throws -> [String] {
     var args: [String] = [], word = ""
     var token = false, single = false, double = false
@@ -152,10 +157,33 @@ func writePrivateAtomically(_ data: Data, to url: URL) throws {
     guard rename(tmp.path, url.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
 }
 
+/// Reads a regular file without following a leaf symlink, blocking on a FIFO,
+/// or reading past `maxBytes`. Used for checkout-controlled `.mcp.json` files.
+func readBoundedRegularFile(at url: URL, maxBytes: Int = 256 * 1024) -> Data? {
+    let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+    guard fd >= 0 else { return nil }
+    defer { close(fd) }
+    var info = stat()
+    guard fstat(fd, &info) == 0,
+          info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+          info.st_size <= maxBytes
+    else { return nil }
+    var result = Data(), bytes = [UInt8](repeating: 0, count: 8192)
+    while true {
+        let n = Darwin.read(fd, &bytes, bytes.count)
+        if n < 0 && errno == EINTR { continue }
+        guard n >= 0 else { return nil }
+        if n == 0 { return result }
+        result.append(contentsOf: bytes.prefix(n))
+        guard result.count <= maxBytes else { return nil }
+    }
+}
+
 /// Bounded stdio JSON-RPC probe. poll() bounds even a silent server's reads;
 /// stderr goes to /dev/null, and the child is stopped and reaped on every exit.
-func probeTools(command: String, args: [String], environment: [String: String], timeout: TimeInterval = 6) throws -> [[String: Any]] {
+func probeTools(command: String, args: [String], environment: [String: String], timeout: TimeInterval = 6, workingDirectory: String? = nil) throws -> [[String: Any]] {
     let proc = Process(), input = Pipe(), output = Pipe()
+    if let workingDirectory { proc.currentDirectoryURL = URL(fileURLWithPath: workingDirectory) }
     proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
     proc.arguments = [command] + args
     proc.environment = environment
@@ -308,4 +336,20 @@ final class PrivateSessionsDirectory {
         }
         return SessionDescriptorFile(name: name, data: result, modified: Int(info.st_mtimespec.tv_sec))
     }
+}
+
+/// For older descriptors without a PID, wait for the host address lock to go.
+func externalSessionHasEnded(pid: Int32, addressLock: URL) -> Bool {
+    if pid > 0 {
+        if kill(pid, 0) == 0 { return false }
+        return errno == ESRCH
+    }
+    var info = stat()
+    return lstat(addressLock.path, &info) != 0 && errno == ENOENT
+}
+
+/// Preserve existing paths verbatim when the comma-separated field is unchanged.
+func editedReadPaths(_ text: String, original: [String]?) -> [String] {
+    if let original, text == original.joined(separator: ", ") { return original }
+    return text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
 }

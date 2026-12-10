@@ -349,7 +349,7 @@ pub async fn run(args: Control) -> Result<()> {
         );
     }
     match is_status {
-        true => println!("{}", status_text(&value)?),
+        true => println!("{}", status_text(&with_sign_ins(value.clone()))?),
         false => println!("{}", serde_json::to_string_pretty(&value)?),
     }
     if show_qr {
@@ -381,6 +381,34 @@ pub async fn run(args: Control) -> Result<()> {
 /// answer. Every character the Telegram message writes as its number is
 /// written here as a JSON escape, so the terminal shows the call that
 /// will run and a script still reads the same values.
+/// A waiting SSH sign-in is bytes from `ssh`: each gets `sign_in`, what
+/// those bytes say once checked, beside them.
+fn with_sign_ins(mut state: Value) -> Value {
+    let manifest: Option<guestpass_manifest::Manifest> =
+        serde_json::from_value(state["manifest"].clone()).ok();
+    let Some(manifest) = manifest else {
+        return state;
+    };
+    if let Some(asking) = state["asking"].as_array_mut() {
+        for call in asking {
+            let item = call["item"]
+                .as_u64()
+                .and_then(|id| u32::try_from(id).ok())
+                .and_then(|id| manifest.get(id));
+            if let Some(item) = item
+                && matches!(item.target, guestpass_manifest::Target::SignIn { .. })
+            {
+                call["sign_in"] =
+                    match guestpass_tools::ssh_sign::describe(&item.target, &call["arguments"]) {
+                        Some(lines) => json!(lines),
+                        None => json!(["does not pass its checks: it will be refused"]),
+                    };
+            }
+        }
+    }
+    state
+}
+
 fn status_text(state: &Value) -> Result<String> {
     let text = serde_json::to_string_pretty(state)?;
     let mut out = String::with_capacity(text.len());

@@ -127,6 +127,11 @@ pub struct Join {
     /// Request wait timeout in seconds written to the standby MCP configuration.
     #[arg(long, default_value_t = standby::USUAL_WAIT)]
     timeout: u64,
+    /// Let `ssh` and `git` here sign in to the hosts your laptop offers,
+    /// with its SSH key, through a socket at ~/.guestpass/ssh-agent.sock.
+    /// Set SSH_AUTH_SOCK to it.
+    #[arg(long)]
+    ssh_sign_in: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1089,6 +1094,9 @@ pub async fn run_join(args: Join) -> Result<()> {
         hosts_file.display()
     );
 
+    let socket = args
+        .ssh_sign_in
+        .then(|| home.join(".guestpass").join("ssh-agent.sock"));
     let entry = mcp_install::standby_server_entry(
         "guestpass",
         &agent_name,
@@ -1098,6 +1106,7 @@ pub async fn run_join(args: Join) -> Result<()> {
         args.timeout,
         standby::USUAL_WAIT,
     );
+    let entry = mcp_install::with_ssh_agent_socket(entry, socket.as_deref());
 
     let cwd = std::env::current_dir()?;
     let mut installed = false;
@@ -1119,6 +1128,12 @@ pub async fn run_join(args: Join) -> Result<()> {
         }
     }
 
+    if let Some(socket) = &socket {
+        eprintln!(
+            "ssh and git here can sign in to the hosts your laptop offers while the agent runs: set SSH_AUTH_SOCK={} in this box's environment.",
+            socket.display()
+        );
+    }
     if args.print_config {
         println!(
             "{}",
@@ -1132,10 +1147,14 @@ pub async fn run_join(args: Join) -> Result<()> {
         eprintln!();
         eprintln!("Stop MCP clients, then wire this agent into Claude Code or Cursor with:");
         eprintln!(
-            "  guestpass standby --name {} --identity {} --to {} --claude --clients-stopped",
+            "  guestpass standby --name {} --identity {} --to {}{} --claude --clients-stopped",
             agent_name,
             resolved_identity.display(),
-            outcome.host_address
+            outcome.host_address,
+            socket
+                .as_ref()
+                .map(|path| format!(" --ssh-agent-socket {}", path.display()))
+                .unwrap_or_default()
         );
     }
     Ok(())

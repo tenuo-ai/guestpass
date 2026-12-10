@@ -10,10 +10,10 @@ struct RegressionTests {
         func rejects(_ action: () throws -> Void) {
             do { try action(); fatalError("Expected rejection") } catch {}
         }
-        func waitUntil(_ ready: () -> Bool) async throws {
+        func waitUntil(line: UInt = #line, _ ready: () -> Bool) async throws {
             let deadline = Date().addingTimeInterval(10)
             while !ready() {
-                check(Date() < deadline, "Timed out waiting for subprocess")
+                check(Date() < deadline, "Timed out waiting for subprocess at line \(line)")
                 try await Task.sleep(nanoseconds: 50_000_000)
             }
         }
@@ -242,12 +242,13 @@ lock=os.path.join(root,'host.lock')
 try: fd=os.open(lock,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
 except FileExistsError:
     sys.stderr.write('address lock collision\n'); sys.exit(1)
-with open(os.path.join(root,'launches'),'a') as f: f.write(json.dumps(args)+'\n')
 def stop(*_):
     time.sleep(.15)
     os.close(fd); os.unlink(lock); sys.exit(0)
 signal.signal(signal.SIGINT,stop)
 signal.signal(signal.SIGTERM,stop)
+# The launch record is the readiness handshake: handlers are installed first.
+with open(os.path.join(root,'launches'),'a') as f: f.write(json.dumps(args)+'\n')
 while True: time.sleep(.05)
 """#.write(to: fakeCLI, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fakeCLI.path)
@@ -280,8 +281,11 @@ while True: time.sleep(.05)
         // Quitting while End Pass is still stopping the host must stop it too.
         let quitting = GuestpassController(homeURL: root, loadSystemState: false)
         quitting.binaryPath = fakeCLI.path
+        let beforeQuitLaunch = try String(contentsOf: root.appendingPathComponent("launches"), encoding: .utf8).split(separator: "\n").count
         quitting.startSession(preset: item, viaWebBridge: false)
-        try await waitUntil { FileManager.default.fileExists(atPath: root.appendingPathComponent("host.lock").path) && quitting.activePresetId == item.id }
+        try await waitUntil {
+            ((try? String(contentsOf: root.appendingPathComponent("launches"), encoding: .utf8)) ?? "").split(separator: "\n").count == beforeQuitLaunch + 1 && quitting.activePresetId == item.id
+        }
         quitting.stopSession()
         quitting.cleanupBeforeQuit()
         check(!FileManager.default.fileExists(atPath: root.appendingPathComponent("host.lock").path), "quit during End Pass stops the host")
@@ -353,6 +357,261 @@ print('Installed',file=sys.stderr,flush=True)
         try await Task.sleep(nanoseconds: 300_000_000)
         check({ if case .paired = pairing.pairState { return true }; return false }(), "late Docker output cannot reopen prompt")
         pairing.cancelPairing()
+
+        // Gated call approvals show the manifest item's human-readable label.
+        let askState: SessionState = try decode(#"{"session":"s","root":"r","deadline":100,"closed":false,"manifest":{"items":[{"id":3,"target":{"kind":"mcp","server":"github","tool":"create_issue","definition":{}}}]},"pending":[],"asking":[{"id":"a1","grant":"g1","name":"agent","holder":"key","item":3,"arguments":{"title":"hi"},"since":1,"until":60}],"grants":[],"events":[{"event":{"sequence":1,"time":0,"kind":"asked","details":{"name":"agent","holder":"key"}}}]}"#)
+        check(askState.toolLabel(for: askState.asking[0]) == "Use create_issue from github", "call approval uses human-readable tool label")
+        let fallbackAsk: AskingCall = try decode(#"{"id":"a2","grant":"g1","name":"agent","holder":"key","item":99,"arguments":{},"since":1,"until":60}"#)
+        check(askState.toolLabel(for: fallbackAsk) == "tool #99", "missing manifest item falls back to item number")
+
+        // Editing presets preserves non-GUI fields, strips leading '#' on PR numbers,
+        // rejects invalid PR numbers, and removes the old key on rename.
+        let editHome = root.appendingPathComponent("edit-home")
+        try FileManager.default.createDirectory(at: editHome, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let editApp = GuestpassController(homeURL: editHome, loadSystemState: false)
+        let savedInitial = editApp.saveNewPreset(projectPath: editHome.path, named: "old-name", reads: ["README.md"], listRoot: true, envInfo: false, commandText: "npm test", githubRepo: "owner/repo", githubPR: "#42", allowComments: true)
+        check(savedInitial, "initial save succeeds with #42 PR")
+        let initialPreset = editApp.presets.first { $0.key == "old-name" }!
+        check(initialPreset.spec.pr == 42, "leading # stripped from PR number")
+        let literalWords = ["cmd", "", "a\nb", "a\tb", "a'b", "\\", "$x", "`id`"]
+        check(try parseCommand(editableCommand(literalWords)) == literalWords, "editable command preserves every literal argument")
+        let hashPR = editApp.saveNewPreset(projectPath: editHome.path, named: "old-name", reads: [], listRoot: false, envInfo: false, commandText: "", githubRepo: "owner/repo", githubPR: "#", allowComments: false, replacing: initialPreset)
+        check(!hashPR, "bare # cannot clear PR scope")
+        editApp.activePresetId = initialPreset.id
+        let activeEdit = editApp.saveNewPreset(projectPath: editHome.path, named: "renamed", reads: [], listRoot: false, envInfo: false, commandText: "", githubRepo: "", githubPR: "", allowComments: false, replacing: initialPreset)
+        check(!activeEdit && editApp.activePresetId == initialPreset.id, "active preset cannot be renamed")
+        editApp.activePresetId = nil
+        let badPR = editApp.saveNewPreset(projectPath: editHome.path, named: "old-name", reads: ["README.md"], listRoot: true, envInfo: false, commandText: "npm test", githubRepo: "owner/repo", githubPR: "not-a-number", allowComments: false, replacing: initialPreset)
+        check(!badPR && editApp.sessionError != nil, "non-numeric PR is rejected")
+        let editStoreFile = editHome.appendingPathComponent(".guestpass/presets.json")
+        var editDoc = try JSONSerialization.jsonObject(with: Data(contentsOf: editStoreFile)) as! [String: Any]
+        var namedMap = editDoc["named"] as! [String: [String: Any]]
+        namedMap["occupied"] = ["reads": ["keep.txt"]]
+        namedMap["old-name"]?["keep_listening"] = true
+        namedMap["old-name"]?["evidence_dir"] = "/private/records"
+        namedMap["old-name"]?.removeValue(forKey: "listen")
+        namedMap["old-name"]?["seconds"] = 1800
+        namedMap["old-name"]?["read_dirs"] = ["src"]
+        editDoc["named"] = namedMap
+        try writePrivateAtomically(JSONSerialization.data(withJSONObject: editDoc), to: editStoreFile)
+        editApp.loadPresets()
+        let enrichedPreset = editApp.presets.first { $0.key == "old-name" }!
+        let beforeCollision = try Data(contentsOf: editStoreFile)
+        let collision = editApp.saveNewPreset(projectPath: editHome.path, named: "occupied", reads: [], listRoot: false, envInfo: false, commandText: "", githubRepo: "", githubPR: "", allowComments: false, replacing: enrichedPreset)
+        check(!collision, "renaming onto another preset is rejected")
+        check(try Data(contentsOf: editStoreFile) == beforeCollision, "collision leaves both presets unchanged")
+        let renamed = editApp.saveNewPreset(projectPath: editHome.path, named: "new-name", reads: ["README.md", "Cargo.toml"], listRoot: true, envInfo: true, commandText: "npm test", githubRepo: "owner/repo", githubPR: "42", allowComments: false, replacing: enrichedPreset)
+        check(renamed && editApp.sessionError == nil, "rename edit succeeds")
+        check(editApp.presets.first { $0.key == "old-name" } == nil, "old preset key removed on rename")
+        let updatedPreset = editApp.presets.first { $0.key == "new-name" }!
+        check(updatedPreset.spec.reads == ["README.md", "Cargo.toml"], "edited reads saved")
+        check(updatedPreset.spec.seconds == 1800 && updatedPreset.spec.readDirs == ["src"], "non-GUI fields preserved across edit")
+
+        let preservedDoc = try JSONSerialization.jsonObject(with: Data(contentsOf: editStoreFile)) as! [String: Any]
+        let preserved = (preservedDoc["named"] as! [String: [String: Any]])["new-name"]!
+        check(preserved["keep_listening"] as? Bool == true && preserved["evidence_dir"] as? String == "/private/records", "CLI-only fields survive edits")
+        check(preserved["listen"] == nil, "editing does not enable listening")
+        let cancelTransition = GuestpassController(homeURL: root, loadSystemState: false)
+        cancelTransition.binaryPath = host.path
+        cancelTransition.stopSessionAndStartPairing()
+        cancelTransition.cancelPairing()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        check({ if case .idle = cancelTransition.pairState { return true }; return false }(), "cancel invalidates pending stop-and-pair")
+
+        // Stopping a session archives its activity lines for post-session inspection.
+        editApp.activePresetId = updatedPreset.id
+        editApp.sessionState = askState
+        editApp.stopSession()
+        check(editApp.sessionState == nil, "session cleared on stop")
+        check(editApp.lastSessionActivity.count == 1, "last session activity preserved after stop")
+        check(editApp.lastSessionLabel == "@new-name", "last session label preserved after stop")
+
+        // Local MCP discovery includes Claude Desktop config.
+        let claudeDesktopDir = editHome.appendingPathComponent("Library/Application Support/Claude")
+        try FileManager.default.createDirectory(at: claudeDesktopDir, withIntermediateDirectories: true)
+        try Data(#"{"mcpServers":{"desktop-db":{"command":"npx","args":["-y","db-mcp"]}}}"#.utf8)
+            .write(to: claudeDesktopDir.appendingPathComponent("claude_desktop_config.json"))
+        editApp.discoverLocalMcpServers()
+        check(editApp.discoveredMcpServers.contains { $0.source == "Claude Desktop" && $0.name == "desktop-db" }, "Claude Desktop MCP server discovered")
+
+        // Docker pairing error formatting explains missing guestpass binary cleanly,
+        // and forceDirect does not mutate useDirectPairing.
+        let missingCliErr = GuestpassController.formatDockerJoinError(containerName: "devbox", output: #"OCI runtime exec failed: exec: "guestpass": executable file not found in $PATH"#)
+        check(missingCliErr.contains("not installed inside devbox"), "missing guestpass inside container gets actionable hint")
+        let directCheck = GuestpassController(homeURL: root, loadSystemState: false, dockerCommand: [docker.path])
+        directCheck.binaryPath = host.path
+        directCheck.useDirectPairing = false
+        directCheck.startPairing(dockerTarget: "box", forceDirect: true)
+        check(!directCheck.useDirectPairing, "forceDirect does not permanently mutate useDirectPairing")
+        directCheck.cancelPairing()
+
+        // Project-level .mcp.json discovery reads regular files and skips symlinks/FIFOs.
+        let mcpProject = editHome.appendingPathComponent("proj-mcp")
+        let mcpSymlinkProject = editHome.appendingPathComponent("proj-mcp-link")
+        try FileManager.default.createDirectory(at: mcpProject, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: mcpSymlinkProject, withIntermediateDirectories: true)
+        let projectMcpFile = mcpProject.appendingPathComponent(".mcp.json")
+        try Data(#"{"mcpServers":{"proj-tool":{"command":"node","args":["server.js"]}}}"#.utf8).write(to: projectMcpFile)
+        try FileManager.default.createSymbolicLink(at: mcpSymlinkProject.appendingPathComponent(".mcp.json"), withDestinationURL: projectMcpFile)
+        check(editApp.saveNewPreset(projectPath: mcpProject.path, named: nil, reads: [], listRoot: true, envInfo: false, commandText: "", githubRepo: "", githubPR: "", allowComments: false), "save project with .mcp.json")
+        check(editApp.saveNewPreset(projectPath: mcpSymlinkProject.path, named: nil, reads: [], listRoot: true, envInfo: false, commandText: "", githubRepo: "", githubPR: "", allowComments: false), "save project with symlink .mcp.json")
+        check(editApp.discoveredMcpServers.contains { $0.source == "Project (proj-mcp)" && $0.name == "proj-tool" }, "project .mcp.json discovered")
+        check(!editApp.discoveredMcpServers.contains { $0.source == "Project (proj-mcp-link)" }, "symlink .mcp.json skipped")
+        let emptyToolSave = editApp.saveMcpUpstreamPreset(server: editApp.discoveredMcpServers.first { $0.name == "proj-tool" }!, tools: [disabled], manualTools: [], manualAsk: [])
+        check(!emptyToolSave && editApp.sessionError != nil, "MCP preset save returns false when no tools selected")
+
+        // Same-named projects retain distinct identities and launch directories.
+        let twinProject = root.appendingPathComponent("other/proj-mcp")
+        try FileManager.default.createDirectory(at: twinProject, withIntermediateDirectories: true)
+        try Data(contentsOf: projectMcpFile).write(to: twinProject.appendingPathComponent(".mcp.json"))
+        check(editApp.saveNewPreset(projectPath: twinProject.path, named: nil, reads: [], listRoot: true, envInfo: false, commandText: "", githubRepo: "", githubPR: "", allowComments: false), "save twin project")
+        let twins = editApp.discoveredMcpServers.filter { $0.name == "proj-tool" }
+        check(twins.count == 2 && Set(twins.map(\.id)).count == 2, "same basenames have distinct server IDs")
+        for server in twins {
+            check(editApp.saveMcpUpstreamPreset(server: server, tools: [], manualTools: [], manualAsk: []), "save each project's MCP preset")
+            let key = upstreamKey(source: server.sourceIdentity, name: server.name)
+            let preset = editApp.presets.first { $0.key == "mcp-\(key)" }!
+            check(preset.spec.projectPath == server.projectPath, "MCP preset retains project working directory")
+        }
+        check(Set(twins.map { upstreamKey(source: $0.sourceIdentity, name: $0.name) }).count == 2, "twin servers have distinct persistence keys")
+        let probeScript = mcpProject.appendingPathComponent("probe.py")
+        try #"""
+import json, os, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    if req.get('id') == 1:
+        print(json.dumps({'jsonrpc':'2.0','id':1,'result':{}}), flush=True)
+    if req.get('id') == 2:
+        print(json.dumps({'jsonrpc':'2.0','id':2,'result':{'tools':[{'name':os.getcwd()}]}}), flush=True)
+"""#.write(to: probeScript, atomically: true, encoding: .utf8)
+        let cwdTools = try probeTools(command: "python3", args: ["probe.py"], environment: ProcessInfo.processInfo.environment, workingDirectory: mcpProject.path)
+        let probedDirectory = URL(fileURLWithPath: cwdTools.first?["name"] as! String).resolvingSymlinksInPath()
+        check(probedDirectory.path == mcpProject.resolvingSymlinksInPath().path, "relative server script probes from project directory")
+        cancelTransition.stopSessionAndStartPairing(dockerTarget: "box")
+        cancelTransition.cancelPairing()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        check({ if case .idle = cancelTransition.pairState { return true }; return false }(), "cancel invalidates pending Docker stop-and-pair")
+
+        let consentServer = DiscoveredMcpServer(name: "project-probe", source: "Project", command: "python3", args: ["probe.py"], env: [:], url: nil, headers: [:], projectPath: mcpProject.path)
+        var consentShown = false
+        editApp.probeMcpTools(for: consentServer) { details in
+            consentShown = details.contains("python3 probe.py") && details.contains(mcpProject.path)
+            return false
+        }
+        check(consentShown && editApp.probingMcpServerId == nil && editApp.probedTools.isEmpty, "declining project launch shows command and directory and starts no probe")
+        editApp.probeMcpTools(for: consentServer) { _ in true }
+        try await waitUntil { editApp.probingMcpServerId == nil }
+        check(!editApp.probedTools.isEmpty, "consenting launches the project probe")
+        let upstreamOnlyProject = root.appendingPathComponent("upstream-only-project")
+        try FileManager.default.createDirectory(at: upstreamOnlyProject, withIntermediateDirectories: true)
+        try Data(#"{"mcpServers":{"only-project":{"command":"node","args":["server.js"]}}}"#.utf8).write(to: upstreamOnlyProject.appendingPathComponent(".mcp.json"))
+        check(editApp.saveNewPreset(projectPath: upstreamOnlyProject.path, named: "upstream-only", reads: [], listRoot: false, envInfo: false, commandText: "", githubRepo: "", githubPR: "", allowComments: false, upstreamsPath: "/config/upstreams.json"), "save project with upstreams")
+        check(editApp.discoveredMcpServers.contains { $0.name == "only-project" }, "projects with upstreams still contribute MCP discovery")
+
+        // Deep links switch the shared tab state appropriately.
+        editApp.binaryPath = nil
+        editApp.selectedTab = .passes
+        editApp.handleDeepLink(URL(string: "guestpass://pair")!)
+        check(editApp.selectedTab == .devices, "guestpass://pair focuses Agents tab")
+        editApp.handleDeepLink(URL(string: "guestpass://answer?link=https://guest.tenuo.ai/r/abc123")!)
+        check(editApp.selectedTab == .passes && editApp.incomingWebRequestLink == "https://guest.tenuo.ai/r/abc123", "guestpass://answer focuses Projects tab")
+
+        // CLI PATH installation symlinks into a writable dir, never overwrites existing binaries,
+        // and leaves existing symlinks untouched.
+        let cliRoot = root.appendingPathComponent("cli-install")
+        let bundledBin = cliRoot.appendingPathComponent("Guestpass.app/Contents/Resources/guestpass")
+        let binDir = cliRoot.appendingPathComponent("bin")
+        let existingDir = cliRoot.appendingPathComponent("existing-bin")
+        try FileManager.default.createDirectory(at: bundledBin.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: existingDir, withIntermediateDirectories: true)
+        try Data("#!/bin/sh\necho ok\n".utf8).write(to: bundledBin)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bundledBin.path)
+        let brokenLink = binDir.appendingPathComponent("guestpass")
+        try FileManager.default.createSymbolicLink(atPath: brokenLink.path, withDestinationPath: "/nonexistent/guestpass")
+        let cliApp = GuestpassController(homeURL: cliRoot, loadSystemState: false)
+        check(!cliApp.installCliToPath(bundledPath: bundledBin.path, candidateDirs: [binDir.path], existingSearchPaths: [brokenLink.path]), "preserves broken symlink for manual repair")
+        check((try? FileManager.default.destinationOfSymbolicLink(atPath: brokenLink.path)) == "/nonexistent/guestpass", "installer never unlinks existing targets")
+        try FileManager.default.removeItem(at: brokenLink)
+        check(cliApp.installCliToPath(bundledPath: bundledBin.path, candidateDirs: [binDir.path], existingSearchPaths: []), "installs when destination is absent")
+        check(cliApp.cliPathLocation == brokenLink.path, "records installed CLI path")
+        check((try? FileManager.default.destinationOfSymbolicLink(atPath: brokenLink.path)) == bundledBin.path, "symlink points to bundled CLI")
+        let existingBin = existingDir.appendingPathComponent("guestpass")
+        try Data("#!/bin/sh\necho custom\n".utf8).write(to: existingBin)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: existingBin.path)
+        check(cliApp.installCliToPath(bundledPath: bundledBin.path, candidateDirs: [existingDir.path], existingSearchPaths: [existingBin.path]), "respects existing CLI on PATH")
+        check(try String(contentsOf: existingBin, encoding: .utf8).contains("custom"), "existing CLI binary left untouched")
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: existingBin.path)
+        check(!cliApp.installCliToPath(bundledPath: bundledBin.path, candidateDirs: [existingDir.path], existingSearchPaths: []), "installer preserves non-executable existing file")
+        check(cliApp.cliInstallMessage?.contains("sudo ln -s ") == true && cliApp.cliInstallMessage?.contains("ln -sf") == false, "fallback command cannot force replacement")
+        check(try String(contentsOf: existingBin, encoding: .utf8).contains("custom"), "protected file remains intact")
+        check(editedReadPaths("report,final.csv, spaced name", original: ["report,final.csv", "spaced name"]) == ["report,final.csv", "spaced name"], "unchanged read paths preserve commas")
+        check(editedReadPaths("new.txt, two.txt", original: ["old.txt"]) == ["new.txt", "two.txt"], "changed read paths parse normally")
+        let addressLock = root.appendingPathComponent("address.lock")
+        try Data("unknown".utf8).write(to: addressLock)
+        check(!externalSessionHasEnded(pid: -1, addressLock: addressLock), "unknown PID waits for address lock")
+        try FileManager.default.removeItem(at: addressLock)
+        check(externalSessionHasEnded(pid: -1, addressLock: addressLock), "unknown PID completes after address lock removal")
+        check(!externalSessionHasEnded(pid: getpid(), addressLock: addressLock), "known live PID still waits")
+        cancelTransition.stopSessionAndStartPairing()
+        check(cancelTransition.isWaitingToPair, "stop-and-pair waits for shutdown")
+        cancelTransition.useDirectPairing.toggle()
+        cancelTransition.startPairing()
+        cancelTransition.pairDockerContainer(LocalDockerContainer(name: "box", image: "test", status: "running"))
+        check(cancelTransition.isWaitingToPair, "mode restart cannot bypass pending shutdown")
+        cancelTransition.cancelPairing()
+        let retryHost = root.appendingPathComponent("retry-host.sh")
+        let retryArgs = root.appendingPathComponent("retry-args")
+        try "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '\(retryArgs.path)'\nexit 1\n".write(to: retryHost, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: retryHost.path)
+        let retryApp = GuestpassController(homeURL: root, loadSystemState: false)
+        retryApp.binaryPath = retryHost.path
+        retryApp.startPairing(dockerTarget: "retry-box", forceDirect: true)
+        try await waitUntil { if case .error = retryApp.pairState { return true }; return false }
+        retryApp.retryPairing()
+        check({ if case .dockerPairing(let name) = retryApp.pairState { return name == "retry-box" }; return false }(), "retry retains Docker target")
+        try await waitUntil { if case .error = retryApp.pairState { return true }; return false }
+        check(try String(contentsOf: retryArgs, encoding: .utf8).components(separatedBy: "--direct").count == 3, "both Docker attempts force direct pairing")
+        retryApp.cancelPairing()
+
+        let lateHost = root.appendingPathComponent("late-pair-host.py")
+        try #"""
+#!/usr/bin/env python3
+import sys,time
+print('guestpass join pair:'+'a'*64+':123-456',file=sys.stderr,flush=True)
+time.sleep(.5)
+print('Pairing request from: box\nGuest key: key\nConfirm code: one-two-three',file=sys.stderr,flush=True)
+time.sleep(2)
+"""#.write(to: lateHost, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: lateHost.path)
+        let failedDocker = GuestpassController(homeURL: root, loadSystemState: false, dockerCommand: ["/usr/bin/false"])
+        failedDocker.binaryPath = lateHost.path
+        failedDocker.startPairing(dockerTarget: "box", forceDirect: true)
+        try await waitUntil { if case .error = failedDocker.pairState { return true }; return false }
+        try await Task.sleep(nanoseconds: 700_000_000)
+        check(!failedDocker.canConfirmPairing, "failed Docker join cannot enable host trust")
+        check({ if case .error = failedDocker.pairState { return true }; return false }(), "late host output cannot replace Docker failure")
+        failedDocker.cancelPairing()
+
+        // Canceling a pending transition must not let a fresh attempt bypass shutdown.
+        let restartPair = GuestpassController(homeURL: root, loadSystemState: false)
+        restartPair.binaryPath = fakeCLI.path
+        let beforeSession = try String(contentsOf: root.appendingPathComponent("launches"), encoding: .utf8).split(separator: "\n").count
+        restartPair.startSession(preset: item, viaWebBridge: false)
+        try await waitUntil {
+            ((try? String(contentsOf: root.appendingPathComponent("launches"), encoding: .utf8)) ?? "").split(separator: "\n").count == beforeSession + 1
+        }
+        let beforeRestart = beforeSession + 1
+        restartPair.stopSessionAndStartPairing()
+        restartPair.cancelPairing()
+        restartPair.startPairing()
+        try await waitUntil {
+            ((try? String(contentsOf: root.appendingPathComponent("launches"), encoding: .utf8)) ?? "").split(separator: "\n").count == beforeRestart + 1
+        }
+        check({ if case .error = restartPair.pairState { return false }; return true }(), "cancel then retry waits for address lock release")
+        restartPair.cancelPairing()
+
         print("macOS regression tests passed")
     }
 }

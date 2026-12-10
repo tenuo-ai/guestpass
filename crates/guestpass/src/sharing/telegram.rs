@@ -377,6 +377,27 @@ fn target_lines(target: &guestpass_manifest::Target) -> Vec<String> {
             }
             lines
         }
+        Target::SignIn { key, hosts, plain } => {
+            let mut lines = vec![format!(
+                "SSH key: {}",
+                guestpass_manifest::host_key_fingerprint(key)
+                    .unwrap_or_else(|| "unreadable".into())
+            )];
+            for host in hosts {
+                lines.push(format!(
+                    "host: {} (server key {}{})",
+                    json(&host.alias),
+                    guestpass_manifest::host_key_fingerprint(&host.host_key)
+                        .unwrap_or_else(|| "unreadable".into()),
+                    if plain.contains(&host.alias) {
+                        ", plain sign-in"
+                    } else {
+                        ""
+                    }
+                ));
+            }
+            lines
+        }
         Target::Read {
             path, max_bytes, ..
         } => vec![
@@ -486,6 +507,9 @@ fn message(call: &Call) -> (Text, bool) {
         Some(Target::Read { .. }) => {
             text.say("Allow this file to be read?");
         }
+        Some(Target::SignIn { .. }) => {
+            text.say("Allow a sign-in with your SSH key?");
+        }
         _ => {
             text.say("Allow this call?");
         }
@@ -502,9 +526,22 @@ fn message(call: &Call) -> (Text, bool) {
     };
     let none = serde_json::Map::new();
     let sent = call.arguments.as_object().unwrap_or(&none);
-    let chosen = match call.arguments.as_object() {
-        Some(_) => values(sent.iter().filter(|(name, _)| !fixed.contains_key(*name))),
-        None => unhidden(&call.arguments.to_string()),
+    let chosen = match (call.target, call.arguments.as_object()) {
+        // A sign-in's request is bytes from `ssh`: what they say, once
+        // checked, is shown instead. One that fails its checks is refused
+        // whatever the answer, and shows nothing to approve.
+        (Some(target @ Target::SignIn { .. }), _) => {
+            match guestpass_tools::ssh_sign::describe(target, call.arguments) {
+                Some(lines) => lines
+                    .iter()
+                    .map(|line| unhidden(line))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                None => "a request that does not pass its checks: it will be refused".into(),
+            }
+        }
+        (_, Some(_)) => values(sent.iter().filter(|(name, _)| !fixed.contains_key(*name))),
+        (_, None) => unhidden(&call.arguments.to_string()),
     };
     // All of the item, as the owner shared it: an approval is not offered
     // for something part of which is out of sight.
@@ -862,7 +899,11 @@ impl Phone {
                         .filter(|e| e.event.kind == kind)
                         .count()
                 };
-                (count("allowed"), count("denied"), count("admitted"))
+                (
+                    count("allowed"),
+                    count("denied") + count("sign_in_refused"),
+                    count("admitted"),
+                )
             };
             let mut text = Text::default();
             text.say("Session ended: ").quote(&self.session.0, 64);
@@ -1662,6 +1703,69 @@ mod tests {
             .filter_map(|(unit, keep)| keep.then_some(*unit))
             .collect();
         String::from_utf16(&left).unwrap()
+    }
+
+    #[test]
+    fn an_ssh_sign_in_shows_where_and_as_whom_not_its_bytes() {
+        use guestpass_tools::ssh_sign::put_string;
+        use signature::Signer;
+        use ssh_key::encoding::Encode;
+        let key = |seed: u8| {
+            ssh_key::PrivateKey::from(ssh_key::private::Ed25519Keypair::from_seed(&[seed; 32]))
+        };
+        let (host, owner) = (key(3), key(4));
+        let blob = |k: &ssh_key::PrivateKey| k.public_key().key_data().encode_vec().unwrap();
+        let openssh = |k: &ssh_key::PrivateKey| {
+            let text = k.public_key().to_openssh().unwrap();
+            text.split(' ').take(2).collect::<Vec<_>>().join(" ")
+        };
+        let target = Target::SignIn {
+            key: openssh(&owner),
+            hosts: vec![guestpass_manifest::RemoteHost {
+                alias: "git.example".into(),
+                host_key: openssh(&host),
+            }],
+            // The request below is a plain sign-in.
+            plain: vec!["git.example".into()],
+        };
+        let session = [5u8; 32];
+        let mut data = vec![];
+        put_string(&mut data, &session);
+        data.push(50);
+        put_string(&mut data, b"git");
+        put_string(&mut data, b"ssh-connection");
+        put_string(&mut data, b"publickey");
+        data.push(1);
+        put_string(&mut data, b"ssh-ed25519");
+        put_string(&mut data, &blob(&owner));
+        let proof: ssh_key::Signature = host.try_sign(&session).unwrap();
+        let b64 = |bytes: &[u8]| data_encoding::BASE64.encode(bytes);
+        let arguments = json!({
+            "host_key": b64(&blob(&host)),
+            "session_id": b64(&session),
+            "host_signature": b64(&proof.encode_vec().unwrap()),
+            "data": b64(&data),
+            "flags": 0,
+        });
+        let (text, whole) = shown("box", &target, &arguments);
+        assert!(whole, "{}", text.text);
+        assert!(text.text.starts_with("Allow a sign-in with your SSH key?"));
+        assert!(
+            text.text.contains("sign in to: git.example"),
+            "{}",
+            text.text
+        );
+        assert!(text.text.contains("as: git"), "{}", text.text);
+        assert!(!text.text.contains(arguments["data"].as_str().unwrap()));
+        // One that fails its checks says so, and shows none of its bytes.
+        let forged = json!({"host_key": "AAAA", "session_id": "AAAA",
+            "host_signature": "AAAA", "data": "AAAA", "flags": 0});
+        let (text, _) = shown("box", &target, &forged);
+        assert!(
+            text.text.contains("does not pass its checks"),
+            "{}",
+            text.text
+        );
     }
 
     #[test]

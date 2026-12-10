@@ -1012,7 +1012,7 @@ fn list_history(
                     }
                 }
                 "allowed" => calls += 1,
-                "denied" => {
+                "denied" | "sign_in_refused" => {
                     calls += 1;
                     denied += 1;
                 }

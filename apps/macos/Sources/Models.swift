@@ -1,5 +1,12 @@
 import Foundation
 
+enum AppTab: String, CaseIterable, Identifiable {
+    case passes = "Projects"
+    case devices = "Agents"
+    case activity = "Activity"
+    var id: String { rawValue }
+}
+
 /// Preserve argument boundaries in approvals and activity, as the dashboard does.
 func displayCommand(_ argv: [String]) -> String {
     let safe = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_@%+=:,./-")
@@ -132,7 +139,7 @@ struct LocalDockerContainer: Identifiable, Equatable {
 // MARK: - Discovered Local MCP Servers & Tool Selection
 
 struct DiscoveredMcpServer: Identifiable, Equatable {
-    var id: String { "\(source):\(name)" }
+    var id: String { "\(sourceIdentity):\(name)" }
     let name: String
     let source: String
     let command: String?
@@ -140,6 +147,9 @@ struct DiscoveredMcpServer: Identifiable, Equatable {
     let env: [String: String]
     let url: String?
     let headers: [String: String]
+
+    var projectPath: String? = nil
+    var sourceIdentity: String { projectPath.map { "Project:\($0)" } ?? source }
 
     var isStdio: Bool { command != nil }
 }
@@ -198,7 +208,18 @@ struct SessionState: Decodable {
     }
 }
 
+struct ActivityEntry: Identifiable, Equatable {
+    let id: UInt64
+    let time: String
+    let text: String
+    let warning: Bool
+}
+
 extension SessionState {
+    func toolLabel(for call: AskingCall) -> String {
+        itemsById[call.item]?.label ?? "tool #\(call.item)"
+    }
+
     /// Who each id is, as the dashboard works it out.
     var names: [String: String] {
         var known: [String: String] = [:]
@@ -259,12 +280,12 @@ extension SessionState {
     }
 
     /// Activity lines, newest first.
-    var activityLines: [(id: UInt64, time: String, text: String, warning: Bool)] {
+    var activityLines: [ActivityEntry] {
         let names = self.names, items = itemsById
         let automaticInvitations = automaticInvitationIds
         return events.compactMap { signed in
             guard let text = signed.event.line(names: names, items: items, automaticInvitations: automaticInvitations) else { return nil }
-            return (signed.id, signed.event.formattedTime, text, signed.event.isWarning)
+            return ActivityEntry(id: signed.id, time: signed.event.formattedTime, text: text, warning: signed.event.isWarning)
         }
     }
 }
