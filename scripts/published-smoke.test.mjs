@@ -10,6 +10,7 @@ function record() {
   return {
     server: {
       name: 'io.github.tenuo-ai/guestpass', version,
+      remotes: [{ type: 'streamable-http', url: 'https://guest.tenuo.ai/mcp' }],
       packages: [{ registryType: 'npm', registryBaseUrl: 'https://registry.npmjs.org', identifier: '@tenuo/guestpass', version }],
     },
     _meta: { 'io.modelcontextprotocol.registry/official': { status: 'active', isLatest: true } },
@@ -32,6 +33,8 @@ for (const [label, mutate, expected] of [
   ['ambiguous npm reference', r => { r.server.packages.push({ ...r.server.packages[0] }); }, /npm package count/],
   ['wrong package', r => { r.server.packages[0].identifier = '@other/guestpass'; }, /npm identifier/],
   ['private registry', r => { r.server.packages[0].registryBaseUrl = 'https://example.com'; }, /npm registry/],
+  ['missing remote endpoint', r => { r.server.remotes = []; }, /streamable-http remote count/],
+  ['wrong remote endpoint', r => { r.server.remotes[0].url = 'https://other.example/mcp'; }, /streamable-http remote url/],
 ]) {
   test(`rejects ${label}`, () => {
     const value = record(); mutate(value);

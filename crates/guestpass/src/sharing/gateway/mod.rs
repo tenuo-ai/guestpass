@@ -1778,7 +1778,9 @@ async fn handle(
                 }),
             ));
         }
-        if path == "/.well-known/oauth-protected-resource/mcp" {
+        if path == "/.well-known/oauth-protected-resource/mcp"
+            || path == "/.well-known/oauth-protected-resource"
+        {
             return Ok(json_response(
                 200,
                 json!({"resource":format!("{}/mcp",state.origin),"authorization_servers":[state.auth.issuer],"scopes_supported":["guestpass"],"bearer_methods_supported":["header"]}),

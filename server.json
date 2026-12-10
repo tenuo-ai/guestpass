@@ -3,12 +3,18 @@
   "name": "io.github.tenuo-ai/guestpass",
   "title": "Guestpass",
   "description": "Let your coding agent use another machine, with chosen files, exact commands and local MCP tools.",
-  "websiteUrl": "https://github.com/tenuo-ai/guestpass",
+  "websiteUrl": "https://guest.tenuo.ai",
   "repository": {
     "url": "https://github.com/tenuo-ai/guestpass",
     "source": "github"
   },
   "version": "0.1.15",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://guest.tenuo.ai/mcp"
+    }
+  ],
   "packages": [
     {
       "registryType": "npm",

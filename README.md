@@ -106,6 +106,7 @@ To try it first, fork [tenuo-ai/guestpass-hold-demo](https://github.com/tenuo-ai
 
 ## More
 
+- **Connect from Claude.ai, ChatGPT, or any remote MCP client:** Add `https://guest.tenuo.ai/mcp` as a remote MCP server (Streamable HTTP + OAuth; zero install on the client side). Sign in through the browser to connect your own machine or try the live sample project. Calls over this remote URL pass through the bridge; use `guestpass connect` / `pair` + `join` for end-to-end encrypted peer-to-peer sessions.
 - **Share a local repro with a teammate:** Send a browser and remote-MCP link with zero install on their side (`npx @tenuo/guestpass expose . --via https://guest.tenuo.ai --open -- npm run build`). [Sharing guide](docs/multi-user-sharing.md)
 - **GitHub issue triage bot:** Label an issue and a GitHub Action asks the reporter for a guestpass, investigates what they approve, and posts a diagnosis they review (`npx @tenuo/guestpass init`). [GitHub guide](docs/github-triage.md)
 - **Container or remote VM as host:** Expose files, logs and exact diagnostic commands inside a running container, staging VM or headless server without SSH. [Container and VM host guide](docs/remote-host.md)

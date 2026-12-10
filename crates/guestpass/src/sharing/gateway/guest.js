@@ -4,6 +4,8 @@ let ticket=location.hash.startsWith('#guestpass2:')?location.hash.slice(1):'', c
 const consentQuery=['/login','/consent'].includes(location.pathname)?location.search.slice(1):null;
 const demo=location.pathname==='/demo', sendPage=location.pathname==='/send', passesPage=location.pathname==='/passes', askPage=location.pathname==='/ask', requestCode=location.pathname.startsWith('/r/')?location.pathname.slice(3):'';
 let asked=askPage?new URLSearchParams(location.search).get('id')||'':'';
+let oauthAsked='', oauthPollTimer=null;
+const isMacPlatform=()=>{const isTouchMac=navigator.platform==='MacIntel'&&(navigator.maxTouchPoints||0)>1;return /Mac/i.test(navigator.userAgentData?.platform||navigator.platform||'')&&!/iPhone|iPad|iPod/i.test(navigator.userAgent||'')&&!isTouchMac};
 if(ticket)history.replaceState(null,'',location.pathname);
 function sessionView(){show('landing',false);show('send-page',false);const helper=!!(ticket||connection||demo||consentQuery);show('session-intro',!helper);document.body.classList.toggle('helper',helper);document.title='Guestpass — Your guestpass';}
 // The landing page names the gateway it is served from.
@@ -37,7 +39,7 @@ function node(parent,tag,text){const n=document.createElement(tag);if(text!==und
 async function api(path,data){const response=await fetch(path,{method:data?'POST':'GET',headers:data?{'Content-Type':'application/json'}:{},body:data?JSON.stringify(data):undefined,credentials:'same-origin'});const value=await response.json();if(!response.ok){const error=Error(value.error_description||'This connection is unavailable. Check with the owner or reopen your invitation in this browser.');error.code=value.error;throw error;}return value}
 function problem(error){
 if(['access_revoked','access_expired','session_ended'].includes(error.code)){
-terminal=true;for(const id of ['claim','demo-claim','waiting','ready','tools','consent','empty'])show(id,false);
+terminal=true;for(const id of ['claim','demo-claim','waiting','ready','tools','consent','connect-first','empty'])show(id,false);
 $('message').textContent='';$('ended-title').textContent=error.code==='access_revoked'?'The owner revoked access':error.code==='access_expired'?'Your access window has ended':'The sharing session has ended';
 $('ended-description').textContent=error.message;show('ended');document.title='Access ended — Guestpass';
 }else $('message').textContent=error.message;
@@ -53,6 +55,47 @@ $('copy-claude').onclick=copyText($('copy-claude'),$('claude-cmd'),'Copy');
 $('copy-config').onclick=copyText($('copy-config'),$('config'),'Copy JSON');
 $('copy-holder').onclick=copyText($('copy-holder'),$('holder'),'Copy key');
 $('copy-request').onclick=copyText($('copy-request'),$('request-command'),'Copy');
+$('copy-oauth-request').onclick=copyText($('copy-oauth-request'),$('oauth-request-command'),'Copy');
+function stopOauthPoll(){if(oauthPollTimer){clearInterval(oauthPollTimer);oauthPollTimer=null}}
+async function showConnectFirst(){
+  show('empty',false);show('connect-first');
+  try{const d=await api('/guest/demo');show('oauth-demo',Boolean(d.available))}catch{show('oauth-demo',false)}
+  if(!oauthPollTimer){
+    oauthPollTimer=setInterval(async()=>{
+      try{
+        if(oauthAsked){
+          const d=await api('/guest/request?id='+encodeURIComponent(oauthAsked));
+          if(d.connection){stopOauthPoll();show('connect-first',false);await initialize();return}
+        }
+        const list=await api('/guest/connections');
+        for(const id of list.connections){
+          try{const st=await api('/guest/state?id='+encodeURIComponent(id));if(!st.pending){stopOauthPoll();show('connect-first',false);await initialize();return}}catch{/* Skip expired or revoked connections. */}
+        }
+      }catch{/* Keep waiting until approved or user cancels. */}
+    },2000);
+  }
+}
+$('oauth-connect-machine').onclick=async()=>{
+  const b=$('oauth-connect-machine');b.disabled=true;
+  try{
+    const r=await api('/guest/request',{name:'Remote MCP client'});
+    oauthAsked=r.id;
+    $('oauth-request-command').textContent='npx @tenuo/guestpass expose . \\\n  --for '+r.link+' --open';
+    $('oauth-mac-app').href='guestpass://answer?link='+encodeURIComponent(r.link);
+    show('oauth-mac-app-row',isMacPlatform());
+    show('oauth-request-ready');
+    $('message').textContent='';
+  }catch(e){problem(e);b.disabled=false}
+};
+$('oauth-demo').onclick=async()=>{
+  const b=$('oauth-demo');b.disabled=true;
+  try{
+    await api('/guest/demo',{});
+    stopOauthPoll();
+    show('connect-first',false);
+    await initialize();
+  }catch(e){problem(e);b.disabled=false}
+};
 $('approve').onclick=async()=>{const b=$('approve');b.disabled=true;try{const r=await api('/oauth/approve',{query:consentQuery,connection});location.assign(r.redirect)}catch(e){problem(e);b.disabled=false}};
 $('deny').onclick=async()=>{try{const r=await api('/oauth/deny',{query:consentQuery,connection});location.assign(r.redirect)}catch(e){problem(e)}};
 const toolNodes=new Map();
@@ -182,13 +225,15 @@ async function askView(){show('empty',false);show('ask-view');if(!asked)return;c
 $('ask-create').onclick=async()=>{const b=$('ask-create');b.disabled=true;try{const r=await api('/guest/request',{name:$('ask-name').value});asked=r.id;history.replaceState(null,'','/ask?id='+encodeURIComponent(asked));$('message').textContent='';askMade(r)}catch(e){$('message').textContent=e.message}finally{b.disabled=false}};
 $('ask-copy').onclick=async()=>{try{await navigator.clipboard.writeText($('ask-link').value);$('ask-copy').textContent='Copied';setTimeout(()=>$('ask-copy').textContent='Copy link',1500)}catch{$('ask-link').select()}};
 // The page a request's link opens, for the person asked.
-async function requestShow(){try{const d=await api('/guest/request?id='+encodeURIComponent(requestCode));$('request-title').textContent=d.name+' asked for a guestpass';$('request-who').textContent='The name is what they typed; it is not verified. Continue only if you asked this person for help.';if(d.granted){show('request-open',false);$('request-who').textContent='This request was approved. A link works once.';return}show('request-open');$('request-command').textContent='npx @tenuo/guestpass expose . \\\n  --for '+d.link+' --open';const isTouchMac=navigator.platform==='MacIntel'&&(navigator.maxTouchPoints||0)>1;const isMac=/Mac/i.test(navigator.userAgentData?.platform||navigator.platform||'')&&!/iPhone|iPad|iPod/i.test(navigator.userAgent||'')&&!isTouchMac;$('open-mac-app').href='guestpass://answer?link='+encodeURIComponent(d.link);show('open-mac-app-row',isMac);$('request-presence').textContent=d.waiting?'Their page is open now: they will see your approval at once.':'Their page is not open right now. They see your approval when they come back, if the guestpass has not ended by then.'}catch(e){show('request-open',false);$('request-title').textContent='This request is not available';$('request-who').textContent=e.message}}
+async function requestShow(){try{const d=await api('/guest/request?id='+encodeURIComponent(requestCode));$('request-title').textContent=d.name+' asked for a guestpass';$('request-who').textContent='The name is what they typed; it is not verified. Continue only if you asked this person for help.';if(d.granted){show('request-open',false);$('request-who').textContent='This request was approved. A link works once.';return}show('request-open');$('request-command').textContent='npx @tenuo/guestpass expose . \\\n  --for '+d.link+' --open';$('open-mac-app').href='guestpass://answer?link='+encodeURIComponent(d.link);show('open-mac-app-row',isMacPlatform());$('request-presence').textContent=d.waiting?'Their page is open now: they will see your approval at once.':'Their page is not open right now. They see your approval when they come back, if the guestpass has not ended by then.'}catch(e){show('request-open',false);$('request-title').textContent='This request is not available';$('request-who').textContent=e.message}}
 async function requestView(){show('empty',false);show('request-view');await requestShow()}
-async function initialize(){try{if(consentQuery){show('empty',false);const list=await api('/guest/connections');
-if(!list.connections.length)throw Error('Open your invitation in this browser and wait for owner approval first.');
+async function initialize(){try{if(consentQuery){show('empty',false);show('connect-first',false);const list=await api('/guest/connections');
+if(!list.connections.length){if(location.pathname==='/login'){await showConnectFirst();return}throw Error('Open your invitation in this browser and wait for owner approval first.');}
 const select=document.createElement('select');select.setAttribute('aria-label','Shared connection');let pending=false;
 for(const id of list.connections){try{const state=await api('/guest/state?id='+encodeURIComponent(id));if(state.pending){pending=true;continue;}const count=(state.tools||[]).length, label=(state.name||id)+' · '+count+' tool'+(count===1?'':'s')+(state.expires?' · ends '+when(state.expires):'');const option=node(select,'option',label);option.value=id}catch{/* Expired or revoked connections are not selectable. */}}
-if(!select.options.length){if(pending){$('message').textContent='Waiting for owner approval. This page will continue automatically; keep your invitation page open to compare the connection key.';setTimeout(initialize,2000);return;}throw Error('No active connections. Ask the owner for a new invitation and open it in this browser.');}
+if(!select.options.length){if(pending){$('message').textContent='Waiting for owner approval. This page will continue automatically; keep your invitation page open to compare the connection key.';setTimeout(initialize,2000);return;}if(location.pathname==='/login'){await showConnectFirst();return}throw Error('No active connections. Ask the owner for a new invitation and open it in this browser.');}
+stopOauthPoll();
+const oldSelect=$('consent').querySelector('select');if(oldSelect)oldSelect.remove();
 $('message').textContent='';$('consent').insertBefore(select,$('approve').parentElement);
 connection=select.value;
 let previewVersion=0;
