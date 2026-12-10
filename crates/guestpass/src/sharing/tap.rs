@@ -131,11 +131,16 @@ pub(crate) struct TapRecorder {
     catalog_incomplete: bool,
     observed: BTreeMap<String, ToolStats>,
     pending_calls: HashMap<String, PendingCall>,
-    /// Maps in-flight `tools/list` request id -> `is_first_page` (cursor absent).
-    pending_list_ids: HashMap<String, bool>,
-    /// True while every page since the latest first page was read. A page
-    /// that could not be inspected breaks it until the next first page.
+    /// Maps in-flight `tools/list` request id -> its cursor (`None` for a
+    /// first page).
+    pending_list_ids: HashMap<String, Option<String>>,
+    /// True while every page since the latest first page was read, each
+    /// asked for with the cursor the page before it returned. A page that
+    /// could not be inspected, or one from another sequence, breaks it until
+    /// the next first page.
     sequence_intact: bool,
+    /// The `nextCursor` of the latest page in the staged sequence.
+    expected_cursor: Option<String>,
     total_calls: usize,
     total_gated_calls: usize,
     total_secret_hits: u32,
@@ -155,6 +160,7 @@ impl TapRecorder {
             pending_calls: HashMap::new(),
             pending_list_ids: HashMap::new(),
             sequence_intact: false,
+            expected_cursor: None,
             total_calls: 0,
             total_gated_calls: 0,
             total_secret_hits: 0,
@@ -176,12 +182,13 @@ impl TapRecorder {
 
         if method == "tools/list" {
             if let Some(id) = id_key {
-                let has_cursor = msg
+                let cursor = msg
                     .get("params")
                     .and_then(|p| p.get("cursor"))
                     .and_then(Value::as_str)
-                    .is_some_and(|c| !c.is_empty());
-                self.pending_list_ids.insert(id, !has_cursor);
+                    .filter(|c| !c.is_empty())
+                    .map(String::from);
+                self.pending_list_ids.insert(id, cursor);
             }
             return None;
         }
@@ -273,13 +280,21 @@ impl TapRecorder {
             .filter(|v| !v.is_null())
             .map(Value::to_string)?;
 
-        if let Some(is_first_page) = self.pending_list_ids.remove(&id_key) {
+        if let Some(cursor) = self.pending_list_ids.remove(&id_key) {
             if let Some(result) = msg.get("result")
                 && let Some(tools) = result.get("tools").and_then(Value::as_array)
             {
-                if is_first_page {
-                    self.staged_catalog.clear();
-                    self.sequence_intact = true;
+                match cursor {
+                    None => {
+                        self.staged_catalog.clear();
+                        self.sequence_intact = true;
+                    }
+                    // Not the page the staged sequence asked for next: an
+                    // overlapping or repeated fetch.
+                    Some(c) if self.expected_cursor.as_deref() != Some(c.as_str()) => {
+                        self.sequence_intact = false;
+                    }
+                    Some(_) => {}
                 }
                 for t in tools {
                     let Some(name) = t.get("name").and_then(Value::as_str) else {
@@ -291,11 +306,12 @@ impl TapRecorder {
                         obs.confirmed = true;
                     }
                 }
-                let has_next = result
+                self.expected_cursor = result
                     .get("nextCursor")
                     .and_then(Value::as_str)
-                    .is_some_and(|c| !c.is_empty());
-                if has_next {
+                    .filter(|c| !c.is_empty())
+                    .map(String::from);
+                if self.expected_cursor.is_some() {
                     self.catalog_incomplete = true;
                     self.catalog_complete = false;
                     self.exposed_tools = self.staged_catalog.clone();
@@ -398,6 +414,7 @@ impl TapRecorder {
         self.staged_catalog.clear();
         self.pending_list_ids.clear();
         self.sequence_intact = false;
+        self.expected_cursor = None;
         self.catalog_complete = false;
         self.catalog_incomplete = partial;
     }
@@ -1755,6 +1772,22 @@ mod tests {
             );
             assert_eq!(policy(&shared.lock().unwrap()).1, json!(["lookup"]));
         }
+    }
+
+    #[test]
+    fn overlapping_list_sequences_do_not_complete_the_catalog() {
+        let mut rec = recorder();
+        list(&mut rec, 1, None);
+        page(&mut rec, 1, &[("a", true)], Some("p2"));
+        list(&mut rec, 2, Some("p2"));
+        page(&mut rec, 2, &[("b", true)], Some("p3"));
+        // A second sequence starts before the first one ends.
+        list(&mut rec, 3, None);
+        page(&mut rec, 3, &[("a", true)], Some("p2"));
+        list(&mut rec, 4, Some("p3"));
+        page(&mut rec, 4, &[("c", true)], None);
+        call(&mut rec, 5, "b");
+        assert_eq!(policy(&rec).0, json!(["b"]));
     }
 
     #[test]

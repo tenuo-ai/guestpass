@@ -350,12 +350,13 @@ async fn launch_agent(
         let home = super::trust::home_dir()?;
         let (others, odd) = super::audit::codex_server_names(&home)
             .map_err(|e| e.context("Codex's own MCP servers could not be listed, so they cannot be turned off for this run"))?;
-        if !odd.is_empty() {
-            eprintln!(
-                "Codex keeps these MCP servers on, since their names cannot be turned off with -c: {}",
-                odd.join(", ")
-            );
-        }
+        // Codex's -c cannot name these, so they would stay on beside
+        // guestpass with none of its checks.
+        ensure!(
+            odd.is_empty(),
+            "these Codex MCP servers cannot be turned off for this run: {}. Rename them in ~/.codex/config.toml (letters, digits, - and _), or use --print-config",
+            odd.join(", ")
+        );
         let server = &config["mcpServers"]["guestpass"];
         let server_args: Vec<String> = server["args"]
             .as_array()
