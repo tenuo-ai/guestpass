@@ -599,15 +599,23 @@ pub(super) fn discover_claude_code_servers(
 
 /// The names of every MCP server in `~/.codex/config.toml`: those a `-c
 /// mcp_servers.NAME...` override can name, and the others.
-pub(super) fn codex_server_names(home: &Path) -> (Vec<String>, Vec<String>) {
-    let Ok(bytes) = read_bounded_file(&home.join(".codex/config.toml"), false) else {
-        return (vec![], vec![]);
-    };
-    let doc = parse_codex_mcp_toml(&String::from_utf8_lossy(&bytes));
-    doc["mcpServers"]
+/// A config it cannot read is an error: Codex would start servers this
+/// could not name, let alone turn off.
+pub(super) fn codex_server_names(home: &Path) -> Result<(Vec<String>, Vec<String>)> {
+    let path = home.join(".codex/config.toml");
+    if !path.exists() {
+        return Ok((vec![], vec![]));
+    }
+    let bytes = read_bounded_file(&path, false)
+        .with_context(|| format!("could not read {}", path.display()))?;
+    let text = std::str::from_utf8(&bytes)
+        .with_context(|| format!("invalid UTF-8 in {}", path.display()))?;
+    let doc =
+        parse_codex_mcp_toml(text).with_context(|| format!("could not read {}", path.display()))?;
+    Ok(doc["mcpServers"]
         .as_object()
         .map(|m| m.keys().cloned().partition(|n| codex_key_ok(n)))
-        .unwrap_or_default()
+        .unwrap_or_default())
 }
 
 /// A server name Codex reads in a `-c mcp_servers.NAME.KEY=...` override.
@@ -638,7 +646,8 @@ pub(super) fn discover_codex_servers(
     })?;
     let text = std::str::from_utf8(&bytes)
         .with_context(|| format!("invalid UTF-8 in {}", path.display()))?;
-    let doc = parse_codex_mcp_toml(text);
+    let doc =
+        parse_codex_mcp_toml(text).with_context(|| format!("could not read {}", path.display()))?;
     let canon = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
     let mut out = Vec::new();
     if let Some(servers) = doc.get("mcpServers").and_then(Value::as_object) {
@@ -796,7 +805,13 @@ fn discover_servers(
                 }
                 Err(_) => continue,
             };
-            parse_codex_mcp_toml(text)
+            match parse_codex_mcp_toml(text) {
+                Ok(doc) => doc,
+                Err(err) if explicit => {
+                    bail!("invalid TOML in --config {}: {err:#}", path.display())
+                }
+                Err(_) => continue,
+            }
         } else {
             match serde_json::from_slice::<Value>(&bytes) {
                 Ok(doc) => doc,
@@ -864,296 +879,43 @@ fn discover_servers(
     Ok((scanned_configs, discovered, scoped_via_guestpass))
 }
 
-/// Parses Codex CLI's `[mcp_servers.<name>]` sections (plus `.env` and
-/// `.http_headers` subtables) into `{"mcpServers": { ... }}`.
-fn parse_codex_mcp_toml(text: &str) -> Value {
-    let mut servers: Map<String, Value> = Map::new();
-    let mut current: Option<(String, Option<String>)> = None;
-
-    // A value may span lines, as an array does when written one item to a
-    // line: lines are joined until its brackets close.
-    let mut logical = Vec::new();
-    let mut lines = text.lines();
-    while let Some(raw_line) = lines.next() {
-        let mut line = strip_toml_comment(raw_line).trim().to_string();
-        if !line.starts_with('[') && line.contains('=') {
-            while bracket_depth(&line) > 0 {
-                let Some(next) = lines.next() else { break };
-                line.push(' ');
-                line.push_str(strip_toml_comment(next).trim());
+/// Reads Codex CLI's `mcp_servers` table into `{"mcpServers": { ... }}`,
+/// with a full TOML parser: a config it cannot read is an error, never a
+/// partial list. `http_headers` becomes `headers`; arguments that are not
+/// all strings mark the server `args_unreadable`.
+fn parse_codex_mcp_toml(text: &str) -> Result<Value> {
+    let doc: toml::Table = toml::from_str(text).context("not valid TOML")?;
+    let mut servers = Map::new();
+    if let Some(table) = doc.get("mcp_servers") {
+        let table = table.as_table().context("mcp_servers is not a table")?;
+        for (name, server) in table {
+            let server = server
+                .as_table()
+                .with_context(|| format!("mcp_servers.{name} is not a table"))?;
+            let mut entry = Map::new();
+            for (key, value) in server {
+                let key = match key.as_str() {
+                    "http_headers" => "headers",
+                    other => other,
+                };
+                entry.insert(key.to_string(), serde_json::to_value(value)?);
             }
-        }
-        logical.push(line);
-    }
-
-    for line in &logical {
-        let line = line.as_str();
-        if line.is_empty() {
-            continue;
-        }
-        if line.starts_with('[') && line.ends_with(']') && !line.starts_with("[[") {
-            let parts = split_toml_header(&line[1..line.len() - 1]);
-            if parts.first().map(String::as_str) == Some("mcp_servers") && parts.len() >= 2 {
-                let srv = parts[1].clone();
-                servers
-                    .entry(srv.clone())
-                    .or_insert_with(|| Value::Object(Map::new()));
-                current = Some((srv, parts.get(2).cloned()));
-            } else {
-                current = None;
+            let args_ok = match server.get("args") {
+                None => true,
+                Some(args) => args
+                    .as_array()
+                    .is_some_and(|items| items.iter().all(toml::Value::is_str)),
+            };
+            if !args_ok {
+                entry.remove("args");
+                entry.insert("args_unreadable".into(), Value::Bool(true));
             }
-            continue;
-        }
-        let Some((ref srv, ref sub)) = current else {
-            continue;
-        };
-        let Some((rk, rv)) = line.split_once('=') else {
-            continue;
-        };
-        let key = unquote_toml_str(rk.trim());
-        let val = rv.trim();
-        if key.is_empty() || val.is_empty() {
-            continue;
-        }
-        let Some(entry) = servers.get_mut(srv).and_then(Value::as_object_mut) else {
-            continue;
-        };
-        match sub.as_deref() {
-            Some("env") => {
-                if let Some(s) = parse_toml_string(val)
-                    && let Some(m) = entry
-                        .entry("env")
-                        .or_insert_with(|| Value::Object(Map::new()))
-                        .as_object_mut()
-                {
-                    m.insert(key, Value::String(s));
-                }
-            }
-            Some("http_headers" | "headers") => {
-                if let Some(s) = parse_toml_string(val)
-                    && let Some(m) = entry
-                        .entry("headers")
-                        .or_insert_with(|| Value::Object(Map::new()))
-                        .as_object_mut()
-                {
-                    m.insert(key, Value::String(s));
-                }
-            }
-            None => match key.as_str() {
-                "command" | "url" => {
-                    if let Some(s) = parse_toml_string(val) {
-                        entry.insert(key, Value::String(s));
-                    }
-                }
-                "enabled" => match val {
-                    "true" => {
-                        entry.insert(key, Value::Bool(true));
-                    }
-                    "false" => {
-                        entry.insert(key, Value::Bool(false));
-                    }
-                    _ => {}
-                },
-                "args" => match parse_toml_string_array(val) {
-                    Some(arr) => {
-                        entry.insert(
-                            "args".into(),
-                            Value::Array(arr.into_iter().map(Value::String).collect()),
-                        );
-                    }
-                    // Started without them, a server would not be the one
-                    // configured: it is marked, and never started.
-                    None => {
-                        entry.insert("args_unreadable".into(), Value::Bool(true));
-                    }
-                },
-                "env" => {
-                    if let Some(m) = parse_toml_inline_table(val) {
-                        entry.insert("env".into(), Value::Object(m));
-                    }
-                }
-                "http_headers" | "headers" => {
-                    if let Some(m) = parse_toml_inline_table(val) {
-                        entry.insert("headers".into(), Value::Object(m));
-                    }
-                }
-                _ => {}
-            },
-            _ => {}
+            servers.insert(name.clone(), Value::Object(entry));
         }
     }
-
     let mut root = Map::new();
     root.insert("mcpServers".into(), Value::Object(servers));
-    Value::Object(root)
-}
-
-/// How many `[` and `{` are open at the end of `line`, outside strings.
-fn bracket_depth(line: &str) -> i32 {
-    let (mut depth, mut dbl, mut sgl, mut esc) = (0, false, false, false);
-    for ch in line.chars() {
-        if dbl {
-            if esc {
-                esc = false;
-            } else if ch == '\\' {
-                esc = true;
-            } else if ch == '"' {
-                dbl = false;
-            }
-        } else if sgl {
-            if ch == '\'' {
-                sgl = false;
-            }
-        } else {
-            match ch {
-                '"' => dbl = true,
-                '\'' => sgl = true,
-                '[' | '{' => depth += 1,
-                ']' | '}' => depth -= 1,
-                _ => {}
-            }
-        }
-    }
-    depth
-}
-
-fn strip_toml_comment(line: &str) -> &str {
-    let (mut dbl, mut sgl, mut esc) = (false, false, false);
-    for (i, ch) in line.char_indices() {
-        if dbl {
-            if esc {
-                esc = false;
-            } else if ch == '\\' {
-                esc = true;
-            } else if ch == '"' {
-                dbl = false;
-            }
-        } else if sgl {
-            if ch == '\'' {
-                sgl = false;
-            }
-        } else if ch == '"' {
-            dbl = true;
-        } else if ch == '\'' {
-            sgl = true;
-        } else if ch == '#' {
-            return &line[..i];
-        }
-    }
-    line
-}
-
-fn split_toml_header(header: &str) -> Vec<String> {
-    let (mut parts, mut cur, mut dbl, mut sgl) = (Vec::new(), String::new(), false, false);
-    for ch in header.chars() {
-        match ch {
-            '"' if !sgl => dbl = !dbl,
-            '\'' if !dbl => sgl = !sgl,
-            '.' if !dbl && !sgl => {
-                if !cur.trim().is_empty() {
-                    parts.push(cur.trim().to_string());
-                }
-                cur.clear();
-            }
-            _ => cur.push(ch),
-        }
-    }
-    if !cur.trim().is_empty() {
-        parts.push(cur.trim().to_string());
-    }
-    parts
-}
-
-fn unquote_toml_str(s: &str) -> String {
-    parse_toml_string(s).unwrap_or_else(|| s.to_string())
-}
-
-fn parse_toml_string(raw: &str) -> Option<String> {
-    let s = raw.trim();
-    if s.starts_with('"') && s.ends_with('"') && s.len() >= 2 {
-        serde_json::from_str::<String>(s).ok()
-    } else if s.starts_with('\'') && s.ends_with('\'') && s.len() >= 2 {
-        Some(s[1..s.len() - 1].to_string())
-    } else {
-        None
-    }
-}
-
-fn parse_toml_string_array(raw: &str) -> Option<Vec<String>> {
-    let s = raw.trim();
-    if !s.starts_with('[') || !s.ends_with(']') {
-        return None;
-    }
-    if let Ok(arr) = serde_json::from_str::<Vec<String>>(s) {
-        return Some(arr);
-    }
-    // Every item must be a string it can read: an argument left out would
-    // start a different command than the one configured.
-    split_toml_csv(&s[1..s.len() - 1])
-        .into_iter()
-        .map(|it| it.trim().to_string())
-        .filter(|it| !it.is_empty())
-        .map(|it| parse_toml_string(&it))
-        .collect()
-}
-
-fn parse_toml_inline_table(raw: &str) -> Option<Map<String, Value>> {
-    let s = raw.trim();
-    if !s.starts_with('{') || !s.ends_with('}') {
-        return None;
-    }
-    let mut map = Map::new();
-    for pair in split_toml_csv(&s[1..s.len() - 1]) {
-        if let Some((k, v)) = pair.split_once('=')
-            && let Some(val) = parse_toml_string(v.trim())
-        {
-            let key = unquote_toml_str(k.trim());
-            if !key.is_empty() {
-                map.insert(key, Value::String(val));
-            }
-        }
-    }
-    Some(map)
-}
-
-fn split_toml_csv(s: &str) -> Vec<String> {
-    let (mut items, mut cur, mut dbl, mut sgl, mut esc) =
-        (Vec::new(), String::new(), false, false, false);
-    for ch in s.chars() {
-        if dbl {
-            cur.push(ch);
-            if esc {
-                esc = false;
-            } else if ch == '\\' {
-                esc = true;
-            } else if ch == '"' {
-                dbl = false;
-            }
-        } else if sgl {
-            cur.push(ch);
-            if ch == '\'' {
-                sgl = false;
-            }
-        } else if ch == '"' {
-            dbl = true;
-            cur.push(ch);
-        } else if ch == '\'' {
-            sgl = true;
-            cur.push(ch);
-        } else if ch == ',' {
-            if !cur.trim().is_empty() {
-                items.push(std::mem::take(&mut cur));
-            } else {
-                cur.clear();
-            }
-        } else {
-            cur.push(ch);
-        }
-    }
-    if !cur.trim().is_empty() {
-        items.push(cur);
-    }
-    items
+    Ok(Value::Object(root))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1221,12 +983,23 @@ fn collect_server_map(
                 })
                 .unwrap_or_default()
         };
+        // A server's own `cwd` is where it starts; a relative one is taken
+        // from the folder it would otherwise start in.
+        let own_dir = obj
+            .get("cwd")
+            .and_then(Value::as_str)
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .map(|dir| match (dir.is_absolute(), launch_dir) {
+                (false, Some(base)) => base.join(dir),
+                _ => dir,
+            });
         out.push(DiscoveredServer {
             name: name.clone(),
             source: source_label.to_string(),
             config_path: config_path.to_path_buf(),
             owner_controlled,
-            launch_dir: launch_dir.map(Path::to_path_buf),
+            launch_dir: own_dir.or_else(|| launch_dir.map(Path::to_path_buf)),
             command,
             args,
             env: read_str_map("env"),
@@ -1660,8 +1433,15 @@ fn arg_credentials(args: &[String]) -> Vec<ArgCredential> {
                             values: value_and_url_parts(value),
                         });
                     }
-                } else if value.contains("://") {
-                    let values = url_credential_values(value);
+                } else {
+                    let mut values = if value.contains("://") {
+                        url_credential_values(value)
+                    } else {
+                        vec![]
+                    };
+                    if guestpass_tools::redact::redact(value).count > 0 {
+                        values.push(value.to_string());
+                    }
                     if !values.is_empty() {
                         found.push(ArgCredential {
                             index,
@@ -1680,12 +1460,26 @@ fn arg_credentials(args: &[String]) -> Vec<ArgCredential> {
         if is_env_placeholder(arg) || is_plain_filesystem_path(arg) {
             continue;
         }
-        let values = if arg.contains("://") {
+        let mut values = if arg.contains("://") {
             url_credential_values(arg)
         } else {
             vec![]
         };
-        if !values.is_empty() || guestpass_tools::redact::redact(arg).count > 0 {
+        // NAME=value with a credential name, as given to `env`.
+        if let Some((name, value)) = arg.split_once('=')
+            && is_valid_env_ident(name)
+            && is_secret_key_name(name)
+            && !is_flag_or_metadata_key(name)
+            && !value.is_empty()
+            && !is_env_placeholder(value)
+        {
+            values.push(value.to_string());
+        }
+        // A token recognized by its pattern is held as given.
+        if guestpass_tools::redact::redact(arg).count > 0 {
+            values.push(arg.clone());
+        }
+        if !values.is_empty() {
             found.push(ArgCredential {
                 index,
                 label: format!("embedded credential in arg #{n}"),
@@ -2602,6 +2396,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::unwrap_used)]
     fn parses_codex_toml_mcp_servers() {
         let toml = r#"
 [mcp_servers.github]
@@ -2615,7 +2410,7 @@ GITHUB_PERSONAL_ACCESS_TOKEN = "ghp_dummy123"
 url = "https://db.example.com/mcp"
 http_headers = { Authorization = "Bearer tok_123" }
 "#;
-        let parsed = parse_codex_mcp_toml(toml);
+        let parsed = parse_codex_mcp_toml(toml).unwrap();
         assert_eq!(parsed["mcpServers"]["github"]["command"], "npx");
         assert_eq!(
             parsed["mcpServers"]["github"]["env"]["GITHUB_PERSONAL_ACCESS_TOKEN"],
@@ -2729,7 +2524,7 @@ command = "/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl"
 command = "python3"
 enabled = false
 "#;
-        let parsed = parse_codex_mcp_toml(toml);
+        let parsed = parse_codex_mcp_toml(toml).unwrap();
         assert_eq!(parsed["mcpServers"]["off"]["enabled"], false);
         let mut out = Vec::new();
         collect_server_map(
@@ -2750,6 +2545,7 @@ enabled = false
     }
 
     #[test]
+    #[allow(clippy::unwrap_used)]
     fn multi_line_toml_arrays_are_read_and_unreadable_args_mark_the_server() {
         let toml = r#"
 [mcp_servers.db]
@@ -2764,7 +2560,7 @@ args = [
 command = "run"
 args = ["a", 3]
 "#;
-        let parsed = parse_codex_mcp_toml(toml);
+        let parsed = parse_codex_mcp_toml(toml).unwrap();
         assert_eq!(
             parsed["mcpServers"]["db"]["args"],
             serde_json::json!(["-y", "@example/db-mcp", "--read-only"])
@@ -2794,11 +2590,11 @@ args = ["a", 3]
             "ghp1234567890abcdefghij",
             "abc123",
         ] {
-            assert!(found.iter().any(|f| f == value), "{value} in {found:?}");
+            assert!(found.iter().any(|f| f == value), "a value is missing");
         }
-        assert!(!found.iter().any(|f| f == "git"), "{found:?}");
+        assert!(!found.iter().any(|f| f == "git"));
         // A URL in a --flag=value is read as a value, not as the flag.
-        assert!(!found.iter().any(|f| f.starts_with("--")), "{found:?}");
+        assert!(!found.iter().any(|f| f.starts_with("--")));
         let srv = DiscoveredServer {
             name: "x".into(),
             source: "test".into(),
@@ -2814,6 +2610,57 @@ args = ["a", 3]
         };
         let findings = analyze_credentials_and_args(&srv);
         assert_eq!(findings.len(), 5, "{findings:?}");
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn codex_configs_are_read_as_toml_inline_tables_and_cwd_included() {
+        let toml = r#"
+[mcp_servers]
+github = { command = '''python3''', args = ["server.py"], cwd = "/workspace" }
+
+[mcp_servers.notes]
+command = "notes"
+cwd = "tools"
+"#;
+        let parsed = parse_codex_mcp_toml(toml).unwrap();
+        assert_eq!(parsed["mcpServers"]["github"]["command"], "python3");
+        let mut out = Vec::new();
+        collect_server_map(
+            parsed["mcpServers"].as_object().unwrap(),
+            "Codex CLI",
+            Path::new("/x"),
+            Path::new("/x"),
+            None,
+            true,
+            Some(Path::new("/home/me")),
+            &mut BTreeSet::new(),
+            &mut out,
+            &mut 0,
+        );
+        let dir = |name: &str| {
+            out.iter()
+                .find(|s| s.name == name)
+                .and_then(|s| s.launch_dir.clone())
+                .unwrap()
+        };
+        assert_eq!(dir("github"), PathBuf::from("/workspace"));
+        assert_eq!(dir("notes"), PathBuf::from("/home/me/tools"));
+        assert!(parse_codex_mcp_toml("[mcp_servers\ncommand = 1").is_err());
+    }
+
+    #[test]
+    fn pattern_tokens_and_named_assignments_are_held_too() {
+        let token = format!("ghp_{}", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+        let args: Vec<String> = vec![
+            format!("--option={token}"),
+            "DEMO_API_KEY=opaque-pwd-42".into(),
+            "LOG_LEVEL=debug".into(),
+        ];
+        let found = extract_arg_and_url_secrets(&args, None);
+        assert!(found.contains(&token));
+        assert!(found.iter().any(|f| f == "opaque-pwd-42"));
+        assert!(!found.iter().any(|f| f == "debug"));
     }
 
     #[test]

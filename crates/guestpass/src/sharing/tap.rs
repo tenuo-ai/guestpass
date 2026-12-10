@@ -304,6 +304,8 @@ impl TapRecorder {
                     self.catalog_complete = self.sequence_intact;
                     self.catalog_incomplete = !self.sequence_intact;
                     self.exposed_tools = std::mem::take(&mut self.staged_catalog);
+                    // Ended: a later page without a new first page is partial.
+                    self.sequence_intact = false;
                 }
                 let gated_count = self.exposed_tools.values().filter(|&&ro| !ro).count();
                 let ts = utc_hms();
@@ -865,6 +867,36 @@ async fn wait_for_client(child: &mut tokio::process::Child) -> Result<std::proce
     }
 }
 
+/// Resolves `${NAME}` and `${NAME:-default}` from this process's
+/// environment, which the client was started with, as Claude Code does for
+/// an MCP server's env. A reference to an unset name with no default is
+/// left as written.
+fn expand_env_refs(value: &str) -> String {
+    let mut out = String::new();
+    let mut rest = value;
+    while let Some(start) = rest.find("${") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find('}') else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let inner = &after[..end];
+        let (name, default) = match inner.split_once(":-") {
+            Some((name, default)) => (name, Some(default)),
+            None => (inner, None),
+        };
+        match (std::env::var(name), default) {
+            (Ok(found), _) => out.push_str(&found),
+            (Err(_), Some(default)) => out.push_str(default),
+            (Err(_), None) => out.push_str(&rest[start..start + 3 + end]),
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// The marker a wrapped tap holds while it runs.
 fn running_marker(done_file: &Path) -> PathBuf {
     done_file.with_extension("running")
@@ -873,7 +905,9 @@ fn running_marker(done_file: &Path) -> PathBuf {
 /// Waits a little for wrapped taps that are still writing, once their
 /// client has exited and closed their input.
 async fn wait_for_taps(wrapped: &[WrappedClaudeServer]) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // A tap may drain its server for 5 s after its input closes and wait 5 s
+    // more for the server to exit before it writes: wait out both.
+    let deadline = Instant::now() + Duration::from_secs(12);
     while Instant::now() < deadline
         && wrapped
             .iter()
@@ -922,13 +956,15 @@ fn publish(wrapped: &[WrappedClaudeServer], flag: &str) -> Result<()> {
                 srv_obj.insert("cwd".into(), json!(dir));
             }
             if !w.server.env.is_empty() {
+                // As the client resolved them for the server: `expose` starts
+                // it with these values, not the client's `${VAR}` references.
                 srv_obj.insert(
                     "env".into(),
                     Value::Object(
                         w.server
                             .env
                             .iter()
-                            .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+                            .map(|(k, v)| (k.clone(), Value::String(expand_env_refs(v))))
                             .collect(),
                     ),
                 );
@@ -1657,6 +1693,40 @@ mod tests {
         // A refreshed catalog too large to inspect may have changed it.
         rec.server_line_skipped();
         assert_eq!(policy(&rec).1, json!(["lookup"]));
+    }
+
+    #[test]
+    fn a_last_page_fetched_again_alone_is_partial() {
+        let mut rec = recorder();
+        list(&mut rec, 1, None);
+        page(&mut rec, 1, &[("a", true)], Some("p2"));
+        list(&mut rec, 2, Some("p2"));
+        page(&mut rec, 2, &[("b", true)], None);
+        call(&mut rec, 3, "a");
+        // Only the last page, again: "a" must not drop out.
+        list(&mut rec, 4, Some("p2"));
+        page(&mut rec, 4, &[("b", true)], None);
+        assert_eq!(policy(&rec).0, json!(["a"]));
+    }
+
+    #[test]
+    fn env_references_resolve_as_the_client_would() {
+        let name = "GUESTPASS_TAP_TEST_UNSET_NAME";
+        assert_eq!(
+            expand_env_refs(&format!("${{{name}}}")),
+            format!("${{{name}}}")
+        );
+        assert_eq!(
+            expand_env_refs(&format!("${{{name}:-fallback}}")),
+            "fallback"
+        );
+        let home = std::env::var("HOME").unwrap();
+        assert_eq!(
+            expand_env_refs("pre-${HOME}-post"),
+            format!("pre-{home}-post")
+        );
+        assert_eq!(expand_env_refs("plain"), "plain");
+        assert_eq!(expand_env_refs("${UNCLOSED"), "${UNCLOSED");
     }
 
     #[test]

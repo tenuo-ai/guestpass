@@ -348,7 +348,8 @@ async fn launch_agent(
     let mut argv = expand_agent_argv(rest, &config_path);
     if codex {
         let home = super::trust::home_dir()?;
-        let (others, odd) = super::audit::codex_server_names(&home);
+        let (others, odd) = super::audit::codex_server_names(&home)
+            .map_err(|e| e.context("Codex's own MCP servers could not be listed, so they cannot be turned off for this run"))?;
         if !odd.is_empty() {
             eprintln!(
                 "Codex keeps these MCP servers on, since their names cannot be turned off with -c: {}",
