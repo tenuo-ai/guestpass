@@ -8,8 +8,9 @@
 //! configuration containing only confirmed tools observed during the session.
 
 use super::audit::{
-    DiscoveredServer, discover_claude_code_servers, ensure_private_dir, is_confident_readonly,
-    is_jsonrpc_response, sanitize_server_name, use_color,
+    DiscoveredServer, codex_key_ok, discover_claude_code_servers, discover_codex_servers,
+    ensure_private_dir, is_app_bundled, is_confident_readonly, is_jsonrpc_response,
+    sanitize_server_name, use_color,
 };
 use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
@@ -36,8 +37,16 @@ pub struct Tap {
     /// Start Claude Code with a temporary MCP config wrapping every stdio MCP
     /// server in `~/.claude.json` with `guestpass tap` (leaving `~/.claude.json`
     /// untouched). Logs and generated configs are written under `~/.guestpass/tap/`.
-    #[arg(long, conflicts_with_all = ["name", "log", "out"])]
+    #[arg(long, conflicts_with_all = ["name", "log", "out", "codex"])]
     pub claude: bool,
+    /// Start Codex with every stdio MCP server in `~/.codex/config.toml`
+    /// wrapped with `guestpass tap`, through `-c` overrides (the file is
+    /// untouched). Logs and generated configs are written under `~/.guestpass/tap/`.
+    #[arg(long, conflicts_with_all = ["name", "log", "out"])]
+    pub codex: bool,
+    /// Override the Codex binary path for `--codex` (hidden; for tests).
+    #[arg(long = "codex-bin", hide = true, default_value = "codex")]
+    pub codex_bin: PathBuf,
     /// Project directory used with `--claude` to also pick up project-scoped
     /// MCP servers from `~/.claude.json`.
     #[arg(long = "dir", value_name = "PATH", default_value = ".")]
@@ -65,9 +74,9 @@ pub struct Tap {
     #[arg(long)]
     pub no_policy: bool,
     /// Command and arguments of the stdio MCP server to wrap (or extra args
-    /// passed through to Claude Code when `--claude` is set).
+    /// passed through to Claude Code or Codex with `--claude` or `--codex`).
     #[arg(
-        required_unless_present = "claude",
+        required_unless_present_any = ["claude", "codex"],
         trailing_var_arg = true,
         allow_hyphen_values = true
     )]
@@ -544,7 +553,7 @@ impl TapRecorder {
                 let _ = write!(
                     s,
                     "{}",
-                    super::audit::use_with(&path.to_string_lossy(), gated)
+                    super::audit::use_with(&path.to_string_lossy(), gated, "Claude Code")
                 );
                 let _ = writeln!(
                     s,
@@ -561,7 +570,11 @@ impl TapRecorder {
                         let _ = writeln!(s, "{pretty}");
                     }
                     let _ = writeln!(s, "Save with --out {default_out}. Then:");
-                    let _ = write!(s, "{}", super::audit::use_with(&default_out, gated));
+                    let _ = write!(
+                        s,
+                        "{}",
+                        super::audit::use_with(&default_out, gated, "Claude Code")
+                    );
                 } else {
                     // Do not echo raw launch arguments to terminal/log output; direct user to private --out file.
                     let _ = writeln!(
@@ -569,7 +582,11 @@ impl TapRecorder {
                         "Re-run with --out {default_out} to write a private (chmod 600) least-privilege config without echoing launch arguments here."
                     );
                     let _ = writeln!(s, "Then:");
-                    let _ = write!(s, "{}", super::audit::use_with(&default_out, gated));
+                    let _ = write!(
+                        s,
+                        "{}",
+                        super::audit::use_with(&default_out, gated, "Claude Code")
+                    );
                 }
             }
         }
@@ -640,35 +657,16 @@ async fn run_claude_tap(args: Tap) -> Result<()> {
     let mut used_slugs = BTreeSet::new();
     let mut wrapped = Vec::with_capacity(stdio_servers.len());
     for (name, srv) in stdio_servers {
-        let Some(cmd) = srv.command.clone() else {
+        let Some((w, tap_args)) = wrap_server(
+            &tap_dir,
+            &mut used_slugs,
+            name.clone(),
+            srv,
+            args.show_server_stderr,
+        ) else {
             continue;
         };
-        let base_slug = sanitize_server_name(&name);
-        let mut slug = base_slug.clone();
-        let mut n = 2usize;
-        while !used_slugs.insert(slug.clone()) {
-            slug = format!("{base_slug}-{n}");
-            n += 1;
-        }
-        let log_path = tap_dir.join(format!("{slug}.log"));
-        let out_path = tap_dir.join(format!("{slug}-scoped.json"));
-        let before_sig = file_sig(&out_path);
-
-        let mut tap_args = vec![
-            "tap".to_string(),
-            "--name".to_string(),
-            name.clone(),
-            "--log".to_string(),
-            log_path.to_string_lossy().to_string(),
-            "--out".to_string(),
-            out_path.to_string_lossy().to_string(),
-        ];
-        if args.show_server_stderr {
-            tap_args.push("--show-server-stderr".to_string());
-        }
-        tap_args.push("--".to_string());
-        tap_args.push(cmd);
-        tap_args.extend(srv.args.iter().cloned());
+        let srv = &w.server;
 
         let mut entry = Map::new();
         entry.insert("command".into(), Value::String(exe_str.clone()));
@@ -687,16 +685,8 @@ async fn run_claude_tap(args: Tap) -> Result<()> {
                 ),
             );
         }
-        mcp_servers.insert(name.clone(), Value::Object(entry));
-
-        wrapped.push(WrappedClaudeServer {
-            name,
-            slug,
-            log_path,
-            out_path,
-            before_sig,
-            server: srv,
-        });
+        mcp_servers.insert(name, Value::Object(entry));
+        wrapped.push(w);
     }
 
     let mut root = Map::new();
@@ -709,25 +699,11 @@ async fn run_claude_tap(args: Tap) -> Result<()> {
     write_private_atomic(&tmp_cfg, &cfg_bytes)?;
     let _guard = TempFileGuard(tmp_cfg.clone());
 
-    let watched_names: Vec<&str> = wrapped.iter().map(|w| w.name.as_str()).collect();
-    eprintln!(
-        "guestpass tap --claude: watching {} stdio MCP server{} ({})",
-        wrapped.len(),
-        if wrapped.len() == 1 { "" } else { "s" },
-        watched_names.join(", ")
+    print_watching(
+        "--claude",
+        &wrapped,
+        "~/.claude.json is untouched; temporary MCP config will be removed on exit.",
     );
-    eprintln!("  ~/.claude.json is untouched; temporary MCP config will be removed on exit.");
-    match wrapped.as_slice() {
-        [only] => eprintln!("  Live log: tail -f ~/.guestpass/tap/{}.log", only.slug),
-        many if many.len() <= 3 => {
-            let paths: Vec<String> = many
-                .iter()
-                .map(|w| format!("~/.guestpass/tap/{}.log", w.slug))
-                .collect();
-            eprintln!("  Live logs: tail -f {}", paths.join(" "));
-        }
-        _ => eprintln!("  Live logs: tail -f ~/.guestpass/tap/*.log"),
-    }
 
     let status = Command::new(&args.claude_bin)
         .arg("--strict-mcp-config")
@@ -748,12 +724,91 @@ async fn run_claude_tap(args: Tap) -> Result<()> {
 
     drop(_guard);
 
-    // Enrich any newly written scoped configs with original `env` + `cwd` from `~/.claude.json`
-    // and print a concise session summary.
+    summarize(&wrapped, &tap_dir, "--claude")?;
+
+    if !status.success() && status.code() != Some(130) {
+        bail!("`{}` exited with {status}", args.claude_bin.display());
+    }
+    Ok(())
+}
+
+/// Wraps one stdio server with `guestpass tap`, logging and writing its
+/// scoped config under `tap_dir`. Returns the record and the tap arguments.
+fn wrap_server(
+    tap_dir: &Path,
+    used_slugs: &mut BTreeSet<String>,
+    name: String,
+    srv: DiscoveredServer,
+    show_server_stderr: bool,
+) -> Option<(WrappedClaudeServer, Vec<String>)> {
+    let cmd = srv.command.clone()?;
+    let base_slug = sanitize_server_name(&name);
+    let mut slug = base_slug.clone();
+    let mut n = 2usize;
+    while !used_slugs.insert(slug.clone()) {
+        slug = format!("{base_slug}-{n}");
+        n += 1;
+    }
+    let log_path = tap_dir.join(format!("{slug}.log"));
+    let out_path = tap_dir.join(format!("{slug}-scoped.json"));
+    let before_sig = file_sig(&out_path);
+    let mut tap_args = vec![
+        "tap".to_string(),
+        "--name".to_string(),
+        name.clone(),
+        "--log".to_string(),
+        log_path.to_string_lossy().to_string(),
+        "--out".to_string(),
+        out_path.to_string_lossy().to_string(),
+    ];
+    if show_server_stderr {
+        tap_args.push("--show-server-stderr".to_string());
+    }
+    tap_args.push("--".to_string());
+    tap_args.push(cmd);
+    tap_args.extend(srv.args.iter().cloned());
+    Some((
+        WrappedClaudeServer {
+            name,
+            slug,
+            log_path,
+            out_path,
+            before_sig,
+            server: srv,
+        },
+        tap_args,
+    ))
+}
+
+fn print_watching(flag: &str, wrapped: &[WrappedClaudeServer], untouched: &str) {
+    let watched_names: Vec<&str> = wrapped.iter().map(|w| w.name.as_str()).collect();
+    eprintln!(
+        "guestpass tap {flag}: watching {} stdio MCP server{} ({})",
+        wrapped.len(),
+        if wrapped.len() == 1 { "" } else { "s" },
+        watched_names.join(", ")
+    );
+    eprintln!("  {untouched}");
+    match wrapped {
+        [only] => eprintln!("  Live log: tail -f ~/.guestpass/tap/{}.log", only.slug),
+        many if many.len() <= 3 => {
+            let paths: Vec<String> = many
+                .iter()
+                .map(|w| format!("~/.guestpass/tap/{}.log", w.slug))
+                .collect();
+            eprintln!("  Live logs: tail -f {}", paths.join(" "));
+        }
+        _ => eprintln!("  Live logs: tail -f ~/.guestpass/tap/*.log"),
+    }
+}
+
+/// Adds each server's `env` and `cwd` to the scoped configs written during
+/// the session and prints what was made, with the next step.
+fn summarize(wrapped: &[WrappedClaudeServer], tap_dir: &Path, flag: &str) -> Result<()> {
     let mut written_any = false;
     eprintln!();
-    eprintln!("── guestpass tap --claude summary ──");
-    for w in &wrapped {
+    eprintln!("── guestpass tap {flag} summary ──");
+    for w in wrapped {
         let after_sig = file_sig(&w.out_path);
         if after_sig.is_none() || after_sig == w.before_sig {
             continue;
@@ -810,7 +865,17 @@ async fn run_claude_tap(args: Tap) -> Result<()> {
             if tool_count == 1 { "" } else { "s" },
             ask_count
         );
-        for line in super::audit::use_with(&display_out, ask_count > 0).lines() {
+        for line in super::audit::use_with(
+            &display_out,
+            ask_count > 0,
+            if flag == "--codex" {
+                "Codex"
+            } else {
+                "Claude Code"
+            },
+        )
+        .lines()
+        {
             eprintln!("    {line}");
         }
     }
@@ -819,13 +884,101 @@ async fn run_claude_tap(args: Tap) -> Result<()> {
         if let Some(first) = wrapped.first() {
             eprintln!(
                 "Logs: {}",
-                first.log_path.parent().unwrap_or(&tap_dir).display()
+                first.log_path.parent().unwrap_or(tap_dir).display()
             );
         }
     }
 
+    Ok(())
+}
+
+/// A TOML value for a `-c` override: JSON strings and arrays of strings are
+/// also TOML.
+fn toml_value(value: &Value) -> String {
+    value.to_string()
+}
+
+async fn run_codex_tap(args: Tap) -> Result<()> {
+    let home = super::trust::home_dir()?;
+    let (servers, _) = discover_codex_servers(&home)?;
+    let mut skipped = Vec::new();
+    let stdio: Vec<DiscoveredServer> = servers
+        .into_iter()
+        .filter(|s| match s.command.as_deref() {
+            Some(cmd) if is_app_bundled(cmd) => false,
+            Some(_) if !codex_key_ok(&s.name) => {
+                skipped.push(s.name.clone());
+                false
+            }
+            Some(_) => true,
+            None => false,
+        })
+        .collect();
+    ensure!(
+        !stdio.is_empty(),
+        "no stdio MCP servers of your own found in ~/.codex/config.toml; add one or run `guestpass tap -- <server-cmd>`"
+    );
+
+    let tap_dir = home.join(".guestpass").join("tap");
+    ensure_private_dir(&home.join(".guestpass"))?;
+    ensure_private_dir(&tap_dir)?;
+    let exe = std::env::current_exe().context("could not locate current `guestpass` executable")?;
+    let exe = Value::String(exe.to_string_lossy().into_owned());
+
+    let mut used_slugs = BTreeSet::new();
+    let mut wrapped = Vec::with_capacity(stdio.len());
+    let mut overrides = Vec::new();
+    for srv in stdio {
+        let name = srv.name.clone();
+        let Some((w, tap_args)) = wrap_server(
+            &tap_dir,
+            &mut used_slugs,
+            name.clone(),
+            srv,
+            args.show_server_stderr,
+        ) else {
+            continue;
+        };
+        overrides.push("-c".to_string());
+        overrides.push(format!("mcp_servers.{name}.command={}", toml_value(&exe)));
+        overrides.push("-c".to_string());
+        overrides.push(format!(
+            "mcp_servers.{name}.args={}",
+            toml_value(&json!(tap_args))
+        ));
+        wrapped.push(w);
+    }
+
+    print_watching(
+        "--codex",
+        &wrapped,
+        "~/.codex/config.toml is untouched; the wrapping lasts for this session only.",
+    );
+    if !skipped.is_empty() {
+        eprintln!(
+            "  Not watched (names Codex cannot override with -c): {}",
+            skipped.join(", ")
+        );
+    }
+
+    let status = Command::new(&args.codex_bin)
+        .args(&overrides)
+        .args(&args.command)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status()
+        .await
+        .with_context(|| {
+            format!(
+                "could not start `{}` (is Codex installed and on PATH?)",
+                args.codex_bin.display()
+            )
+        })?;
+
+    summarize(&wrapped, &tap_dir, "--codex")?;
     if !status.success() && status.code() != Some(130) {
-        bail!("`{}` exited with {status}", args.claude_bin.display());
+        bail!("`{}` exited with {status}", args.codex_bin.display());
     }
     Ok(())
 }
@@ -833,6 +986,9 @@ async fn run_claude_tap(args: Tap) -> Result<()> {
 pub async fn run(args: Tap) -> Result<()> {
     if args.claude {
         return run_claude_tap(args).await;
+    }
+    if args.codex {
+        return run_codex_tap(args).await;
     }
     let (cmd_bin, cmd_args) = args
         .command

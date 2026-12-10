@@ -494,11 +494,15 @@ pub struct Connect {
     #[arg(long, value_name = "FILE")]
     identity: Option<PathBuf>,
     /// Print the MCP configuration to paste into your agent, and exit.
-    #[arg(long, conflicts_with_all = ["claude", "agent"])]
+    #[arg(long, conflicts_with_all = ["claude", "codex", "agent"])]
     print_config: bool,
     /// Start Claude Code with this guestpass as its only MCP server.
-    #[arg(long, conflicts_with = "agent")]
+    #[arg(long, conflicts_with_all = ["agent", "codex"])]
     claude: bool,
+    /// Start Codex with this guestpass in place of the MCP servers in
+    /// `~/.codex/config.toml`. Codex keeps its own built-in tools.
+    #[arg(long, conflicts_with = "agent")]
+    codex: bool,
     /// Start another agent, after `--`. `{mcp-config}` in the command is
     /// replaced with the path of a temporary MCP configuration file.
     #[arg(last = true, value_name = "AGENT")]
@@ -2115,9 +2119,17 @@ async fn expose_session_once(
             println!("guestpass connect {ticket}");
             if own_key.as_deref() == Some(key.as_str()) {
                 let _ = std::io::Write::flush(&mut std::io::stdout());
-                eprintln!(
-                    "That key is this machine's own. To start Claude Code with only these tools, run in another terminal:\n  guestpass connect {ticket} --identity ~/.guestpass/ci.key --claude"
-                );
+                let codex = client::on_path("codex");
+                if client::on_path("claude") || !codex {
+                    eprintln!(
+                        "That key is this machine's own. To start Claude Code with only these tools, run in another terminal:\n  guestpass connect {ticket} --identity ~/.guestpass/ci.key --claude"
+                    );
+                }
+                if codex {
+                    eprintln!(
+                        "To start Codex with these tools in place of its other MCP servers, run in another terminal:\n  guestpass connect {ticket} --identity ~/.guestpass/ci.key --codex"
+                    );
+                }
             }
         }
         if host.asks_guest {
@@ -2145,16 +2157,24 @@ async fn expose_session_once(
             let _ = std::io::Write::flush(&mut std::io::stderr());
             println!("{}", host.endpoint);
         }
-        eprintln!(
-            "{} Ctrl-C ends the session for all guests.",
-            if admitted.is_empty() && host.listen.is_some() {
-                "Nothing is shared until you approve a request."
-            } else if admitted.is_empty() {
-                "No guest has access until you create an invitation and approve its claimant."
-            } else {
-                "Any other guest needs an invitation and your approval."
-            }
-        );
+        let only_own = !admitted.is_empty()
+            && admitted
+                .iter()
+                .all(|(key, _)| own_key.as_deref() == Some(key.as_str()));
+        if only_own && host.listen.is_none() {
+            eprintln!("Ctrl-C ends the session.");
+        } else {
+            eprintln!(
+                "{} Ctrl-C ends the session for all guests.",
+                if admitted.is_empty() && host.listen.is_some() {
+                    "Nothing is shared until you approve a request."
+                } else if admitted.is_empty() {
+                    "No guest has access until you create an invitation and approve its claimant."
+                } else {
+                    "Any other guest needs an invitation and your approval."
+                }
+            );
+        }
     }
     let remote = tokio::spawn(network::serve(endpoint.clone(), host.clone()));
     let ui = tokio::spawn(owner::serve(listener, host.clone()));
@@ -3255,6 +3275,7 @@ pub async fn request(args: RequestPass) -> Result<()> {
             identity: Some(args.identity),
             print_config: false,
             claude: args.claude,
+            codex: false,
             agent: args.agent,
         })
         .await;
@@ -3319,6 +3340,7 @@ pub async fn request(args: RequestPass) -> Result<()> {
         identity: Some(args.identity),
         print_config: false,
         claude: args.claude,
+        codex: false,
         agent: args.agent,
     })
     .await

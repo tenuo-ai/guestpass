@@ -911,6 +911,141 @@ assert "ok:get_issue" in out
 }
 
 #[test]
+fn tap_codex_wraps_own_servers_through_overrides_and_leaves_app_and_disabled_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(home.join(".codex")).unwrap();
+    let server_py = dir.path().join("fake_mcp.py");
+    write_fake_mcp_server(&server_py);
+    let config = format!(
+        r#"model = "o3"
+
+[mcp_servers.github]
+command = "python3"
+args = ["{server}"]
+
+[mcp_servers.github.env]
+GITHUB_TOKEN = "ghp_synthetic_env_token_for_codex_tap"
+
+[mcp_servers.node_repl]
+command = "/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl"
+args = []
+
+[mcp_servers.old]
+command = "python3"
+args = ["{server}"]
+enabled = false
+
+[mcp_servers.docs]
+url = "https://docs.example.com/mcp"
+"#,
+        server = server_py.display()
+    );
+    let config_path = home.join(".codex/config.toml");
+    std::fs::write(&config_path, &config).unwrap();
+
+    // The first screen names Codex's own server, leaves the app's helper and
+    // the turned-off server out of its suggestions, and offers tap --codex.
+    let audit = Command::new(GUESTPASS)
+        .args(["audit", "--dir", dir.path().to_str().unwrap()])
+        .env("HOME", &home)
+        .env_remove("KUBECONFIG")
+        .output()
+        .unwrap();
+    let screen = String::from_utf8_lossy(&audit.stdout);
+    assert!(audit.status.success(), "{screen}");
+    assert!(
+        screen.contains("guestpass tap --codex")
+            && screen.contains("--generate github")
+            && screen.contains("part of an installed app")
+            && !screen.contains("old (")
+            && !screen.contains("--generate node_repl"),
+        "{screen}"
+    );
+
+    // A stand-in Codex: reads the -c overrides, runs the wrapped server with
+    // the env Codex would give it, and makes one read and one change.
+    let fake_codex = dir.path().join("fake_codex.py");
+    let seen = dir.path().join("overrides.json");
+    std::fs::write(
+        &fake_codex,
+        format!(
+            r#"#!/usr/bin/env python3
+import json, os, subprocess, sys
+args = sys.argv[1:]
+over = {{}}
+while args and args[0] == "-c":
+    key, value = args[1].split("=", 1)
+    over[key] = json.loads(value)
+    args = args[2:]
+with open({seen:?}, "w") as f:
+    json.dump(over, f)
+cmd = [over["mcp_servers.github.command"], *over["mcp_servers.github.args"]]
+env = dict(os.environ, GITHUB_TOKEN="ghp_synthetic_env_token_for_codex_tap")
+proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+reqs = [
+    {{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2024-11-05","capabilities":{{}},"clientInfo":{{"name":"codex","version":"1"}}}}}},
+    {{"jsonrpc":"2.0","method":"notifications/initialized"}},
+    {{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{{}}}},
+    {{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{{"cursor":"page2"}}}},
+    {{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"get_issue","arguments":{{"id":7}}}}}},
+    {{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"create_issue_comment","arguments":{{"body":"hi"}}}}}},
+]
+out, err = proc.communicate("\n".join(json.dumps(r) for r in reqs) + "\n", timeout=15)
+assert proc.returncode == 0, err
+assert "ok:get_issue" in out
+"#,
+            seen = seen.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let output = Command::new(GUESTPASS)
+        .args([
+            "tap",
+            "--codex",
+            "--codex-bin",
+            fake_codex.to_str().unwrap(),
+        ])
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "tap --codex failed: {stderr}");
+    assert_eq!(std::fs::read_to_string(&config_path).unwrap(), config);
+
+    // Only the owner's own stdio server is wrapped.
+    let over: Value = serde_json::from_slice(&std::fs::read(&seen).unwrap()).unwrap();
+    let keys: Vec<&String> = over.as_object().unwrap().keys().collect();
+    assert_eq!(
+        keys,
+        ["mcp_servers.github.args", "mcp_servers.github.command"],
+        "{over}"
+    );
+    assert_eq!(over["mcp_servers.github.command"], GUESTPASS);
+    assert_eq!(over["mcp_servers.github.args"][0], "tap");
+
+    let scoped_path = home.join(".guestpass/tap/github-scoped.json");
+    let meta = std::fs::symlink_metadata(&scoped_path).unwrap();
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    let policy: Value = serde_json::from_slice(&std::fs::read(&scoped_path).unwrap()).unwrap();
+    let srv = &policy["mcpServers"]["github"];
+    assert_eq!(srv["tools"], json!(["create_issue_comment", "get_issue"]));
+    assert_eq!(srv["ask"], json!(["create_issue_comment"]));
+    assert_eq!(
+        srv["env"]["GITHUB_TOKEN"],
+        "ghp_synthetic_env_token_for_codex_tap"
+    );
+    assert!(
+        stderr.contains("guestpass tap --codex summary")
+            && stderr.contains("Use with Codex on this machine")
+            && !stderr.contains("ghp_synthetic"),
+        "stderr:\n{stderr}"
+    );
+}
+
+#[test]
 fn audit_generation_refuses_incomplete_or_empty_catalogs() {
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("catalog.py");

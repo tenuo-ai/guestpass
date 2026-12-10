@@ -57,7 +57,7 @@ fn expand_agent_argv(template: &[String], config_path: &Path) -> Vec<String> {
         .collect()
 }
 
-fn on_path(program: &str) -> bool {
+pub(super) fn on_path(program: &str) -> bool {
     std::env::var_os("PATH")
         .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
 }
@@ -147,13 +147,20 @@ pub(super) async fn connect(args: Connect) -> Result<()> {
     let endpoint = network::endpoint().await?;
     eprintln!("Guest holder key: {}", public(&key.public_key()).0);
     eprintln!("Host evidence key: {}", ticket.root.0);
-    if args.claude || !args.agent.is_empty() {
+    if args.claude || args.codex || !args.agent.is_empty() {
         let known = take_up(&endpoint, &ticket, &key)
             .await
             .map_err(|error| anyhow::anyhow!(not_reached(error)))?;
         let standing = standing(&endpoint, &ticket, &key, known).await;
         endpoint.close().await;
-        return launch_agent(&ticket, &identity, args.claude, &args.agent, standing).await;
+        let agent = if args.codex {
+            Agent::Codex
+        } else if args.claude {
+            Agent::Claude
+        } else {
+            Agent::Custom(&args.agent)
+        };
+        return launch_agent(&ticket, &identity, agent, standing).await;
     }
     eprintln!("This command serves MCP on stdin/stdout; configure it in your agent.");
     let key = Arc::new(key);
@@ -265,25 +272,56 @@ pub(super) async fn take_up(
     Ok(None)
 }
 
+/// The agent `connect` starts.
+enum Agent<'a> {
+    Claude,
+    Codex,
+    Custom(&'a [String]),
+}
+
+/// Codex arguments that make the guestpass server Codex's MCP server and
+/// turn off the others in `~/.codex/config.toml` for this run.
+fn codex_args(exe: &str, server_args: &[String], others: &[String]) -> Vec<String> {
+    let mut argv = vec![
+        "-c".to_string(),
+        format!("mcp_servers.guestpass.command={}", Value::from(exe)),
+        "-c".to_string(),
+        format!("mcp_servers.guestpass.args={}", json!(server_args)),
+    ];
+    for name in others.iter().filter(|n| n.as_str() != "guestpass") {
+        argv.push("-c".into());
+        argv.push(format!("mcp_servers.{name}.enabled=false"));
+    }
+    argv
+}
+
 async fn launch_agent(
     ticket: &Ticket,
     identity: &Path,
-    claude: bool,
-    custom: &[String],
+    agent: Agent<'_>,
     standing: Standing,
 ) -> Result<()> {
-    let template: Vec<String> = if claude {
-        ensure!(
-            on_path("claude"),
-            "Claude Code (`claude`) is not installed. Install it, pass a custom command after `--`, or use `--print-config`."
-        );
-        CLAUDE_INTERACTIVE
-            .iter()
-            .map(|s| (*s).to_string())
-            .collect()
-    } else {
-        custom.to_vec()
+    let template: Vec<String> = match agent {
+        Agent::Claude => {
+            ensure!(
+                on_path("claude"),
+                "Claude Code (`claude`) is not installed. Install it, pass a custom command after `--`, or use `--print-config`."
+            );
+            CLAUDE_INTERACTIVE
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect()
+        }
+        Agent::Codex => {
+            ensure!(
+                on_path("codex"),
+                "Codex (`codex`) is not installed. Install it, pass a custom command after `--`, or use `--print-config`."
+            );
+            vec!["codex".to_string()]
+        }
+        Agent::Custom(custom) => custom.to_vec(),
     };
+    let codex = matches!(agent, Agent::Codex);
     let (program, rest) = template
         .split_first()
         .ok_or_else(|| anyhow::anyhow!("agent command after `--` cannot be empty"))?;
@@ -304,7 +342,32 @@ async fn launch_agent(
         Some(identity.as_path()),
     );
     super::private_write(&config_path, &serde_json::to_vec_pretty(&config)?)?;
-    let argv = expand_agent_argv(rest, &config_path);
+    let mut argv = expand_agent_argv(rest, &config_path);
+    if codex {
+        let home = super::trust::home_dir()?;
+        let (others, odd) = super::audit::codex_server_names(&home);
+        if !odd.is_empty() {
+            eprintln!(
+                "Codex keeps these MCP servers on, since their names cannot be turned off with -c: {}",
+                odd.join(", ")
+            );
+        }
+        let server = &config["mcpServers"]["guestpass"];
+        let server_args: Vec<String> = server["args"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+        argv = codex_args(
+            server["command"].as_str().unwrap_or("guestpass"),
+            &server_args,
+            &others,
+        );
+    }
     eprintln!(
         "Launching {program} with this guestpass's MCP server. {}",
         standing.note("Ask the owner to approve your holder key on their dashboard.")
@@ -1291,6 +1354,35 @@ mod tests {
         assert_eq!(
             resolve_identity_path(&file).unwrap(),
             file.canonicalize().unwrap()
+        );
+    }
+
+    #[test]
+    fn codex_args_swap_in_guestpass_and_turn_the_others_off() {
+        let argv = codex_args(
+            "/bin/guest pass",
+            &["connect".into(), "T".into()],
+            &["github".into(), "guestpass".into(), "docs-2".into()],
+        );
+        assert_eq!(
+            argv,
+            [
+                "-c",
+                "mcp_servers.guestpass.command=\"/bin/guest pass\"",
+                "-c",
+                "mcp_servers.guestpass.args=[\"connect\",\"T\"]",
+                "-c",
+                "mcp_servers.github.enabled=false",
+                "-c",
+                "mcp_servers.docs-2.enabled=false",
+            ]
+        );
+        let parsed = Wrapper::try_parse_from(["connect", "guestpass2:abc", "--codex"])
+            .unwrap()
+            .connect;
+        assert!(parsed.codex && !parsed.claude);
+        assert!(
+            Wrapper::try_parse_from(["connect", "guestpass2:abc", "--codex", "--claude"]).is_err()
         );
     }
 

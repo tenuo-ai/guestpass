@@ -143,7 +143,7 @@ Add `--allow-comments` if you want the agent to propose PR comments while every 
 
 ### 2. Read-only Kubernetes in one namespace (`kubectl` credentials stay on your machine)
 
-`guestpass preset new k8s --from k8s-readonly` asks for these settings and writes the file and a preset for you. To write it yourself, create `k8s-tools.json` pointing `guestpass k8s-tools` at one namespace and deployment using a read-only ServiceAccount token and cluster CA file on your machine (see [Guestpass for a Kubernetes application](kubernetes-support.md)):
+`guestpass preset new k8s --from k8s-readonly` asks for these settings and writes the file and a preset for you. It starts from your active kubectl context (API server, CA and namespace) and, when you have no token file yet, prints the `kubectl` commands that make a read-only service account and save a token for it. To write it yourself, create `k8s-tools.json` pointing `guestpass k8s-tools` at one namespace and deployment using a read-only ServiceAccount token and cluster CA file on your machine (see [Guestpass for a Kubernetes application](kubernetes-support.md)):
 
 ```json
 {

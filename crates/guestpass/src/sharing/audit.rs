@@ -118,6 +118,10 @@ pub struct ServerAudit {
     pub readonly_tools: Vec<String>,
     pub credential_findings: Vec<String>,
     pub broad_path_findings: Vec<String>,
+    /// A helper shipped inside an application, such as the ChatGPT app's
+    /// own servers: listed, never started or suggested.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub app_bundled: bool,
     #[serde(skip)]
     raw_server: Option<DiscoveredServer>,
 }
@@ -179,7 +183,11 @@ pub async fn run(args: Audit) -> Result<()> {
             );
             print!(
                 "{}",
-                use_with(&out_path.to_string_lossy(), written.ask_tools > 0)
+                use_with(
+                    &out_path.to_string_lossy(),
+                    written.ask_tools > 0,
+                    agent_of(&report, &written.server_name),
+                )
             );
         }
         return Ok(());
@@ -354,7 +362,15 @@ pub(crate) async fn run_audit(args: &Audit, home: &Path, cwd: &Path) -> Result<A
             }
             .to_string();
 
-            let (probe_status, tools) = if !srv.owner_controlled && !probe_project {
+            let app_bundled = srv.command.as_deref().is_some_and(is_app_bundled);
+            let (probe_status, tools) = if app_bundled {
+                (
+                    ProbeStatus::Skipped {
+                        reason: "part of an installed app; left alone".into(),
+                    },
+                    Vec::new(),
+                )
+            } else if !srv.owner_controlled && !probe_project {
                 (
                     ProbeStatus::Skipped {
                         reason: "checkout config (pass --probe --probe-project to inspect tools)"
@@ -433,6 +449,7 @@ pub(crate) async fn run_audit(args: &Audit, home: &Path, cwd: &Path) -> Result<A
                     readonly_tools,
                     credential_findings,
                     broad_path_findings,
+                    app_bundled,
                     raw_server: Some(raw_clone),
                 },
             )
@@ -553,6 +570,57 @@ pub(super) fn discover_claude_code_servers(
         }
     }
     Ok((stdio_by_name, passthrough_by_name))
+}
+
+/// The names of every MCP server in `~/.codex/config.toml`: those a `-c
+/// mcp_servers.NAME...` override can name, and the others.
+pub(super) fn codex_server_names(home: &Path) -> (Vec<String>, Vec<String>) {
+    let Ok(bytes) = read_bounded_file(&home.join(".codex/config.toml"), false) else {
+        return (vec![], vec![]);
+    };
+    let doc = parse_codex_mcp_toml(&String::from_utf8_lossy(&bytes));
+    doc["mcpServers"]
+        .as_object()
+        .map(|m| m.keys().cloned().partition(|n| codex_key_ok(n)))
+        .unwrap_or_default()
+}
+
+/// A server name Codex reads in a `-c mcp_servers.NAME.KEY=...` override.
+pub(super) fn codex_key_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Codex CLI's MCP servers from `~/.codex/config.toml`, for `guestpass tap
+/// --codex`. Servers turned off there, or already routed through guestpass,
+/// are left out.
+pub(super) fn discover_codex_servers(home: &Path) -> Result<(Vec<DiscoveredServer>, PathBuf)> {
+    let path = home.join(".codex/config.toml");
+    let bytes = read_bounded_file(&path, false).with_context(|| {
+        "no ~/.codex/config.toml found; add a stdio MCP server to Codex first, or run `guestpass tap -- <server-cmd>`"
+    })?;
+    let text = std::str::from_utf8(&bytes)
+        .with_context(|| format!("invalid UTF-8 in {}", path.display()))?;
+    let doc = parse_codex_mcp_toml(text);
+    let canon = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+    let mut out = Vec::new();
+    if let Some(servers) = doc.get("mcpServers").and_then(Value::as_object) {
+        collect_server_map(
+            servers,
+            "Codex CLI",
+            &path,
+            &canon,
+            None,
+            true,
+            Some(home),
+            &mut BTreeSet::new(),
+            &mut out,
+            &mut 0,
+        );
+    }
+    Ok((out, path))
 }
 
 /// Returns `true` only when `canon` is verified as an owner-controlled config
@@ -810,6 +878,15 @@ fn parse_codex_mcp_toml(text: &str) -> Value {
                         entry.insert(key, Value::String(s));
                     }
                 }
+                "enabled" => match val {
+                    "true" => {
+                        entry.insert(key, Value::Bool(true));
+                    }
+                    "false" => {
+                        entry.insert(key, Value::Bool(false));
+                    }
+                    _ => {}
+                },
                 "args" => {
                     if let Some(arr) = parse_toml_string_array(val) {
                         entry.insert(
@@ -991,6 +1068,12 @@ fn collect_server_map(
 ) {
     for (name, cfg) in servers {
         let Some(obj) = cfg.as_object() else { continue };
+        // Turned off in the client: it does not run, so there is nothing to share.
+        if obj.get("enabled").and_then(Value::as_bool) == Some(false)
+            || obj.get("disabled").and_then(Value::as_bool) == Some(true)
+        {
+            continue;
+        }
         let command = obj
             .get("command")
             .and_then(Value::as_str)
@@ -1048,6 +1131,12 @@ fn collect_server_map(
             headers: read_str_map("headers"),
         });
     }
+}
+
+/// A command inside an application bundle: the app's own helper, which it
+/// starts with what it needs. Sharing it on its own is not useful.
+pub(super) fn is_app_bundled(command: &str) -> bool {
+    command.contains(".app/Contents/")
 }
 
 fn is_scoped_guestpass_entry(command: Option<&str>, args: &[String]) -> bool {
@@ -1946,7 +2035,9 @@ pub(super) fn use_color(is_tty: bool) -> bool {
 /// none, an agent on this machine, which needs nothing paired. `upstreams`
 /// is the file as the user would type it; `gated` when some tools wait for
 /// approval. Each line ends with a line break.
-pub(super) fn use_with(upstreams: &str, gated: bool) -> String {
+/// The next step for a scoped config. `agent` is "Claude Code" or "Codex",
+/// the client on this machine the config came from.
+pub(super) fn use_with(upstreams: &str, gated: bool, agent: &str) -> String {
     let quoted = shell_quote(upstreams);
     let control = if gated {
         " --control-file ~/.guestpass/control.json"
@@ -1962,13 +2053,14 @@ pub(super) fn use_with(upstreams: &str, gated: bool) -> String {
             "Use with your paired agent: guestpass expose . --no-auto --upstreams {quoted}{control} --listen\n"
         ));
     } else {
-        out.push_str("Use with Claude Code on this machine:\n");
+        out.push_str(&format!("Use with {agent} on this machine:\n"));
         out.push_str(&format!(
             "  1. guestpass expose . --no-auto --upstreams {quoted}{control} --admit \"$(guestpass identity 2>/dev/null)\"\n"
         ));
-        out.push_str(
-            "  2. In another terminal, run the connect line it prints; it starts Claude Code with only these tools.\n",
-        );
+        out.push_str(&match agent {
+            "Codex" => "  2. In another terminal, run the connect line it prints; it starts Codex with these tools in place of its other MCP servers.\n".to_string(),
+            _ => format!("  2. In another terminal, run the connect line it prints; it starts {agent} with only these tools.\n"),
+        });
     }
     if gated {
         out.push_str(
@@ -2079,7 +2171,10 @@ pub(crate) fn render_report(report: &AuditReport, color: bool, show_next_steps: 
         || amb.postgres_config_present
         || !amb.cli_tokens.is_empty()
         || !amb.other_credential_files.is_empty();
-    if has_ambient {
+    let has_recipe_host = amb.ssh_private_keys > 0
+        || amb.kube_active_context.is_some()
+        || amb.postgres_config_present;
+    if has_recipe_host {
         let _ = writeln!(out);
         let _ = writeln!(
             out,
@@ -2125,6 +2220,13 @@ pub(crate) fn render_report(report: &AuditReport, color: bool, show_next_steps: 
                 "               → or host-bound sign-in: guestpass expose . --listen --ssh-sign-in HOST --control-file ~/.guestpass/control.json"
             );
         }
+    }
+    if has_other_host(amb) {
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "{b}Also on this machine{x} {d}(no recipe shares these yet):{x}"
+        );
         if amb.gcp_project.is_some() || amb.gcp_adc {
             let mut gcp_parts = Vec::new();
             if let Some(proj) = &amb.gcp_project {
@@ -2253,12 +2355,20 @@ pub(crate) fn render_report(report: &AuditReport, color: bool, show_next_steps: 
             .filter(|s| {
                 s.owner_controlled
                     && s.command.is_some()
+                    && !s.app_bundled
                     && matches!(s.probe_status, ProbeStatus::Skipped { .. })
             })
             .count();
-        let has_claude_stdio = report.servers.iter().any(|s| {
-            s.owner_controlled && s.command.is_some() && s.source.starts_with("Claude Code")
-        });
+        let has_stdio_from = |client: &str| {
+            report.servers.iter().any(|s| {
+                s.owner_controlled
+                    && s.command.is_some()
+                    && !s.app_bundled
+                    && s.source.starts_with(client)
+            })
+        };
+        let has_claude_stdio = has_stdio_from("Claude Code");
+        let has_codex_stdio = has_stdio_from("Codex CLI");
 
         if let Some(top) = first_server_to_scope(&report.servers) {
             let slug = sanitize_server_name(&top.name);
@@ -2280,6 +2390,14 @@ pub(crate) fn render_report(report: &AuditReport, color: bool, show_next_steps: 
                     "  {step}. Watch a real Claude Code session and auto-generate least-privilege configs (without editing ~/.claude.json):"
                 );
                 let _ = writeln!(out, "     guestpass tap --claude");
+                step += 1;
+            }
+            if has_codex_stdio {
+                let _ = writeln!(
+                    out,
+                    "  {step}. Watch a real Codex session and auto-generate least-privilege configs (without editing ~/.codex/config.toml):"
+                );
+                let _ = writeln!(out, "     guestpass tap --codex");
                 step += 1;
             }
             let _ = writeln!(
@@ -2306,11 +2424,31 @@ pub(crate) fn render_report(report: &AuditReport, color: bool, show_next_steps: 
     out
 }
 
+/// The client a server's config belongs to, for the next step's wording.
+fn agent_of(report: &AuditReport, server: &str) -> &'static str {
+    match report.servers.iter().find(|s| s.name == server) {
+        Some(s) if s.source.starts_with("Codex CLI") => "Codex",
+        _ => "Claude Code",
+    }
+}
+
+/// Credentials found that no recipe shares yet.
+fn has_other_host(amb: &AmbientHostAudit) -> bool {
+    amb.gcp_project.is_some()
+        || amb.gcp_adc
+        || amb.aws_profiles > 0
+        || amb.azure_authenticated
+        || !amb.shell_key_env_names.is_empty()
+        || !amb.cli_tokens.is_empty()
+        || !amb.other_credential_files.is_empty()
+}
+
 fn first_server_to_scope(servers: &[ServerAudit]) -> Option<&ServerAudit> {
     servers
         .iter()
         .filter(|s| {
             s.command.is_some()
+                && !s.app_bundled
                 && (s.owner_controlled || matches!(s.probe_status, ProbeStatus::Probed))
         })
         .max_by_key(|s| {
@@ -2435,6 +2573,77 @@ http_headers = { Authorization = "Bearer tok_123" }
             parsed["mcpServers"]["remote-db"]["headers"]["Authorization"],
             "Bearer tok_123"
         );
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn credentials_without_a_recipe_are_not_offered_as_shareable() {
+        let report = AuditReport {
+            scanned_configs: vec![],
+            servers: vec![],
+            scoped_via_guestpass: 0,
+            ambient_host: AmbientHostAudit {
+                gcp_project: Some("proj".into()),
+                ssh_private_keys: 1,
+                ..Default::default()
+            },
+            host_credential_paths: vec![],
+            summary: AuditSummary {
+                total_servers: 0,
+                stdio_servers: 0,
+                probed_servers: 0,
+                total_tools: 0,
+                mutating_tools: 0,
+                plaintext_credentials: 0,
+                broad_paths: 0,
+                ambient_shell_key_names: 0,
+            },
+        };
+        let text = render_report(&report, false, true);
+        let shareable = text.find("available to share cleanly").unwrap();
+        let other = text.find("Also on this machine").unwrap();
+        let gcp = text.find("GCP:").unwrap();
+        let ssh = text.find("SSH:").unwrap();
+        assert!(shareable < ssh && ssh < other && other < gcp, "{text}");
+        // Only GCP: no empty "share cleanly" heading.
+        let mut only_gcp = report.clone();
+        only_gcp.ambient_host.ssh_private_keys = 0;
+        let text = render_report(&only_gcp, false, true);
+        assert!(
+            !text.contains("share cleanly") && text.contains("GCP:"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn app_helpers_and_disabled_servers_are_not_suggested() {
+        let toml = r#"
+[mcp_servers.node_repl]
+command = "/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl"
+
+[mcp_servers.off]
+command = "python3"
+enabled = false
+"#;
+        let parsed = parse_codex_mcp_toml(toml);
+        assert_eq!(parsed["mcpServers"]["off"]["enabled"], false);
+        let mut out = Vec::new();
+        collect_server_map(
+            parsed["mcpServers"].as_object().unwrap(),
+            "Codex CLI",
+            Path::new("/x"),
+            Path::new("/x"),
+            None,
+            true,
+            None,
+            &mut BTreeSet::new(),
+            &mut out,
+            &mut 0,
+        );
+        assert_eq!(out.len(), 1);
+        assert!(is_app_bundled(out[0].command.as_deref().unwrap()));
+        assert!(!is_app_bundled("/usr/local/bin/github-mcp"));
     }
 
     #[tokio::test]
