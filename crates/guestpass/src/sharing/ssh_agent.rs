@@ -66,12 +66,23 @@ pub(super) async fn serve_socket(listener: UnixListener, current: Current) {
     }
 }
 
+/// Explicitly release ownership before closing the descriptor. A concurrent
+/// process launch can briefly inherit the descriptor until exec; relying only
+/// on close would keep the lock held until that child closes its copy.
+pub(super) struct SocketLock(std::fs::File);
+
+impl Drop for SocketLock {
+    fn drop(&mut self) {
+        let _ = rustix::fs::flock(&self.0, rustix::fs::FlockOperation::Unlock);
+    }
+}
+
 /// The socket at a path that stays the same from one run to the next,
 /// with the lock that makes it this run's: `PATH.lock`, held until the
-/// returned file is dropped, after the socket is removed. Only the holder
+/// returned guard is dropped, after the socket is removed. Only the holder
 /// of the lock removes or makes the socket, so a socket left by a run that
 /// ended is replaced, and one still served is never touched.
-pub(super) fn listen_at(path: &Path) -> Result<(UnixListener, std::fs::File)> {
+pub(super) fn listen_at(path: &Path) -> Result<(UnixListener, SocketLock)> {
     use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
@@ -105,7 +116,7 @@ pub(super) fn listen_at(path: &Path) -> Result<(UnixListener, std::fs::File)> {
         );
         std::fs::remove_file(path)?;
     }
-    Ok((bind(path)?, lock))
+    Ok((bind(path)?, SocketLock(lock)))
 }
 
 fn bind(path: &Path) -> Result<UnixListener> {
