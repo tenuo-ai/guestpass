@@ -488,6 +488,22 @@ for line in sys.stdin:
         try await Task.sleep(nanoseconds: 100_000_000)
         check({ if case .idle = cancelTransition.pairState { return true }; return false }(), "cancel invalidates pending Docker stop-and-pair")
 
+        let consentServer = DiscoveredMcpServer(name: "project-probe", source: "Project", command: "python3", args: ["probe.py"], env: [:], url: nil, headers: [:], projectPath: mcpProject.path)
+        var consentShown = false
+        editApp.probeMcpTools(for: consentServer) { details in
+            consentShown = details.contains("python3 probe.py") && details.contains(mcpProject.path)
+            return false
+        }
+        check(consentShown && editApp.probingMcpServerId == nil && editApp.probedTools.isEmpty, "declining project launch shows command and directory and starts no probe")
+        editApp.probeMcpTools(for: consentServer) { _ in true }
+        try await waitUntil { editApp.probingMcpServerId == nil }
+        check(!editApp.probedTools.isEmpty, "consenting launches the project probe")
+        let upstreamOnlyProject = root.appendingPathComponent("upstream-only-project")
+        try FileManager.default.createDirectory(at: upstreamOnlyProject, withIntermediateDirectories: true)
+        try Data(#"{"mcpServers":{"only-project":{"command":"node","args":["server.js"]}}}"#.utf8).write(to: upstreamOnlyProject.appendingPathComponent(".mcp.json"))
+        check(editApp.saveNewPreset(projectPath: upstreamOnlyProject.path, named: "upstream-only", reads: [], listRoot: false, envInfo: false, commandText: "", githubRepo: "", githubPR: "", allowComments: false, upstreamsPath: "/config/upstreams.json"), "save project with upstreams")
+        check(editApp.discoveredMcpServers.contains { $0.name == "only-project" }, "projects with upstreams still contribute MCP discovery")
+
         // Deep links switch the shared tab state appropriately.
         editApp.binaryPath = nil
         editApp.selectedTab = .passes

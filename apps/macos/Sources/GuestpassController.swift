@@ -690,7 +690,7 @@ final class GuestpassController: ObservableObject {
             ("Cursor", homeURL.appendingPathComponent(".cursor/mcp.json"), false),
         ]
         var seenProjects = Set<String>()
-        for preset in presets where preset.spec.upstreams == nil {
+        for preset in presets {
             let rawPath = preset.isNamed ? (preset.spec.projectPath ?? "") : preset.key
             guard !rawPath.isEmpty else { continue }
             let canon = URL(fileURLWithPath: rawPath).standardizedFileURL.resolvingSymlinksInPath().path
@@ -730,7 +730,7 @@ final class GuestpassController: ObservableObject {
 
     /// Probes a local stdio MCP server with a short 1-shot `initialize` + `tools/list`
     /// JSON-RPC exchange so the user can check off exact tools and per-call Touch ID gates.
-    func probeMcpTools(for server: DiscoveredMcpServer) {
+    func probeMcpTools(for server: DiscoveredMcpServer, confirmProjectLaunch: ((String) -> Bool)? = nil) {
         probingMcpServerId = server.id
         probedTools = []
         mcpProbeNote = nil
@@ -739,6 +739,26 @@ final class GuestpassController: ObservableObject {
             probingMcpServerId = nil
             mcpProbeNote = "HTTP MCP server: leave tools empty to offer all tools, or add tool names below."
             return
+        }
+
+        if let project = server.projectPath {
+            let details = "Command: \(displayCommand([cmd] + server.args))\nProject directory: \(displayCommand([project]))\n\nThis runs code configured by the project with your account's permissions and environment to list its tools. Continue only if you trust this project."
+            let approved: Bool
+            if let confirmProjectLaunch {
+                approved = confirmProjectLaunch(details)
+            } else {
+                let alert = NSAlert()
+                alert.messageText = "Run this project's MCP server?"
+                alert.informativeText = details
+                alert.addButton(withTitle: "Run & List Tools")
+                alert.addButton(withTitle: "Cancel")
+                approved = alert.runModal() == .alertFirstButtonReturn
+            }
+            guard approved else {
+                probingMcpServerId = nil
+                mcpProbeNote = "Tool probe canceled; the project server was not started."
+                return
+            }
         }
 
         var env = enrichedEnvironment()
