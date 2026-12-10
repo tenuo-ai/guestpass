@@ -74,6 +74,9 @@ messages.";
 const START: &str = "Your agent can use another machine: listed files, exact offline commands and \
 local MCP tools.
 
+See what local MCP tools and host credentials your agents can reach right now:
+    guestpass audit
+
 Try both sides of a session on a sample project. Nothing is sent anywhere:
     guestpass demo
 

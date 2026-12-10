@@ -161,7 +161,7 @@ pub async fn run(args: Audit) -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&report)?);
         } else {
             let color = use_color(std::io::stdout().is_terminal());
-            print!("{}", render_report(&report, color));
+            print!("{}", render_report(&report, color, false));
             println!();
             println!(
                 "Wrote starter least-privilege config for `{}` to {} ({} tool{}, {} gated under \"ask\").",
@@ -192,7 +192,7 @@ pub async fn run(args: Audit) -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
         let color = use_color(std::io::stdout().is_terminal());
-        print!("{}", render_report(&report, color));
+        print!("{}", render_report(&report, color, true));
     }
     Ok(())
 }
@@ -346,7 +346,7 @@ pub(crate) async fn run_audit(args: &Audit, home: &Path, cwd: &Path) -> Result<A
             } else if !srv.owner_controlled && !probe_project {
                 (
                     ProbeStatus::Skipped {
-                        reason: "checkout .mcp.json (pass --probe-project to inspect tools)".into(),
+                        reason: "checkout config (pass --probe-project to inspect tools)".into(),
                     },
                     Vec::new(),
                 )
@@ -1917,7 +1917,7 @@ impl Palette {
     }
 }
 
-pub(crate) fn render_report(report: &AuditReport, color: bool) -> String {
+pub(crate) fn render_report(report: &AuditReport, color: bool, show_next_steps: bool) -> String {
     use std::fmt::Write;
     let p = Palette::new(color);
     let mut out = String::new();
@@ -2092,16 +2092,18 @@ pub(crate) fn render_report(report: &AuditReport, color: bool) -> String {
 
     let _ = writeln!(out);
     let mut summary_parts = Vec::new();
-    summary_parts.push(format!(
-        "{}/{} server{} probed",
-        report.summary.probed_servers,
-        report.summary.total_servers,
-        if report.summary.total_servers == 1 {
-            ""
-        } else {
-            "s"
-        }
-    ));
+    if report.summary.total_servers > 0 {
+        summary_parts.push(format!(
+            "{}/{} server{} probed",
+            report.summary.probed_servers,
+            report.summary.total_servers,
+            if report.summary.total_servers == 1 {
+                ""
+            } else {
+                "s"
+            }
+        ));
+    }
     if report.summary.probed_servers > 0 {
         summary_parts.push(format!(
             "{} observed tools ({}{} mutating/unclassified{})",
@@ -2134,6 +2136,44 @@ pub(crate) fn render_report(report: &AuditReport, color: bool) -> String {
             p.reset
         ));
     }
+    let mut cloud_names = Vec::new();
+    if amb.gcp_project.is_some() || amb.gcp_adc {
+        cloud_names.push("GCP");
+    }
+    if amb.kube_active_context.is_some() {
+        cloud_names.push("kubectl");
+    }
+    if amb.aws_profiles > 0 {
+        cloud_names.push("AWS");
+    }
+    if amb.azure_authenticated {
+        cloud_names.push("Azure");
+    }
+    if !cloud_names.is_empty() {
+        summary_parts.push(format!(
+            "{}{}{}",
+            p.yellow,
+            cloud_names.join(" + "),
+            p.reset
+        ));
+    }
+    if amb.ssh_private_keys > 0 {
+        summary_parts.push(format!(
+            "{} SSH key{}",
+            amb.ssh_private_keys,
+            if amb.ssh_private_keys == 1 { "" } else { "s" }
+        ));
+    }
+    let cli_store_count = amb.cli_tokens.len() + amb.other_credential_files.len();
+    if cli_store_count > 0 {
+        summary_parts.push(format!(
+            "{cli_store_count} CLI/DB token store{}",
+            if cli_store_count == 1 { "" } else { "s" }
+        ));
+    }
+    if summary_parts.is_empty() {
+        summary_parts.push("no local MCP servers or ambient credential stores detected".into());
+    }
     let _ = writeln!(
         out,
         "{}Summary:{} {}",
@@ -2156,65 +2196,67 @@ pub(crate) fn render_report(report: &AuditReport, color: bool) -> String {
         );
     }
 
-    if let Some(top) = pick_highest_risk_trusted_stdio_server(&report.servers)
-        && let Some(cmd) = &top.command
-    {
-        let slug = sanitize_server_name(&top.name);
-        let has_redacted = top
-            .args
-            .iter()
-            .any(|a| a.contains(guestpass_tools::redact::REDACTED));
-        let mut tap_cmd = format!(
-            "guestpass tap --name {} --log {} --out {} -- {}",
-            shell_quote(&slug),
-            shell_quote(&format!("/tmp/{slug}-tap.log")),
-            shell_quote(&format!("{slug}-scoped.json")),
-            shell_quote(cmd)
-        );
-        for arg in &top.args {
-            tap_cmd.push(' ');
-            if arg.contains(guestpass_tools::redact::REDACTED) {
-                tap_cmd.push_str("<redacted>");
-            } else {
-                tap_cmd.push_str(&shell_quote(arg));
+    if show_next_steps {
+        if let Some(top) = pick_highest_risk_trusted_stdio_server(&report.servers)
+            && let Some(cmd) = &top.command
+        {
+            let slug = sanitize_server_name(&top.name);
+            let has_redacted = top
+                .args
+                .iter()
+                .any(|a| a.contains(guestpass_tools::redact::REDACTED));
+            let mut tap_cmd = format!(
+                "guestpass tap --name {} --log {} --out {} -- {}",
+                shell_quote(&slug),
+                shell_quote(&format!("/tmp/{slug}-tap.log")),
+                shell_quote(&format!("{slug}-scoped.json")),
+                shell_quote(cmd)
+            );
+            for arg in &top.args {
+                tap_cmd.push(' ');
+                if arg.contains(guestpass_tools::redact::REDACTED) {
+                    tap_cmd.push_str("<redacted>");
+                } else {
+                    tap_cmd.push_str(&shell_quote(arg));
+                }
             }
+            let _ = writeln!(out);
+            let _ = writeln!(out, "{}Next steps:{}", p.bold, p.reset);
+            let _ = writeln!(
+                out,
+                "  1. Generate a locked-down config for `{}` right now (mutating tools require approval):",
+                top.name
+            );
+            let _ = writeln!(
+                out,
+                "     guestpass audit --generate {} --out {}",
+                shell_quote(&top.name),
+                shell_quote(&format!("{slug}-scoped.json"))
+            );
+            let _ = writeln!(
+                out,
+                "  2. Or watch live calls first to narrow to only the tools actually used{}:",
+                if has_redacted {
+                    " (template; fill redacted arg)"
+                } else {
+                    ""
+                }
+            );
+            let _ = writeln!(out, "     {tap_cmd}");
+            let _ = writeln!(
+                out,
+                "     {}(watch live in another terminal: tail -f /tmp/{slug}-tap.log){}",
+                p.dim, p.reset
+            );
+        } else if has_ambient {
+            let _ = writeln!(out);
+            let _ = writeln!(out, "{}Next step:{}", p.bold, p.reset);
+            let _ = writeln!(
+                out,
+                "  Run agents in a container or VM without copying these credentials, and share only listed files/tools from this machine:"
+            );
+            let _ = writeln!(out, "     guestpass demo   # try both sides locally in 30s");
         }
-        let _ = writeln!(out);
-        let _ = writeln!(out, "{}Next steps:{}", p.bold, p.reset);
-        let _ = writeln!(
-            out,
-            "  1. Generate a locked-down config for `{}` right now (mutating tools require approval):",
-            top.name
-        );
-        let _ = writeln!(
-            out,
-            "     guestpass audit --generate {} --out {}",
-            shell_quote(&top.name),
-            shell_quote(&format!("{slug}-scoped.json"))
-        );
-        let _ = writeln!(
-            out,
-            "  2. Or watch live calls first to narrow to only the tools actually used{}:",
-            if has_redacted {
-                " (template; fill redacted arg)"
-            } else {
-                ""
-            }
-        );
-        let _ = writeln!(out, "     {tap_cmd}");
-        let _ = writeln!(
-            out,
-            "     {}(watch live in another terminal: tail -f /tmp/{slug}-tap.log){}",
-            p.dim, p.reset
-        );
-    } else if has_ambient {
-        let _ = writeln!(out);
-        let _ = writeln!(out, "{}Next step:{}", p.bold, p.reset);
-        let _ = writeln!(
-            out,
-            "  Run agents in a container or VM without copying these credentials, and share only listed files/tools from this machine:"
-        );
-        let _ = writeln!(out, "     guestpass demo   # try both sides locally in 30s");
     }
 
     out
@@ -2358,5 +2400,72 @@ http_headers = { Authorization = "Bearer tok_123" }
             parsed["mcpServers"]["remote-db"]["headers"]["Authorization"],
             "Bearer tok_123"
         );
+    }
+
+    #[tokio::test]
+    async fn generated_audit_and_tap_configs_load_with_upstreams() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir()?;
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home)?;
+        let srv_py = dir.path().join("srv.py");
+        std::fs::write(
+            &srv_py,
+            r#"#!/usr/bin/env python3
+import json, sys
+TOOLS = [
+    {"name": "get_issue", "inputSchema": {"type": "object", "properties": {}}, "annotations": {"readOnlyHint": True}},
+    {"name": "create_issue", "inputSchema": {"type": "object", "properties": {}}, "annotations": {"readOnlyHint": False}},
+]
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw: continue
+    msg = json.loads(raw)
+    m = msg.get("method")
+    if m == "initialize":
+        print(json.dumps({"jsonrpc":"2.0","id":msg["id"],"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"s","version":"1"}}}), flush=True)
+    elif m == "tools/list":
+        print(json.dumps({"jsonrpc":"2.0","id":msg["id"],"result":{"tools":TOOLS}}), flush=True)
+"#,
+        )?;
+        std::fs::set_permissions(&srv_py, std::fs::Permissions::from_mode(0o755))?;
+
+        std::fs::write(
+            home.join(".claude.json"),
+            serde_json::to_vec(&json!({
+                "mcpServers": {
+                    "github": {
+                        "command": "python3",
+                        "args": [srv_py.to_string_lossy()]
+                    }
+                }
+            }))?,
+        )?;
+
+        let args = Audit {
+            configs: vec![],
+            dir: dir.path().to_path_buf(),
+            no_probe: false,
+            probe_project: false,
+            probe_timeout: 6,
+            generate: None,
+            out: None,
+            json: false,
+        };
+        let report = run_audit(&args, &home, dir.path()).await?;
+        let starter_path = dir.path().join("starter.json");
+        let summary = generate_starter_policy(&report, "github", &starter_path, false)?;
+        assert_eq!(summary.total_tools, 2);
+        assert_eq!(summary.ask_tools, 1);
+
+        // Verify the generated starter config loads cleanly into Upstreams::load!
+        let (upstreams, targets) = super::super::upstream::Upstreams::load(&starter_path).await?;
+        assert_eq!(targets.len(), 2);
+        assert_eq!(
+            upstreams.ask,
+            vec![("github".to_string(), "create_issue".to_string())]
+        );
+        Ok(())
     }
 }
