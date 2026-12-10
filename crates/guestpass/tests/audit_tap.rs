@@ -358,6 +358,20 @@ fn audit_is_static_by_default_maps_recipes_probes_on_opt_in_and_never_leaks_secr
         probed_stdout.contains("the server exited before answering"),
         "early exit friendly error:\n{probed_stdout}"
     );
+    // Running `--probe` without `--generate` shows Next steps, and must NOT suggest `--probe` again
+    // just because `flaky` failed to probe.
+    let probed_only = Command::new(GUESTPASS)
+        .args(["audit", "--dir", project.to_str().unwrap(), "--probe"])
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    assert!(probed_only.status.success());
+    let probed_only_stdout = String::from_utf8_lossy(&probed_only.stdout);
+    assert!(
+        probed_only_stdout.contains("Next steps:")
+            && !probed_only_stdout.contains("guestpass audit --probe"),
+        "already-probed run must not suggest re-running --probe for failed servers:\n{probed_only_stdout}"
+    );
     assert!(
         probed_stdout.contains("4 tools") && probed_stdout.contains("3 mutating/unannotated"),
         "explicit readOnlyHint fail-closed (get_issue only):\n{probed_stdout}"
@@ -816,6 +830,22 @@ assert "ok:get_issue" in out
         stderr.contains("~/.guestpass/tap/github-scoped.json")
             && stderr.contains("~/.guestpass/control.json"),
         "stderr:\n{stderr}"
+    );
+
+    // Missing ~/.claude.json gives clear guidance instead of a raw OS error.
+    let empty_home = dir.path().join("empty_home");
+    std::fs::create_dir_all(&empty_home).unwrap();
+    let missing = Command::new(GUESTPASS)
+        .args(["tap", "--claude"])
+        .env("HOME", &empty_home)
+        .output()
+        .unwrap();
+    assert!(!missing.status.success());
+    let missing_err = String::from_utf8_lossy(&missing.stderr);
+    assert!(
+        missing_err.contains("no ~/.claude.json found")
+            && missing_err.contains("guestpass tap -- <server-cmd>"),
+        "missing_err:\n{missing_err}"
     );
 }
 

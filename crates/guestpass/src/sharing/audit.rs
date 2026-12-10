@@ -495,6 +495,11 @@ pub(super) fn discover_claude_code_servers(
     cwd: &Path,
 ) -> Result<(BTreeMap<String, DiscoveredServer>, BTreeMap<String, Value>)> {
     let claude_path = home.join(".claude.json");
+    if !claude_path.exists() {
+        bail!(
+            "no ~/.claude.json found; configure a stdio MCP server in Claude Code first, or run `guestpass tap -- <server-cmd>`"
+        );
+    }
     let bytes = read_bounded_file(&claude_path, false)
         .with_context(|| format!("could not read {}", claude_path.display()))?;
     let doc: Value = serde_json::from_slice(&bytes)
@@ -2215,7 +2220,7 @@ pub(crate) fn render_report(report: &AuditReport, color: bool, show_next_steps: 
             .filter(|s| {
                 s.owner_controlled
                     && s.command.is_some()
-                    && !matches!(s.probe_status, ProbeStatus::Probed)
+                    && matches!(s.probe_status, ProbeStatus::Skipped { .. })
             })
             .count();
         let has_claude_stdio = report.servers.iter().any(|s| {

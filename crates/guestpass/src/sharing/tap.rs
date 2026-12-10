@@ -724,8 +724,16 @@ async fn run_claude_tap(args: Tap) -> Result<()> {
         watched_names.join(", ")
     );
     eprintln!("  ~/.claude.json is untouched; temporary MCP config will be removed on exit.");
-    if let Some(first) = wrapped.first() {
-        eprintln!("  Live log: tail -f ~/.guestpass/tap/{}.log", first.slug);
+    match wrapped.as_slice() {
+        [only] => eprintln!("  Live log: tail -f ~/.guestpass/tap/{}.log", only.slug),
+        many if many.len() <= 3 => {
+            let paths: Vec<String> = many
+                .iter()
+                .map(|w| format!("~/.guestpass/tap/{}.log", w.slug))
+                .collect();
+            eprintln!("  Live logs: tail -f {}", paths.join(" "));
+        }
+        _ => eprintln!("  Live logs: tail -f ~/.guestpass/tap/*.log"),
     }
 
     let status = Command::new(&args.claude_bin)
