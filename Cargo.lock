@@ -1484,7 +1484,7 @@ dependencies = [
 
 [[package]]
 name = "guestpass"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1537,7 +1537,7 @@ dependencies = [
 
 [[package]]
 name = "guestpass-authz"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "ciborium",
  "guestpass-manifest",
@@ -1550,7 +1550,7 @@ dependencies = [
 
 [[package]]
 name = "guestpass-claims"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "data-encoding",
  "jsonwebtoken",
@@ -1561,7 +1561,7 @@ dependencies = [
 
 [[package]]
 name = "guestpass-github"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "data-encoding",
  "guestpass-claims",
@@ -1581,7 +1581,7 @@ dependencies = [
 
 [[package]]
 name = "guestpass-manifest"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "data-encoding",
  "serde",
@@ -1593,7 +1593,7 @@ dependencies = [
 
 [[package]]
 name = "guestpass-mcp"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "guestpass-authz",
  "guestpass-claims",
@@ -1613,7 +1613,7 @@ dependencies = [
 
 [[package]]
 name = "guestpass-policy"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "globset",
  "guestpass-manifest",
@@ -1628,7 +1628,7 @@ dependencies = [
 
 [[package]]
 name = "guestpass-proto"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "data-encoding",
  "thiserror 2.0.21",
@@ -1636,7 +1636,7 @@ dependencies = [
 
 [[package]]
 name = "guestpass-sandbox"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "globset",
  "landlock",
@@ -1650,7 +1650,7 @@ dependencies = [
 
 [[package]]
 name = "guestpass-session"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "anyhow",
  "data-encoding",
@@ -1676,7 +1676,7 @@ dependencies = [
 
 [[package]]
 name = "guestpass-tools"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "aho-corasick",
  "data-encoding",

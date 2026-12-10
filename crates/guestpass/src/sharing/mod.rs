@@ -4734,6 +4734,13 @@ mod result_tests {
         let args = first["packageArguments"].as_array().unwrap();
         assert_eq!(args[0]["type"].as_str(), Some("positional"));
         assert_eq!(args[0]["value"].as_str(), Some("standby"));
+        for named in &args[1..] {
+            assert_eq!(
+                named["isRequired"].as_bool(),
+                Some(false),
+                "standby must start with zero args for MCP tool discovery: {named}"
+            );
+        }
     }
 
     #[test]

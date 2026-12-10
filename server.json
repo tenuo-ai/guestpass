@@ -8,13 +8,13 @@
     "url": "https://github.com/tenuo-ai/guestpass",
     "source": "github"
   },
-  "version": "0.1.14",
+  "version": "0.1.15",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@tenuo/guestpass",
-      "version": "0.1.14",
+      "version": "0.1.15",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
@@ -27,15 +27,15 @@
         {
           "type": "named",
           "name": "--name",
-          "description": "Display name shown to the host owner when requesting a guestpass",
-          "isRequired": true,
+          "description": "Display name shown to the host owner when requesting a guestpass (defaults to agent)",
+          "isRequired": false,
           "placeholder": "claude-code"
         },
         {
           "type": "named",
           "name": "--identity",
-          "description": "Path to the agent's Ed25519 private key file (create with `guestpass identity --out PATH`)",
-          "isRequired": true,
+          "description": "Path to the agent's Ed25519 private key file (create with `guestpass identity --out PATH`; optional for tool discovery, required to request a pass)",
+          "isRequired": false,
           "format": "filepath",
           "placeholder": "/path/to/agent.key"
         },

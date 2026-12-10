@@ -28,12 +28,15 @@ use tokio::sync::Mutex;
 pub struct Standby {
     /// Your agent's name, as an owner will see it with a request. It is
     /// not verified.
-    #[arg(long)]
+    #[arg(long, default_value = "agent")]
     name: String,
     /// Your agent's key, in a private file: `guestpass identity --out
     /// FILE` makes one. Its calls are signed with it, on this machine.
+    /// Optional for MCP tool discovery (`initialize` and `tools/list`);
+    /// required before calling `guestpass_request`, with `--to`, or when
+    /// printing or installing MCP configuration.
     #[arg(long, value_name = "FILE")]
-    identity: PathBuf,
+    identity: Option<PathBuf>,
     /// The bridge that passes requests to owners and their answers back.
     /// It does not hold the key and sees none of the calls. The
     /// GUESTPASS_BRIDGE environment variable sets it too; without
@@ -160,15 +163,20 @@ struct Shared {
 }
 
 #[derive(Clone)]
+struct ReadyIdentity {
+    holder: String,
+    key: Arc<SigningKey>,
+    endpoint: iroh::Endpoint,
+}
+
+#[derive(Clone)]
 struct Server {
     name: String,
     gateway: String,
     /// The one machine to ask, when the agent was set up for one.
     to: Option<String>,
-    holder: String,
     timeout: u64,
-    key: Arc<SigningKey>,
-    endpoint: iroh::Endpoint,
+    identity: Option<ReadyIdentity>,
     http: reqwest::Client,
     shared: Arc<Mutex<Shared>>,
     /// Woken when the state changes.
@@ -322,6 +330,19 @@ fn unix_now() -> u64 {
 const EARLIER: &str = "that is from an earlier guestpass, which is no longer the one in use. Ask guestpass_session what is in use now, and list your tools again";
 
 impl Server {
+    fn holder(&self) -> Option<&str> {
+        self.identity.as_ref().map(|id| id.holder.as_str())
+    }
+
+    fn require_identity(&self) -> Result<&ReadyIdentity> {
+        self.identity.as_ref().ok_or_else(|| {
+            anyhow::anyhow!(
+                "no identity key configured: create one with `guestpass identity --out ~/.guestpass/agent.key` and start with `guestpass standby --name {} --identity ~/.guestpass/agent.key` (or run `guestpass join`)",
+                self.name
+            )
+        })
+    }
+
     /// Wakes whoever waits on the state and tells the agent's client that
     /// its tools are no longer the same. The client is given a short time
     /// to take that: one that has stopped reading holds nothing up here.
@@ -339,10 +360,13 @@ impl Server {
     /// was given and will not use. Bounded: a machine that does not
     /// answer keeps nothing waiting here.
     async fn leave_unused(&self, ticket: Ticket) {
+        let Some(id) = &self.identity else {
+            return;
+        };
         let remote = remote::McpServer {
-            endpoint: self.endpoint.clone(),
+            endpoint: id.endpoint.clone(),
             ticket,
-            key: self.key.clone(),
+            key: id.key.clone(),
             recent: Default::default(),
         };
         let _ = tokio::time::timeout(
@@ -485,7 +509,8 @@ impl Server {
     /// expired, ended, or refused. That is an answer, and not a reason to
     /// ask again.
     async fn has(&self, ticket: &Ticket) -> Result<Option<Option<u64>>> {
-        let status = remote::status(&self.endpoint, ticket, &self.key).await?;
+        let id = self.require_identity()?;
+        let status = remote::status(&id.endpoint, ticket, &id.key).await?;
         Ok(
             match status.get("pending").is_some() || status["grant"].is_null() {
                 true => None,
@@ -506,6 +531,9 @@ impl Server {
         want: Option<String>,
         until: Instant,
     ) -> bool {
+        let Ok(id) = self.require_identity() else {
+            return false;
+        };
         // Kept where a timeout or a disconnect finds it: from here on the
         // owner's machine holds a guestpass for this answer.
         {
@@ -529,7 +557,7 @@ impl Server {
                     return None;
                 }
                 let tried = async {
-                    client::take_up(&self.endpoint, &ticket, &self.key).await?;
+                    client::take_up(&id.endpoint, &ticket, &id.key).await?;
                     self.has(&ticket).await
                 };
                 match tried.await {
@@ -552,9 +580,9 @@ impl Server {
             }
         };
         let remote = remote::McpServer {
-            endpoint: self.endpoint.clone(),
+            endpoint: id.endpoint.clone(),
             ticket,
-            key: self.key.clone(),
+            key: id.key.clone(),
             recent: Default::default(),
         };
         {
@@ -619,7 +647,7 @@ impl Server {
         let mut told = json!({
             "state": "active",
             "pass": pass,
-            "your_key": self.holder,
+            "your_key": self.holder(),
             "answered_by": host,
             "want": want,
         });
@@ -655,7 +683,7 @@ impl Server {
     fn open_request(&self, link: Option<&str>, want: Option<&str>, until: Instant) -> Value {
         let mut told = json!({
             "state": "asked",
-            "your_key": self.holder,
+            "your_key": self.holder(),
             "want": want,
             "seconds_left": until.saturating_duration_since(Instant::now()).as_secs(),
         });
@@ -734,6 +762,7 @@ impl Server {
     }
 
     async fn request(&self, args: &Value) -> Result<Value> {
+        let id = self.require_identity()?;
         let want = want(args)?;
         let wait = match args.get("wait") {
             None | Some(Value::Null) => false,
@@ -770,9 +799,9 @@ impl Server {
         let making = async {
             match &self.to {
                 Some(address) => super::ask_machine(
-                    &self.endpoint,
+                    &id.endpoint,
                     address,
-                    &self.key,
+                    &id.key,
                     want.as_deref().unwrap_or(""),
                 )
                 .await
@@ -781,7 +810,7 @@ impl Server {
                     &self.http,
                     &self.gateway,
                     &self.name,
-                    &self.holder,
+                    &id.holder,
                     want.as_deref(),
                     most,
                 )
@@ -981,8 +1010,8 @@ impl Server {
                 self.wait(None, Duration::from_secs(most)).await
             }
             "disconnect" => Ok(json!({
-                "state": "idle",
-                "your_key": self.holder,
+                "state": if self.identity.is_some() { "idle" } else { "unconfigured" },
+                "your_key": self.holder(),
                 "message": self.disconnect().await,
             })),
             "status" => {
@@ -990,23 +1019,33 @@ impl Server {
                     let shared = self.shared.lock().await;
                     match &shared.state {
                         State::Idle => {
+                            if self.identity.is_none() {
+                                return Ok(json!({
+                                    "state": "unconfigured",
+                                    "your_key": Value::Null,
+                                    "message": format!(
+                                        "No identity key configured. Create one with `guestpass identity --out ~/.guestpass/agent.key` and start with `guestpass standby --name {} --identity ~/.guestpass/agent.key` (or run `guestpass join`).",
+                                        self.name
+                                    ),
+                                }));
+                            }
                             return Ok(json!({
                                 "state": "idle",
-                                "your_key": self.holder,
+                                "your_key": self.holder(),
                                 "message": "No guestpass. Ask an owner for one with guestpass_request.",
                             }));
                         }
                         State::Starting => {
                             return Ok(json!({
                                 "state": "asking",
-                                "your_key": self.holder,
+                                "your_key": self.holder(),
                                 "message": "A request is being made.",
                             }));
                         }
                         State::Closing => {
                             return Ok(json!({
                                 "state": "closing",
-                                "your_key": self.holder,
+                                "your_key": self.holder(),
                                 "message": "The last request is being closed with the owner's side. Ask again in a moment.",
                             }));
                         }
@@ -1104,6 +1143,9 @@ impl Server {
     /// open at the gateway or in use on an owner's machine. Bounded, so a
     /// machine that does not answer does not keep the process.
     async fn leave(&self) {
+        if self.identity.is_none() {
+            return;
+        }
         let _ = tokio::time::timeout(Duration::from_secs(8), self.disconnect()).await;
     }
 }
@@ -1305,6 +1347,11 @@ pub async fn run(args: Standby) -> Result<()> {
         .as_deref()
         .map(|path| super::absolute_unresolved(path, &cwd));
     if args.print_config || args.claude || args.cursor || args.mcp_json {
+        let identity_path = args.identity.as_deref().ok_or_else(|| {
+            anyhow::anyhow!(
+                "--identity FILE is required when printing or installing MCP configuration (create one with `guestpass identity --out PATH`)"
+            )
+        })?;
         // The gateway is written only when one was named: the default
         // stays the default if it changes.
         let gateway = args
@@ -1312,7 +1359,7 @@ pub async fn run(args: Standby) -> Result<()> {
             .as_deref()
             .map(|given| super::request_gateway(Some(given)))
             .transpose()?;
-        let identity = client::resolve_identity_path(&args.identity)?;
+        let identity = client::resolve_identity_path(identity_path)?;
         let entry = mcp_install::with_ssh_agent_socket(
             mcp_install::standby_server_entry(
                 "guestpass",
@@ -1354,27 +1401,45 @@ pub async fn run(args: Standby) -> Result<()> {
         }
         return Ok(());
     }
-    let gateway = super::request_gateway(args.gateway.as_deref())?;
-    let key = Arc::new(super::load_private_identity(&args.identity)?);
-    let holder = public(&key.public_key()).0;
-    let endpoint = network::endpoint().await?;
-    eprintln!(
-        "Standing by, with no access to anything. Requests are made under this key: {holder}\n{} This command serves MCP on stdin and stdout: configure it in your agent.",
-        match &to {
-            Some(address) => format!(
-                "They go to the machine at {address}, whose owner is asked on their side and must keep this key."
-            ),
-            None => format!("They go through {gateway}, which passes them and their answers."),
-        }
+    ensure!(
+        to.is_none() || args.identity.is_some(),
+        "--identity FILE is required with --to (create one with `guestpass identity --out PATH`)"
     );
+    let gateway = super::request_gateway(args.gateway.as_deref())?;
+    let identity = match args.identity.as_deref() {
+        Some(path) => {
+            let key = Arc::new(super::load_private_identity(path)?);
+            let holder = public(&key.public_key()).0;
+            let endpoint = network::endpoint().await?;
+            eprintln!(
+                "Standing by, with no access to anything. Requests are made under this key: {holder}\n{} This command serves MCP on stdin and stdout: configure it in your agent.",
+                match &to {
+                    Some(address) => format!(
+                        "They go to the machine at {address}, whose owner is asked on their side and must keep this key."
+                    ),
+                    None =>
+                        format!("They go through {gateway}, which passes them and their answers."),
+                }
+            );
+            Some(ReadyIdentity {
+                holder,
+                key,
+                endpoint,
+            })
+        }
+        None => {
+            eprintln!(
+                "Standing by without an identity key (tool discovery mode). Pass --identity FILE (create one with `guestpass identity --out FILE`) before calling guestpass_request."
+            );
+            None
+        }
+    };
     let server = Server {
         name,
         gateway,
         to,
-        holder,
         timeout: args.timeout,
-        key,
-        endpoint: endpoint.clone(),
+        identity,
         http: super::request_client()?,
         shared: Arc::new(Mutex::new(Shared {
             state: State::Idle,
@@ -1451,7 +1516,9 @@ pub async fn run(args: Standby) -> Result<()> {
         drop(lock);
     }
     server.leave().await;
-    endpoint.close().await;
+    if let Some(id) = &server.identity {
+        id.endpoint.close().await;
+    }
     outcome
 }
 
@@ -1595,5 +1662,84 @@ mod tests {
         let all = args(&made);
         assert!(all.contains(&"--to".to_string()));
         assert!(all.ends_with(&["--timeout".into(), "60".into()]));
+    }
+
+    #[test]
+    fn standby_parses_with_zero_arguments_for_tool_discovery() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Wrapper {
+            #[command(flatten)]
+            standby: Standby,
+        }
+        let parsed = Wrapper::try_parse_from(["standby"]).unwrap().standby;
+        assert_eq!(parsed.name, "agent");
+        assert!(parsed.identity.is_none());
+        assert!(parsed.to.is_none());
+    }
+
+    #[tokio::test]
+    async fn unconfigured_standby_refuses_requests_and_config_writes() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Wrapper {
+            #[command(flatten)]
+            standby: Standby,
+        }
+
+        let print_args = Wrapper::try_parse_from(["standby", "--print-config"])
+            .unwrap()
+            .standby;
+        let err = run(print_args).await.unwrap_err().to_string();
+        assert!(err.contains("--identity"), "{err}");
+
+        let direct_args = Wrapper::try_parse_from([
+            "standby",
+            "--to",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+        ])
+        .unwrap()
+        .standby;
+        let err = run(direct_args).await.unwrap_err().to_string();
+        assert!(err.contains("--identity"), "{err}");
+
+        let server = Server {
+            name: "agent".into(),
+            gateway: "https://guest.tenuo.ai".into(),
+            to: None,
+            timeout: USUAL_WAIT,
+            identity: None,
+            http: super::super::request_client().unwrap(),
+            shared: Arc::new(Mutex::new(Shared {
+                state: State::Idle,
+                turn: 0,
+                passes: 0,
+                poller: None,
+                confirming: None,
+                closing: Vec::new(),
+            })),
+            changed: Default::default(),
+            peer: Default::default(),
+            watching: Default::default(),
+            last_tools: Default::default(),
+        };
+
+        let status = server.session(&json!({"action": "status"})).await.unwrap();
+        assert_eq!(status["state"], "unconfigured");
+        assert!(status["your_key"].is_null());
+
+        let err = server
+            .request(&json!({"want": "build log"}))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("--identity"), "{err}");
+        assert!(matches!(server.shared.lock().await.state, State::Idle));
+
+        let disc = server
+            .session(&json!({"action": "disconnect"}))
+            .await
+            .unwrap();
+        assert_eq!(disc["state"], "unconfigured");
     }
 }

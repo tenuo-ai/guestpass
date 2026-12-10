@@ -74,7 +74,7 @@ When a Linux or macOS job fails, the hold step keeps the runner up for your agen
 
 ```yaml
 - if: failure()
-  uses: tenuo-ai/guestpass-hold@v0.1.14
+  uses: tenuo-ai/guestpass-hold@v0.1.15
   with:
     admit: ${{ vars.GUESTPASS_KEY }}
     list: .
@@ -109,7 +109,10 @@ To try it first, fork [tenuo-ai/guestpass-hold-demo](https://github.com/tenuo-ai
 - **Container or remote VM as host:** Expose files, logs and exact diagnostic commands inside a running container, staging VM or headless server without SSH. [Container and VM host guide](docs/remote-host.md)
 - **Kubernetes and MCP upstreams:** [Kubernetes (`k8s-tools`)](docs/kubernetes-support.md) · [MCP servers (`--upstreams`)](docs/multi-user-sharing.md#share-tools-from-an-mcp-server)
 - **macOS menu-bar app:** Pairing, saved projects, local MCP tool selection and approvals, with each request showing who asks, why and what it gets. Install via `brew install --cask tenuo-ai/tap/guestpass-app`, download the signed universal `.dmg` from [GitHub Releases](https://github.com/tenuo-ai/guestpass/releases) (macOS 14 or later), or [build it from source](apps/macos/README.md).
-- **Agent skill & MCP Registry:** [`skills/guestpass/SKILL.md`](skills/guestpass/SKILL.md) · [`server.json`](server.json) (`io.github.tenuo-ai/guestpass`)
+- **Agent skill & MCP Registry:** [`skills/guestpass/SKILL.md`](skills/guestpass/SKILL.md) · [`server.json`](server.json) (`io.github.tenuo-ai/guestpass`) · [Glama](https://glama.ai/mcp/servers/tenuo-ai/guestpass) · [mcpservers.org](https://mcpservers.org/servers/tenuo-ai/guestpass)
+
+[![Guestpass MCP server](https://glama.ai/mcp/servers/tenuo-ai/guestpass/badges/score.svg)](https://glama.ai/mcp/servers/tenuo-ai/guestpass)
+[![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/tenuo-ai/guestpass)
 
 ---
 
