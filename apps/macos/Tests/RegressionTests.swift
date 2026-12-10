@@ -513,7 +513,7 @@ for line in sys.stdin:
         check(editApp.selectedTab == .passes && editApp.incomingWebRequestLink == "https://guest.tenuo.ai/r/abc123", "guestpass://answer focuses Projects tab")
 
         // CLI PATH installation symlinks into a writable dir, never overwrites existing binaries,
-        // and replaces broken symlinks safely.
+        // and leaves existing symlinks untouched.
         let cliRoot = root.appendingPathComponent("cli-install")
         let bundledBin = cliRoot.appendingPathComponent("Guestpass.app/Contents/Resources/guestpass")
         let binDir = cliRoot.appendingPathComponent("bin")
@@ -526,7 +526,10 @@ for line in sys.stdin:
         let brokenLink = binDir.appendingPathComponent("guestpass")
         try FileManager.default.createSymbolicLink(atPath: brokenLink.path, withDestinationPath: "/nonexistent/guestpass")
         let cliApp = GuestpassController(homeURL: cliRoot, loadSystemState: false)
-        check(cliApp.installCliToPath(bundledPath: bundledBin.path, candidateDirs: [binDir.path], existingSearchPaths: [brokenLink.path]), "replaces broken symlink")
+        check(!cliApp.installCliToPath(bundledPath: bundledBin.path, candidateDirs: [binDir.path], existingSearchPaths: [brokenLink.path]), "preserves broken symlink for manual repair")
+        check((try? FileManager.default.destinationOfSymbolicLink(atPath: brokenLink.path)) == "/nonexistent/guestpass", "installer never unlinks existing targets")
+        try FileManager.default.removeItem(at: brokenLink)
+        check(cliApp.installCliToPath(bundledPath: bundledBin.path, candidateDirs: [binDir.path], existingSearchPaths: []), "installs when destination is absent")
         check(cliApp.cliPathLocation == brokenLink.path, "records installed CLI path")
         check((try? FileManager.default.destinationOfSymbolicLink(atPath: brokenLink.path)) == bundledBin.path, "symlink points to bundled CLI")
         let existingBin = existingDir.appendingPathComponent("guestpass")

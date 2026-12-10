@@ -301,14 +301,10 @@ final class GuestpassController: ObservableObject {
             guard access(dir, W_OK) == 0 else { continue }
             let target = URL(fileURLWithPath: dir, isDirectory: true).appendingPathComponent("guestpass").path
             var st = stat()
-            if lstat(target, &st) == 0 {
-                guard st.st_mode & mode_t(S_IFMT) == mode_t(S_IFLNK) else { continue }
-                let dest = (try? fm.destinationOfSymbolicLink(atPath: target)) ?? ""
-                let isBroken = !fm.fileExists(atPath: target)
-                let isGuestpassApp = dest.contains("Guestpass.app/")
-                guard isBroken || isGuestpassApp else { continue }
-                try? fm.removeItem(atPath: target)
-            }
+            // Never unlink a path after inspecting it: another installer may
+            // have replaced it in between. Creation below also fails atomically
+            // if a target appears after this check.
+            if lstat(target, &st) == 0 { continue }
             do {
                 try fm.createSymbolicLink(atPath: target, withDestinationPath: source)
                 cliPathLocation = target
@@ -324,7 +320,7 @@ final class GuestpassController: ObservableObject {
                 continue
             }
         }
-        cliInstallMessage = "Could not write to /usr/local/bin or ~/.local/bin. Run: sudo ln -s \(Self.shellQuote(source)) /usr/local/bin/guestpass"
+        cliInstallMessage = "Could not install without replacing an existing file or link, or the folders are not writable. Existing targets were left unchanged. Repair obsolete links manually, or run: sudo ln -s \(Self.shellQuote(source)) /usr/local/bin/guestpass"
         return false
     }
 
