@@ -4,7 +4,7 @@ let ticket=location.hash.startsWith('#guestpass2:')?location.hash.slice(1):'', c
 const consentQuery=['/login','/consent'].includes(location.pathname)?location.search.slice(1):null;
 const demo=location.pathname==='/demo', sendPage=location.pathname==='/send', passesPage=location.pathname==='/passes', askPage=location.pathname==='/ask', requestCode=location.pathname.startsWith('/r/')?location.pathname.slice(3):'';
 let asked=askPage?new URLSearchParams(location.search).get('id')||'':'';
-let oauthAsked='', oauthPollTimer=null;
+let oauthAsked='', oauthPollTimer=null, oauthPollActive=false, oauthPolling=false;
 const isMacPlatform=()=>{const isTouchMac=navigator.platform==='MacIntel'&&(navigator.maxTouchPoints||0)>1;return /Mac/i.test(navigator.userAgentData?.platform||navigator.platform||'')&&!/iPhone|iPad|iPod/i.test(navigator.userAgent||'')&&!isTouchMac};
 if(ticket)history.replaceState(null,'',location.pathname);
 function sessionView(){show('landing',false);show('send-page',false);const helper=!!(ticket||connection||demo||consentQuery);show('session-intro',!helper);document.body.classList.toggle('helper',helper);document.title='Guestpass — Your guestpass';}
@@ -56,24 +56,48 @@ $('copy-config').onclick=copyText($('copy-config'),$('config'),'Copy JSON');
 $('copy-holder').onclick=copyText($('copy-holder'),$('holder'),'Copy key');
 $('copy-request').onclick=copyText($('copy-request'),$('request-command'),'Copy');
 $('copy-oauth-request').onclick=copyText($('copy-oauth-request'),$('oauth-request-command'),'Copy');
-function stopOauthPoll(){if(oauthPollTimer){clearInterval(oauthPollTimer);oauthPollTimer=null}}
+function stopOauthPoll(){oauthPollActive=false;if(oauthPollTimer){clearTimeout(oauthPollTimer);oauthPollTimer=null}}
+function scheduleOauthPoll(){if(!oauthPollActive||oauthPollTimer)return;oauthPollTimer=setTimeout(runOauthPoll,2000)}
+async function runOauthPoll(){
+  oauthPollTimer=null;
+  if(!oauthPollActive||oauthPolling)return;
+  oauthPolling=true;
+  try{
+    if(oauthAsked){
+      try{
+        const d=await api('/guest/request?id='+encodeURIComponent(oauthAsked));
+        if(!oauthPollActive)return;
+        if(d.connection){stopOauthPoll();show('connect-first',false);await initialize();return}
+      }catch(e){
+        if(!oauthPollActive)return;
+        if(e&&e.code==='request_unavailable'){
+          oauthAsked='';
+          show('oauth-request-ready',false);
+          $('oauth-connect-machine').disabled=false;
+          $('message').textContent='That request expired. Click Connect my machine to create a new one.';
+        }
+      }
+    }
+    try{
+      const list=await api('/guest/connections');
+      if(!oauthPollActive)return;
+      for(const id of list.connections){
+        try{
+          const st=await api('/guest/state?id='+encodeURIComponent(id));
+          if(!oauthPollActive)return;
+          if(!st.pending){stopOauthPoll();show('connect-first',false);await initialize();return}
+        }catch{/* Skip expired or revoked connections. */}
+      }
+    }catch{/* Keep waiting until approved or user cancels. */}
+  }finally{
+    oauthPolling=false;
+    if(oauthPollActive)scheduleOauthPoll();
+  }
+}
 async function showConnectFirst(){
   show('empty',false);show('connect-first');
   try{const d=await api('/guest/demo');show('oauth-demo',Boolean(d.available))}catch{show('oauth-demo',false)}
-  if(!oauthPollTimer){
-    oauthPollTimer=setInterval(async()=>{
-      try{
-        if(oauthAsked){
-          const d=await api('/guest/request?id='+encodeURIComponent(oauthAsked));
-          if(d.connection){stopOauthPoll();show('connect-first',false);await initialize();return}
-        }
-        const list=await api('/guest/connections');
-        for(const id of list.connections){
-          try{const st=await api('/guest/state?id='+encodeURIComponent(id));if(!st.pending){stopOauthPoll();show('connect-first',false);await initialize();return}}catch{/* Skip expired or revoked connections. */}
-        }
-      }catch{/* Keep waiting until approved or user cancels. */}
-    },2000);
-  }
+  if(!oauthPollActive){oauthPollActive=true;scheduleOauthPoll()}
 }
 $('oauth-connect-machine').onclick=async()=>{
   const b=$('oauth-connect-machine');b.disabled=true;
