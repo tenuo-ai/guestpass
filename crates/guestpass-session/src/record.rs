@@ -212,6 +212,7 @@ pub fn describe(target: &Target) -> String {
             if *sudo { " as root" } else { "" },
             argv.join(" ")
         ),
+        Target::SignIn { .. } => guestpass_manifest::sign_in_summary(target).unwrap_or_default(),
     }
 }
 

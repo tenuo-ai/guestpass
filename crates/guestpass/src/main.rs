@@ -121,6 +121,13 @@ enum Command {
     /// Serves the shared tools to an agent over stdio MCP. The owner
     /// approves your key before anything is shared.
     Connect(sharing::Connect),
+    /// Let ssh and git sign in with the owner's SSH key, to the hosts they
+    /// listed, through a guestpass you were sent.
+    ///
+    /// Serves an SSH agent socket that holds no key: each sign-in is
+    /// checked and signed on the owner's machine. Run a command with it
+    /// (`-- git push`), or print the line that sets SSH_AUTH_SOCK.
+    SshAgent(sharing::ssh_agent::SshAgent),
     /// Pair this machine with an agent box using a 6-digit code.
     ///
     /// Prints a short-lived 6-digit code (or a direct token with --direct)
@@ -395,6 +402,7 @@ async fn cli_main() -> ExitCode {
         Some(Command::Bridge(args)) => sharing::gateway::run(args).await,
         Some(Command::Expose(args)) => sharing::expose(*args).await,
         Some(Command::Connect(args)) => sharing::connect(args).await,
+        Some(Command::SshAgent(args)) => sharing::ssh_agent::run(args).await,
         Some(Command::Pair(args)) => sharing::pair::run_pair(args).await,
         Some(Command::Join(args)) => sharing::pair::run_join(args).await,
         Some(Command::Preset(args)) => sharing::presets::run(args),

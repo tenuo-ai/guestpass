@@ -130,6 +130,21 @@ pub enum Target {
         sudo: bool,
         timeout_s: u32,
     },
+    /// Sign-ins with the owner's SSH key, asked for by `ssh` or `git` on
+    /// the guest's side, to the listed hosts only. The key stays in the
+    /// owner's SSH agent. Each sign-in is checked against the host key the
+    /// server proved it holds in that very connection.
+    SignIn {
+        /// The owner's public key, as `ssh-ed25519 AAAA…`.
+        key: String,
+        hosts: Vec<RemoteHost>,
+        /// Hosts whose servers do not offer host-bound sign-in
+        /// (`publickey-hostbound-v00@openssh.com`), so a plain one is
+        /// accepted there. Every other host needs a host-bound sign-in,
+        /// which names the server's key in what is signed.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        plain: Vec<String>,
+    },
 }
 
 fn is_false(value: &bool) -> bool {
@@ -246,6 +261,48 @@ pub fn remote_problem(target: &Target) -> Option<String> {
     None
 }
 
+/// Most host keys one sign-in item may list.
+pub const MAX_SIGN_IN_HOSTS: usize = 32;
+
+/// Why a sign-in item cannot be offered, or `None` when it can.
+pub fn sign_in_problem(target: &Target) -> Option<String> {
+    let Target::SignIn { key, hosts, plain } = target else {
+        return Some("not a sign-in item".into());
+    };
+    if plain
+        .iter()
+        .any(|alias| !hosts.iter().any(|h| h.alias == *alias))
+    {
+        return Some("a host marked for plain sign-in is not listed".into());
+    }
+    if !host_key_ok(key) {
+        return Some("the key must be one public key, such as `ssh-ed25519 AAAA…`".into());
+    }
+    if hosts.is_empty() || hosts.len() > MAX_SIGN_IN_HOSTS {
+        return Some(format!("list 1 to {MAX_SIGN_IN_HOSTS} host keys"));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for host in hosts {
+        if !remote_alias_ok(&host.alias) {
+            return Some(format!(
+                "the host `{}` must be a name from your SSH configuration: letters, digits, `.`, `_` or `-`, not starting with `-`",
+                host.alias
+            ));
+        }
+        if !host_key_ok(&host.host_key) {
+            return Some(format!(
+                "the host key for `{}` must be one key, such as `ssh-ed25519 AAAA…`",
+                host.alias
+            ));
+        }
+        // A host may be listed once for each of its keys.
+        if !seen.insert((host.alias.as_str(), host.host_key.as_str())) {
+            return Some(format!("the host `{}` is listed twice", host.alias));
+        }
+    }
+    None
+}
+
 /// Longest a remote command may take, connection included.
 pub const MAX_REMOTE_TIMEOUT_SECS: u32 = 120;
 
@@ -302,6 +359,21 @@ pub fn remote_summary(target: &Target) -> Option<String> {
         host.alias,
         if *sudo { " as root" } else { "" },
         format_run_command(argv, params)
+    ))
+}
+
+/// A sign-in item in a few words: the key and the hosts. `None` for any
+/// other item.
+pub fn sign_in_summary(target: &Target) -> Option<String> {
+    let Target::SignIn { key, hosts, .. } = target else {
+        return None;
+    };
+    let mut names: Vec<&str> = hosts.iter().map(|h| h.alias.as_str()).collect();
+    names.dedup();
+    Some(format!(
+        "sign in with SSH key {} to {}",
+        host_key_fingerprint(key).unwrap_or_default(),
+        names.join(", ")
     ))
 }
 
@@ -402,16 +474,18 @@ pub enum Tool {
     ReadFile,
     Stat,
     Run,
+    SshSign,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 6] = [
+    pub const ALL: [Tool; 7] = [
         Tool::McpCall,
         Tool::EnvInfo,
         Tool::ListDir,
         Tool::ReadFile,
         Tool::Stat,
         Tool::Run,
+        Tool::SshSign,
     ];
 
     pub fn name(self) -> &'static str {
@@ -422,6 +496,7 @@ impl Tool {
             Tool::ReadFile => "read_file",
             Tool::Stat => "stat",
             Tool::Run => "run",
+            Tool::SshSign => "ssh_sign",
         }
     }
 
@@ -439,6 +514,7 @@ impl Target {
             Target::Read { .. } => Tool::ReadFile,
             Target::Stat { .. } => Tool::Stat,
             Target::Run { .. } | Target::Remote { .. } => Tool::Run,
+            Target::SignIn { .. } => Tool::SshSign,
         }
     }
 }

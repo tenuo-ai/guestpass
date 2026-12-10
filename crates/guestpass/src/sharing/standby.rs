@@ -69,6 +69,12 @@ pub struct Standby {
     /// Confirm all clients that write this config are stopped until installation finishes.
     #[arg(long)]
     clients_stopped: bool,
+    /// Serve an SSH agent socket here, for `ssh` and `git` to sign in
+    /// through the guestpass in use, to the hosts its owner offers. Set
+    /// SSH_AUTH_SOCK to it. It holds no key, and signs nothing while no
+    /// guestpass is in use.
+    #[arg(long, value_name = "PATH")]
+    ssh_agent_socket: Option<PathBuf>,
 }
 
 /// The shortest and the longest a request may wait, in seconds.
@@ -1333,6 +1339,13 @@ pub async fn run(args: Standby) -> Result<()> {
         WAIT.end()
     );
     let to = args.to.as_deref().map(super::machine_address).transpose()?;
+    // Absolute, so that the agent finds it from whatever folder it starts
+    // in, and the configuration written names the same place.
+    let cwd = std::env::current_dir()?;
+    let ssh_agent_socket = args
+        .ssh_agent_socket
+        .as_deref()
+        .map(|path| super::absolute_unresolved(path, &cwd));
     if args.print_config || args.claude || args.cursor || args.mcp_json {
         let identity_path = args.identity.as_deref().ok_or_else(|| {
             anyhow::anyhow!(
@@ -1347,14 +1360,17 @@ pub async fn run(args: Standby) -> Result<()> {
             .map(|given| super::request_gateway(Some(given)))
             .transpose()?;
         let identity = client::resolve_identity_path(identity_path)?;
-        let entry = mcp_install::standby_server_entry(
-            "guestpass",
-            &name,
-            &identity,
-            gateway.as_deref(),
-            to.as_deref(),
-            args.timeout,
-            USUAL_WAIT,
+        let entry = mcp_install::with_ssh_agent_socket(
+            mcp_install::standby_server_entry(
+                "guestpass",
+                &name,
+                &identity,
+                gateway.as_deref(),
+                to.as_deref(),
+                args.timeout,
+                USUAL_WAIT,
+            ),
+            ssh_agent_socket.as_deref(),
         );
         if args.claude || args.cursor || args.mcp_json {
             let home = trust::home_dir()?;
@@ -1438,6 +1454,43 @@ pub async fn run(args: Standby) -> Result<()> {
         watching: Default::default(),
         last_tools: Default::default(),
     };
+    // Sign-ins go through whichever guestpass is in use when ssh asks.
+    let socket = match &ssh_agent_socket {
+        Some(path) => match super::ssh_agent::listen_at(path) {
+            Ok((listener, lock)) => {
+                let shared = server.shared.clone();
+                let current: super::ssh_agent::Current = Arc::new(move || {
+                    let shared = shared.clone();
+                    Box::pin(async move {
+                        match &shared.lock().await.state {
+                            State::Active { remote, .. } => Some(remote.clone()),
+                            _ => None,
+                        }
+                    })
+                });
+                eprintln!(
+                    "SSH sign-ins: {} serves ssh and git, through the guestpass in use.",
+                    path.display()
+                );
+                Some((
+                    tokio::spawn(super::ssh_agent::serve_socket(listener, current)),
+                    lock,
+                ))
+            }
+            // Asked for and not had, such as when another agent's
+            // standby serves it: ssh there would go through that agent's
+            // guestpass, so this one does not start.
+            Err(error) => {
+                if let Some(id) = &server.identity {
+                    id.endpoint.close().await;
+                }
+                return Err(error.context(
+                    "the SSH sign-in socket asked for with --ssh-agent-socket cannot be served: only one agent in this box can use it at a time",
+                ));
+            }
+        },
+        None => None,
+    };
     // The agent's client may end this process with a signal instead of
     // closing its input: either way, and when serving fails, nothing is
     // left open at the gateway or in use on an owner's machine.
@@ -1456,6 +1509,14 @@ pub async fn run(args: Standby) -> Result<()> {
         _ = tokio::signal::ctrl_c() => Ok(()),
         _ = stopped.recv() => Ok(()),
     };
+    // The socket is removed while its lock is still held.
+    if let Some((serving, lock)) = socket {
+        serving.abort();
+        if let Some(path) = &ssh_agent_socket {
+            let _ = std::fs::remove_file(path);
+        }
+        drop(lock);
+    }
     server.leave().await;
     if let Some(id) = &server.identity {
         id.endpoint.close().await;

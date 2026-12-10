@@ -563,6 +563,35 @@ async fn dispatch(host: &Host, holder: &B64, request: Request) -> Result<Value> 
                 let unanswered = answered
                     .as_deref()
                     .is_some_and(|asked| room.call_unanswered(asked));
+                // A sign-in that fails its checks is refused before the
+                // owner is asked about it: no answer could make it pass.
+                // The refusal counts against the grant's share of the log.
+                // Only this grant's active holder, for an item of the
+                // grant, gets the request checked at all.
+                if let Some(found) = room.manifest().get(item).cloned()
+                    && matches!(found.target, guestpass_manifest::Target::SignIn { .. })
+                    && room
+                        .active(&grant)
+                        .is_ok_and(|g| g.holder == *holder && g.items.contains(&item))
+                    && let Err(problem) =
+                        guestpass_tools::ssh_sign::request(&arguments).and_then(|request| {
+                            guestpass_tools::ssh_sign::check(&found.target, &request)
+                        })
+                {
+                    let recorded = room.refuse_call(
+                        &grant,
+                        holder,
+                        item,
+                        "sign_in_refused",
+                        &problem.to_string(),
+                    )?;
+                    drop(room);
+                    if recorded {
+                        eprintln!("Refused an SSH sign-in for item {item}: {problem}");
+                        host.save().await?;
+                    }
+                    return Err(NotRun.into());
+                }
                 // Nothing has run yet: a refusal here is said to be one.
                 let outcome = (|| {
                     ensure!(room.active(&grant)?.holder == *holder, "wrong holder");
@@ -590,8 +619,28 @@ async fn dispatch(host: &Host, holder: &B64, request: Request) -> Result<Value> 
                             return Err(NotRun.into());
                         };
                         if answered.as_deref() != Some(waits.0.as_str()) {
+                            let what = room
+                                .manifest()
+                                .get(item)
+                                .and_then(|found| {
+                                    guestpass_tools::ssh_sign::describe(&found.target, &arguments)
+                                })
+                                .map(|lines| {
+                                    // The user name is the guest's: shown so
+                                    // that no hidden character changes it.
+                                    let said: String = lines
+                                        .join(", ")
+                                        .chars()
+                                        .map(|c| match super::telegram::written_as_number(c) {
+                                            true => format!("\\u{{{:04x}}}", c as u32),
+                                            false => c.to_string(),
+                                        })
+                                        .collect();
+                                    format!("An SSH sign-in ({said})")
+                                })
+                                .unwrap_or_else(|| format!("A call of item {item}"));
                             eprintln!(
-                                "A call of item {item} waits for your approval: guestpass owner --control-file PATH approve-call {}  (or deny-call). `status` shows its arguments.",
+                                "{what} waits for your approval: guestpass owner --control-file PATH approve-call {}  (or deny-call). `status` shows its arguments.",
                                 waits.0
                             );
                         }
@@ -624,6 +673,18 @@ async fn dispatch(host: &Host, holder: &B64, request: Request) -> Result<Value> 
                             fields.extend(part);
                         }
                         Ok(value)
+                    } else if matches!(target.target, guestpass_manifest::Target::SignIn { .. }) {
+                        // Signed by the owner's own SSH agent, the one
+                        // this session was started with.
+                        let agent = std::env::var_os("SSH_AUTH_SOCK")
+                            .filter(|path| !path.is_empty())
+                            .map(std::path::PathBuf::from);
+                        Ok(guestpass_tools::ssh_sign::sign_in(
+                            &target.target,
+                            &arguments,
+                            agent.as_deref(),
+                        )
+                        .await?)
                     } else if matches!(
                         target.target,
                         guestpass_manifest::Target::Run { .. }
@@ -662,10 +723,14 @@ async fn dispatch(host: &Host, holder: &B64, request: Request) -> Result<Value> 
             match result {
                 Ok(output) => {
                     let hash = B64::encode(&Sha256::digest(serde_json::to_vec(&output)?));
-                    room.record_outcome(
-                        "completed",
-                        json!({"grant":grant, "item":item, "authorization_sequence":authorization_sequence, "output_hash":hash, "tool_error":matches!(target.target, guestpass_manifest::Target::Mcp { .. }).then(||output.get("isError").and_then(Value::as_bool).unwrap_or(false))}),
-                    )?;
+                    let mut outcome = json!({"grant":grant, "item":item, "authorization_sequence":authorization_sequence, "output_hash":hash, "tool_error":matches!(target.target, guestpass_manifest::Target::Mcp { .. }).then(||output.get("isError").and_then(Value::as_bool).unwrap_or(false))});
+                    // A sign-in is recorded with where, as whom and with
+                    // which key, as checked.
+                    if matches!(target.target, guestpass_manifest::Target::SignIn { .. }) {
+                        outcome["sign_in"] = json!({"host": output["host"], "user": output["user"],
+                            "key": output["key"], "host_key": output["host_key"]});
+                    }
+                    room.record_outcome("completed", outcome)?;
                     Ok(json!({"output":output}))
                 }
                 Err(_) => {

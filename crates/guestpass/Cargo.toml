@@ -61,6 +61,8 @@ evals = []
 
 [dev-dependencies]
 jsonwebtoken.workspace = true
+signature = { version = "3", default-features = false }
+ssh-key = { version = "0.7", default-features = false, features = ["std", "crypto"] }
 
 [lints]
 workspace = true

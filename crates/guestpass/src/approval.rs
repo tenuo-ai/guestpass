@@ -73,7 +73,7 @@ pub fn purpose(target: &Target, scripts: &BTreeMap<String, String>) -> Purpose {
         Target::Run { argv, .. } => command_purpose(argv, scripts),
         // A server is not the project: what a command does there is up to
         // the server, so it is counted with the commands that write.
-        Target::Remote { .. } => Purpose::Writes,
+        Target::Remote { .. } | Target::SignIn { .. } => Purpose::Writes,
     }
 }
 

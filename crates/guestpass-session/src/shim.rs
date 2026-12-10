@@ -206,7 +206,7 @@ fn within_ceiling(target: &Target) -> bool {
             && !is_secret_path(path)
     };
     match target {
-        Target::Mcp { .. } | Target::Remote { .. } => false,
+        Target::Mcp { .. } | Target::Remote { .. } | Target::SignIn { .. } => false,
         Target::EnvInfo => true,
         Target::List { path, .. } | Target::Read { path, .. } | Target::Stat { path } => {
             plain(path)

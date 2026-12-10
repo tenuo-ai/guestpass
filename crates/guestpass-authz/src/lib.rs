@@ -105,7 +105,7 @@ fn constraints_for(tool: Tool, ids: &[u32]) -> ConstraintSet {
     // The target argument is checked against the manifest by the daemon;
     // the warrant only declares that the field exists.
     match tool {
-        Tool::McpCall => set.insert("arguments", Wildcard::new()),
+        Tool::McpCall | Tool::SshSign => set.insert("arguments", Wildcard::new()),
         Tool::EnvInfo => {}
         Tool::ListDir | Tool::ReadFile | Tool::Stat => set.insert(PATH_ARG, Wildcard::new()),
         Tool::Run => set.insert(ARGV_ARG, Wildcard::new()),
@@ -357,7 +357,7 @@ pub fn call_args(item: &Item) -> HashMap<String, ConstraintValue> {
         ConstraintValue::Integer(item.id.into()),
     )]);
     match &item.target {
-        Target::Mcp { .. } => {
+        Target::Mcp { .. } | Target::SignIn { .. } => {
             args.insert("arguments".into(), ConstraintValue::String("{}".into()));
         }
         Target::EnvInfo => {}
@@ -429,6 +429,16 @@ pub fn call_args_with(
             .iter()
             .any(|(key, value)| supplied.get(key) != Some(value))
         {
+            return Err(Denial::TargetMismatch(item.id));
+        }
+        let canonical =
+            serde_jcs::to_string(arguments).map_err(|_| Denial::TargetMismatch(item.id))?;
+        args.insert("arguments".into(), ConstraintValue::String(canonical));
+    } else if matches!(item.target, Target::SignIn { .. }) {
+        // The whole sign-in request is bound: the host's proof, the
+        // session and the bytes to sign. What they hold is checked where
+        // the sign-in runs.
+        if !arguments.is_object() {
             return Err(Denial::TargetMismatch(item.id));
         }
         let canonical =
@@ -580,7 +590,7 @@ impl Session {
         if item.target.tool() != tool {
             return Err(Denial::WrongKind(id));
         }
-        let expected = if matches!(item.target, Target::Mcp { .. }) {
+        let expected = if matches!(item.target, Target::Mcp { .. } | Target::SignIn { .. }) {
             let Some(ConstraintValue::String(encoded)) = args.get("arguments") else {
                 return Err(Denial::TargetMismatch(id));
             };
@@ -1410,5 +1420,133 @@ mod tests {
                 )
                 .is_err()
         );
+    }
+    #[test]
+    fn sign_in_binds_every_request_field_to_proof_and_approval() {
+        let key =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEr/1jivRd3VWwmIZz+CrvCvuWaQUY1Esk+7y8qOP5S2";
+        let m = Manifest::from_groups(
+            PolicyRef {
+                source: "owner-selected".into(),
+                commit: "sharing-v2".into(),
+            },
+            vec![(
+                "sign in".into(),
+                vec![Target::SignIn {
+                    key: key.into(),
+                    hosts: vec![guestpass_manifest::RemoteHost {
+                        alias: "host".into(),
+                        host_key: key.into(),
+                    }],
+                    plain: vec![],
+                }],
+            )],
+        )
+        .unwrap();
+        let item = m.get(1).unwrap();
+        let root = SigningKey::generate();
+        let holder = SigningKey::generate();
+        let session = Session::new(root.public_key(), m.clone()).unwrap();
+        let items = BTreeSet::from([1]);
+        let warrant =
+            mint_guest_asking(&root, holder.public_key(), &m, &items, &items, TTL, 0).unwrap();
+        let chain = std::slice::from_ref(&warrant);
+        let tool = item.target.tool().name();
+        // Cryptographic SSH validity is checked by the tools crate. Here the
+        // authorization layer must bind every byte of the request it receives.
+        let request = serde_json::json!({
+            "host_key": "aG9zdA==", "session_id": "c2Vzc2lvbg==",
+            "host_signature": "cHJvb2Y=", "data": "c2lnbiBpbg==", "flags": 0
+        });
+        let call = call_args_with(item, &request).unwrap();
+        let pop = warrant.sign(&holder, tool, &call).unwrap();
+        let ungated = mint_guest(&root, holder.public_key(), &m, &items, TTL, 0).unwrap();
+        let ungated_chain = std::slice::from_ref(&ungated);
+        let ungated_pop = ungated.sign(&holder, tool, &call).unwrap();
+        assert!(
+            session
+                .authorize(
+                    ungated_chain,
+                    &holder.public_key(),
+                    tool,
+                    &call,
+                    &ungated_pop
+                )
+                .is_ok()
+        );
+        let Denial::ApprovalNeeded(hash) = session
+            .authorize_approved(chain, &holder.public_key(), tool, &call, &pop, &[])
+            .unwrap_err()
+        else {
+            panic!("expected approval gate")
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let approval = approve(&root, hash, now, &request).unwrap();
+        let approvals = std::slice::from_ref(&approval);
+        assert!(
+            session
+                .authorize_approved(chain, &holder.public_key(), tool, &call, &pop, approvals)
+                .is_ok()
+        );
+        for field in ["host_key", "session_id", "host_signature", "data", "flags"] {
+            let mut changed = request.clone();
+            changed[field] = if field == "flags" {
+                serde_json::json!(2)
+            } else {
+                serde_json::json!("Y2hhbmdlZA==")
+            };
+            let other = call_args_with(item, &changed).unwrap();
+            // Isolate proof binding from the approval gate: a stale proof fails,
+            // while a fresh proof for these same arguments succeeds.
+            assert!(
+                session
+                    .authorize(
+                        ungated_chain,
+                        &holder.public_key(),
+                        tool,
+                        &other,
+                        &ungated_pop
+                    )
+                    .is_err(),
+                "proof did not bind {field}"
+            );
+            let fresh_ungated_pop = ungated.sign(&holder, tool, &other).unwrap();
+            assert!(
+                session
+                    .authorize(
+                        ungated_chain,
+                        &holder.public_key(),
+                        tool,
+                        &other,
+                        &fresh_ungated_pop
+                    )
+                    .is_ok(),
+                "fresh proof failed for {field}"
+            );
+            assert!(!approval_is_for(&approval, &changed), "{field}");
+            assert!(
+                session
+                    .authorize_approved(chain, &holder.public_key(), tool, &other, &pop, approvals)
+                    .is_err(),
+                "old proof accepted changed {field}"
+            );
+            let fresh_pop = warrant.sign(&holder, tool, &other).unwrap();
+            assert!(
+                session
+                    .authorize_approved(
+                        chain,
+                        &holder.public_key(),
+                        tool,
+                        &other,
+                        &fresh_pop,
+                        approvals
+                    )
+                    .is_err(),
+                "old approval accepted changed {field}"
+            );
+        }
     }
 }

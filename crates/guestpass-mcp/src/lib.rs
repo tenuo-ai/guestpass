@@ -196,6 +196,9 @@ impl GuestpassServer {
                     "upstream tools require guestpass connect or a remote connection".into(),
                 );
             }
+            Tool::SshSign => {
+                return Err("sign-ins come from `guestpass ssh-agent`, not from an agent".into());
+            }
             Tool::EnvInfo => {}
             Tool::ListDir | Tool::ReadFile | Tool::Stat => {
                 let path = args
@@ -429,6 +432,9 @@ fn describe(item: &Item) -> Value {
             out["argv"] = json!(argv);
             out["sudo"] = json!(sudo);
             out["timeout_s"] = json!(timeout_s);
+        }
+        Target::SignIn { hosts, .. } => {
+            out["hosts"] = json!(hosts.iter().map(|h| &h.alias).collect::<Vec<_>>());
         }
     }
     out
