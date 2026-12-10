@@ -12,11 +12,19 @@ guestpass preset new ops --from servers
 
 It asks for the SSH hosts (names from `~/.ssh/config`), then which commands to offer. For commands that name a service or container, it lists what is running on each server and you pick by number or name. It shows the tools the agent will get and saves the preset when you confirm.
 
-Start it:
+Start it, saying who may ask. For an agent on a box you paired with `guestpass pair` and `guestpass join`:
 
 ```sh
-guestpass expose --preset ops
+guestpass expose --preset ops --listen
 ```
+
+The agent asks for your laptop, and you approve on the dashboard. For an agent on this machine instead:
+
+```sh
+guestpass expose --preset ops --admit "$(guestpass identity 2>/dev/null)"
+```
+
+It prints a `guestpass connect` line; run it in another terminal to start Claude Code with these tools.
 
 Without a terminal, answer ahead:
 

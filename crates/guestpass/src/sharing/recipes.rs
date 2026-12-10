@@ -421,7 +421,11 @@ pub fn new_preset(home: &Path, cwd: &Path, args: NewArgs) -> Result<()> {
     match label {
         Some(label) => {
             let name = label.trim_start_matches('@');
-            eprintln!("\nSaved preset {label}. Start it with: guestpass expose --preset {name}");
+            // A preset says what is shared, not who may ask: that is said
+            // when it starts.
+            eprintln!(
+                "\nSaved preset {label}. Start it for an agent on a box you paired with `guestpass pair`:\n  guestpass expose --preset {name} --listen\nOr for an agent on this machine, then run the connect line it prints:\n  guestpass expose --preset {name} --admit \"$(guestpass identity 2>/dev/null)\""
+            );
         }
         None => eprintln!("Nothing saved."),
     }

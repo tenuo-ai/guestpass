@@ -694,6 +694,24 @@ enum AnswerPlace {
 }
 
 impl AnswerWhere {
+    /// Where a call that waits is answered, with the line to answer it.
+    fn call_waits(&self, what: &str, id: &str) -> String {
+        let place = match &self.place {
+            AnswerPlace::Dashboard(url) => {
+                format!("{what} waits for your approval on the dashboard, {url}")
+            }
+            AnswerPlace::ControlFile(path) => format!(
+                "{what} waits for your approval: guestpass owner --control-file {} approve-call {id}  (or deny-call). `status` shows its arguments",
+                crate::dev::demo::sh_quote(path)
+            ),
+        };
+        if self.telegram {
+            format!("{place}, or in Telegram.")
+        } else {
+            format!("{place}.")
+        }
+    }
+
     fn say(&self, id: &str, holder: &B64) -> String {
         let place = match &self.place {
             AnswerPlace::Dashboard(url) => format!("Answer it on the dashboard, {url}"),
@@ -1051,12 +1069,16 @@ pub(super) fn validate_command_isolation(tools: &guestpass_tools::RunContext) ->
             && tools.isolation.confines_writes()
             && tools.isolation.protects_later_code(),
         "command sharing requires credential protection and write confinement; use file-only sharing on this machine{}",
-        // One reason on Linux has a remedy, which is named with it.
-        apparmor::remedy(matches!(
-            tools.isolation,
-            guestpass_sandbox::Isolation::Seccomp { .. }
-        ))
-        .unwrap_or("")
+        // Two reasons on Linux have a remedy, which is named with it.
+        {
+            let without_namespaces = matches!(
+                tools.isolation,
+                guestpass_sandbox::Isolation::Seccomp { .. }
+            );
+            apparmor::container_remedy(without_namespaces)
+                .or_else(|| apparmor::remedy(without_namespaces))
+                .unwrap_or("")
+        }
     );
     // Said at the start: a guest would only see a refused command.
     let found = guestpass_sandbox::scan(&tools.project_root).map_err(anyhow::Error::msg)?;
@@ -1997,7 +2019,8 @@ async fn expose_session_once(
             })?,
         )?;
         eprintln!(
-            "Owner control descriptor written. Use guestpass owner --control-file PATH status."
+            "Owner control descriptor written. Use guestpass owner --control-file {} status.",
+            crate::dev::demo::sh_quote(path)
         );
         None
     } else {
@@ -2087,9 +2110,12 @@ async fn expose_session_once(
             eprintln!(
                 "Nothing is shared until you approve it {}. Ctrl-C ends the session.",
                 match &args.control_file {
-                    Some(_) => "with guestpass owner --control-file PATH answer",
-                    None if ask_here => "here or on the dashboard",
-                    None => "on the dashboard",
+                    Some(path) => format!(
+                        "with guestpass owner --control-file {} answer",
+                        crate::dev::demo::sh_quote(path)
+                    ),
+                    None if ask_here => "here or on the dashboard".into(),
+                    None => "on the dashboard".into(),
                 }
             );
         }
@@ -4420,6 +4446,28 @@ mod result_tests {
             plain
                 .say("ID", &guestpass_session::messages::B64("KEY".into()))
                 .ends_with("--control-file /tmp/ctl.json deny ID`, or in Telegram.")
+        );
+    }
+
+    #[test]
+    fn a_waiting_call_names_the_real_control_file() {
+        let file = super::AnswerWhere {
+            place: super::AnswerPlace::ControlFile("/home/me/.guestpass/control/ops.json".into()),
+            telegram: false,
+        };
+        let said = file.call_waits("A call of item 3", "ID");
+        assert_eq!(
+            said,
+            "A call of item 3 waits for your approval: guestpass owner --control-file /home/me/.guestpass/control/ops.json approve-call ID  (or deny-call). `status` shows its arguments."
+        );
+        assert!(!said.contains("PATH"));
+        let dashboard = super::AnswerWhere {
+            place: super::AnswerPlace::Dashboard("http://127.0.0.1:1/#t".into()),
+            telegram: true,
+        };
+        assert_eq!(
+            dashboard.call_waits("A call of item 1", "ID"),
+            "A call of item 1 waits for your approval on the dashboard, http://127.0.0.1:1/#t, or in Telegram."
         );
     }
 

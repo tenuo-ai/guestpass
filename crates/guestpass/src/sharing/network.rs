@@ -636,13 +636,20 @@ async fn dispatch(host: &Host, holder: &B64, request: Request) -> Result<Value> 
                                             false => c.to_string(),
                                         })
                                         .collect();
-                                    format!("An SSH sign-in ({said})")
+                                    // The server waits for the signature only
+                                    // as long as its LoginGraceTime.
+                                    format!(
+                                        "An SSH sign-in ({said}; answer within 2 minutes, or the server may close it)"
+                                    )
                                 })
                                 .unwrap_or_else(|| format!("A call of item {item}"));
-                            eprintln!(
-                                "{what} waits for your approval: guestpass owner --control-file PATH approve-call {}  (or deny-call). `status` shows its arguments.",
-                                waits.0
-                            );
+                            match host.answer_where.get() {
+                                Some(place) => eprintln!("{}", place.call_waits(&what, &waits.0)),
+                                None => eprintln!(
+                                    "{what} waits for your approval: guestpass owner approve-call {}  (or deny-call). `status` shows its arguments.",
+                                    waits.0
+                                ),
+                            }
                         }
                         return Err(Waits(waits.0.clone()).into());
                     }

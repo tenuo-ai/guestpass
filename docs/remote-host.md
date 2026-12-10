@@ -46,13 +46,15 @@ guestpass expose /app \
   -- pg_isready --version
 ```
 
+In a Docker container started with the default settings, a shared command is refused: start the container with `--security-opt seccomp=unconfined`, or leave out the command and share files only. See [Container and Ubuntu notes](#container-and-ubuntu-notes) below.
+
 What each flag does:
 
 - `/app` is the project or service root. All `--read`, `--read-dir` and `--list` paths stay inside it.
 - `--list .` lets your agent list file names up to three levels deep (names only; reading still requires `--read` or `--read-dir`).
 - `--read-dir logs` offers up to 50 non-secret files currently inside `/app/logs` (files whose names mark secrets are skipped). Repeat `--read FILE` for individual files, or add `--no-auto` to omit top-level config files.
 - `--env-info` offers OS, architecture and project tool versions.
-- `--admit YOUR_PUBLIC_KEY` admits only the holder of that key without a browser dashboard on the remote host.
+- `--admit YOUR_PUBLIC_KEY` admits only the holder of that key, so nobody needs to approve anything on the remote host.
 - `--allow-requests` lets your agent ask for one more file, folder listing or exact command while debugging; Guestpass prompts you in your agent's own window before adding it.
 - `-- pg_isready --version` checks the PostgreSQL client version with one exact offline command (use repeatable `--run-json '["cmd","arg"]'` to offer more than one command).
 - `--seconds 1800` sets a hard deadline (30 minutes; up to 24 hours).
