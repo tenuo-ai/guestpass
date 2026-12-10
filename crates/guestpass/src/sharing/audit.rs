@@ -2412,12 +2412,48 @@ pub(crate) fn render_report(report: &AuditReport, color: bool, show_next_steps: 
                 shell_quote(&format!("~/.guestpass/upstreams/{slug}.json"))
             );
         } else if has_ambient {
+            // Offered, not recommended: having kubectl or SSH set up says
+            // nothing about whether the owner wants an agent to use it.
+            let mut offers = Vec::new();
+            if amb.kube_active_context.is_some() {
+                offers.push((
+                    "check one Kubernetes deployment, read-only",
+                    "guestpass preset new k8s --from k8s-readonly",
+                ));
+            }
+            if amb.ssh_private_keys > 0 {
+                offers.push((
+                    "run named commands on your servers, with no shell",
+                    "guestpass preset new ops --from servers",
+                ));
+            }
+            if amb.postgres_config_present {
+                offers.push((
+                    "run read-only queries you approve one by one",
+                    "guestpass preset new db --from postgres-readonly",
+                ));
+            }
             let _ = writeln!(out);
-            let _ = writeln!(out, "{b}Next step:{x}");
-            let _ = writeln!(
-                out,
-                "  See all built-in recipes (`guestpass recipe list`), or try a local sandboxed session in 30s (`guestpass demo`)."
-            );
+            if offers.is_empty() {
+                let _ = writeln!(out, "{b}Next step:{x}");
+                let _ = writeln!(
+                    out,
+                    "  See all built-in recipes (`guestpass recipe list`), or try a local sandboxed session in 30s (`guestpass demo`)."
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "{b}Next step{x}, only if you want an agent to do one of these:"
+                );
+                for (what, command) in offers {
+                    let _ = writeln!(out, "  To let an agent {what}:");
+                    let _ = writeln!(out, "     {command}");
+                }
+                let _ = writeln!(
+                    out,
+                    "  None of these? `guestpass demo` shows a session on a sample project, and `guestpass recipe list` shows every recipe."
+                );
+            }
         }
     }
 
@@ -2611,6 +2647,55 @@ http_headers = { Authorization = "Bearer tok_123" }
         let text = render_report(&only_gcp, false, true);
         assert!(
             !text.contains("share cleanly") && text.contains("GCP:"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn next_steps_offer_only_the_recipes_that_fit_and_ask_first() {
+        let mut report = AuditReport {
+            scanned_configs: vec![],
+            servers: vec![],
+            scoped_via_guestpass: 0,
+            ambient_host: AmbientHostAudit {
+                kube_active_context: Some("gke_p_z_c".into()),
+                ..Default::default()
+            },
+            host_credential_paths: vec![],
+            summary: AuditSummary {
+                total_servers: 0,
+                stdio_servers: 0,
+                probed_servers: 0,
+                total_tools: 0,
+                mutating_tools: 0,
+                plaintext_credentials: 0,
+                broad_paths: 0,
+                ambient_shell_key_names: 0,
+            },
+        };
+        let text = render_report(&report, false, true);
+        let steps = &text[text.find("Next step").unwrap_or(0)..];
+        assert!(
+            steps.starts_with("Next step, only if you want an agent")
+                && steps.contains("guestpass preset new k8s --from k8s-readonly")
+                && !steps.contains("--from servers")
+                && steps.contains("guestpass demo"),
+            "{text}"
+        );
+        // Without a cluster, no Kubernetes step.
+        report.ambient_host.kube_active_context = None;
+        report.ambient_host.ssh_private_keys = 2;
+        let text = render_report(&report, false, true);
+        assert!(
+            !text.contains("k8s-readonly") && text.contains("--from servers"),
+            "{text}"
+        );
+        // Only credentials with no recipe: the general step.
+        report.ambient_host.ssh_private_keys = 0;
+        report.ambient_host.aws_profiles = 1;
+        let text = render_report(&report, false, true);
+        assert!(
+            text.contains("guestpass recipe list") && !text.contains("only if you want"),
             "{text}"
         );
     }
