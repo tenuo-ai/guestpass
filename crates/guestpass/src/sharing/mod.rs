@@ -1,5 +1,6 @@
 //! Multi-user sharing commands. The original GitHub `share` flow stays intact.
 pub mod apparmor;
+pub mod audit;
 mod client;
 pub mod control;
 pub mod demo;
@@ -22,6 +23,7 @@ pub mod ssh_agent;
 pub mod standby;
 pub mod support;
 pub mod systemd;
+pub mod tap;
 pub mod telegram;
 pub mod trust;
 mod upstream;

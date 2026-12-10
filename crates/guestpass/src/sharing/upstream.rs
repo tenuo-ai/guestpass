@@ -26,6 +26,7 @@ struct Config {
 #[serde(deny_unknown_fields)]
 struct ServerConfig {
     command: Option<String>,
+    cwd: Option<std::path::PathBuf>,
     #[serde(default)]
     args: Vec<String>,
     #[serde(default)]
@@ -268,12 +269,16 @@ impl Connection {
                     .args(&config.args)
                     .envs(&config.env)
                     .kill_on_drop(true);
+                if let Some(cwd) = &config.cwd {
+                    ensure!(cwd.is_absolute(), "upstream cwd must be absolute");
+                    child.current_dir(cwd);
+                }
                 ().serve(TokioChildProcess::new(child)?).await?
             }
             (None, Some(url)) => {
                 ensure!(
-                    config.env.is_empty() && config.args.is_empty(),
-                    "env and args only apply to stdio upstreams"
+                    config.env.is_empty() && config.args.is_empty() && config.cwd.is_none(),
+                    "env, args, and cwd only apply to stdio upstreams"
                 );
                 validate_url(url)?;
                 let mut transport = StreamableHttpClientTransportConfig::with_uri(url.clone());
@@ -648,7 +653,7 @@ for line in sys.stdin:
  print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':result}),flush=True)
 "#).unwrap();
         let config = dir.path().join("mcp.json");
-        std::fs::write(&config,serde_json::to_vec(&json!({"mcpServers":{"test":{"command":"/usr/bin/python3","args":[script],"fixed":{"lookup":{"tenant":"acme"}}}}})).unwrap()).unwrap();
+        std::fs::write(&config,serde_json::to_vec(&json!({"mcpServers":{"test":{"command":"/usr/bin/python3","args":["upstream.py"],"cwd":dir.path(),"fixed":{"lookup":{"tenant":"acme"}}}}})).unwrap()).unwrap();
         let (upstreams, targets) = Upstreams::load(&config).await.unwrap();
         assert_eq!(targets.len(), 1);
         assert!(

@@ -142,6 +142,18 @@ enum Command {
     /// List built-in recipes: starting points for a preset, such as
     /// checking and fixing your servers. Make one with `guestpass preset new NAME --from ID`.
     Recipe(sharing::recipes::RecipeCmd),
+    /// Scan local MCP client configs and show exposed mutating tools and plaintext credentials.
+    ///
+    /// Inspects Claude Code, Claude Desktop, Cursor, Windsurf, and project `.mcp.json`
+    /// without printing secret values, and probes owner-configured stdio MCP servers
+    /// to show what is reachable without approval.
+    Audit(sharing::audit::Audit),
+    /// Watch a stdio MCP server's live tool calls and generate a least-privilege config.
+    ///
+    /// Forwards all JSON-RPC traffic unchanged without blocking calls, logs each call
+    /// with latency, mutating status, and secret-pattern flags to stderr, and prints or
+    /// writes a `--upstreams` JSON allowlist containing only the tools actually called.
+    Tap(sharing::tap::Tap),
     /// Try both sides of a session on a sample project. Nothing is sent.
     ///
     /// Makes a small project whose build fails and opens the dashboard.
@@ -407,6 +419,8 @@ async fn cli_main() -> ExitCode {
         Some(Command::Join(args)) => sharing::pair::run_join(args).await,
         Some(Command::Preset(args)) => sharing::presets::run(args),
         Some(Command::Recipe(args)) => sharing::recipes::run(args),
+        Some(Command::Audit(args)) => sharing::audit::run(args).await,
+        Some(Command::Tap(args)) => sharing::tap::run(args).await,
         Some(Command::Identity(args)) => sharing::identity(args),
         Some(Command::Request(args)) => sharing::request(args).await,
         Some(Command::Standby(args)) => sharing::standby::run(args).await,
