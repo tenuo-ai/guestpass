@@ -18,13 +18,13 @@ Start it, saying who may ask. For an agent on a box you paired with `guestpass p
 guestpass expose --preset ops --listen
 ```
 
-The agent asks for your laptop, and you approve on the dashboard. For an agent on this machine instead:
+The agent asks for your laptop, and your terminal prints how to approve it: with `guestpass owner`, on the dashboard, or in Telegram, depending on how the preset was saved. For an agent on this machine instead:
 
 ```sh
 guestpass expose --preset ops --admit "$(guestpass identity 2>/dev/null)"
 ```
 
-It prints a `guestpass connect` line; run it in another terminal to start Claude Code with these tools.
+It prints a `guestpass connect` line. Run it in another terminal, adding `--identity ~/.guestpass/ci.key --claude` if the line has no `--identity`, to start Claude Code with these tools.
 
 Without a terminal, answer ahead:
 

@@ -424,7 +424,7 @@ pub fn new_preset(home: &Path, cwd: &Path, args: NewArgs) -> Result<()> {
             // A preset says what is shared, not who may ask: that is said
             // when it starts.
             eprintln!(
-                "\nSaved preset {label}. Start it for an agent on a box you paired with `guestpass pair`:\n  guestpass expose --preset {name} --listen\nOr for an agent on this machine, then run the connect line it prints:\n  guestpass expose --preset {name} --admit \"$(guestpass identity 2>/dev/null)\""
+                "\nSaved preset {label}. Start it for an agent on a box you paired with `guestpass pair`:\n  guestpass expose --preset {name} --listen\nOr for an agent on this machine:\n  guestpass expose --preset {name} --admit \"$(guestpass identity 2>/dev/null)\"\nthen, in another terminal, the connect line it prints, with --identity ~/.guestpass/ci.key --claude if the line has no --identity."
             );
         }
         None => eprintln!("Nothing saved."),

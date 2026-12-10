@@ -696,19 +696,21 @@ enum AnswerPlace {
 impl AnswerWhere {
     /// Where a call that waits is answered, with the line to answer it.
     fn call_waits(&self, what: &str, id: &str) -> String {
-        let place = match &self.place {
-            AnswerPlace::Dashboard(url) => {
-                format!("{what} waits for your approval on the dashboard, {url}")
+        match &self.place {
+            // The dashboard does not answer calls that wait: without a
+            // control file, Telegram is where they are answered.
+            AnswerPlace::Dashboard(_) => format!("{what} waits for your approval in Telegram."),
+            AnswerPlace::ControlFile(path) => {
+                let line = format!(
+                    "{what} waits for your approval: guestpass owner --control-file {} approve-call {id}  (or deny-call). `status` shows its arguments",
+                    crate::dev::demo::sh_quote(path)
+                );
+                if self.telegram {
+                    format!("{line}, or answer in Telegram.")
+                } else {
+                    format!("{line}.")
+                }
             }
-            AnswerPlace::ControlFile(path) => format!(
-                "{what} waits for your approval: guestpass owner --control-file {} approve-call {id}  (or deny-call). `status` shows its arguments",
-                crate::dev::demo::sh_quote(path)
-            ),
-        };
-        if self.telegram {
-            format!("{place}, or in Telegram.")
-        } else {
-            format!("{place}.")
         }
     }
 
@@ -4467,7 +4469,7 @@ mod result_tests {
         };
         assert_eq!(
             dashboard.call_waits("A call of item 1", "ID"),
-            "A call of item 1 waits for your approval on the dashboard, http://127.0.0.1:1/#t, or in Telegram."
+            "A call of item 1 waits for your approval in Telegram."
         );
     }
 
