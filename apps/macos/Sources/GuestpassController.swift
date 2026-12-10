@@ -586,6 +586,7 @@ final class GuestpassController: ObservableObject {
     /// Zero-copy-paste pairing for a running local Docker container:
     /// opens a direct pairing channel and executes `guestpass join` inside the container.
     func pairDockerContainer(_ container: LocalDockerContainer) {
+        guard !isWaitingToPair else { return }
         stopPairProcessSync()
         guard binaryPath != nil else {
             pairState = .error("guestpass CLI binary not found")
@@ -605,6 +606,7 @@ final class GuestpassController: ObservableObject {
     }
 
     func stopSessionAndPairDockerContainer(_ container: LocalDockerContainer) {
+        guard !isWaitingToPair else { return }
         guard binaryPath != nil else {
             pairState = .error("guestpass CLI binary not found")
             return
@@ -662,10 +664,15 @@ final class GuestpassController: ObservableObject {
                 guard let self, self.pairGeneration == gen, self.dockerJoinProcess === finished else { return }
                 self.dockerJoinProcess = nil
                 self.dockerJoinInput = nil
-                self.dockerContainer = nil
-                self.pairState = finished.terminationStatus == 0
-                    ? .paired(guestName: containerName)
-                    : .error(Self.formatDockerJoinError(containerName: containerName, output: self.dockerJoinOutput))
+                if finished.terminationStatus == 0 {
+                    self.dockerContainer = nil
+                    self.pairState = .paired(guestName: containerName)
+                } else {
+                    let message = Self.formatDockerJoinError(containerName: containerName, output: self.dockerJoinOutput)
+                    // Invalidate queued host output before removing Docker's code gate.
+                    self.stopPairProcessSync()
+                    self.pairState = .error(message)
+                }
             }
         }
         do { try proc.run(); dockerJoinProcess = proc }

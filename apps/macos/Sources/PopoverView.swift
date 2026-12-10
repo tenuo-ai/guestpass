@@ -1232,6 +1232,7 @@ struct PopoverView: View {
                         .font(.system(size: 11.5, weight: .medium))
                         .buttonStyle(.bordered)
                         .controlSize(.mini)
+                        .disabled(controller.isWaitingToPair)
                     }
                     .padding(.horizontal, 9)
                     .padding(.vertical, 6)
