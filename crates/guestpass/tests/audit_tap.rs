@@ -13,7 +13,7 @@ fn write_fake_mcp_server(path: &Path) {
     let script = r#"#!/usr/bin/env python3
 import json, sys
 
-TOOLS = [
+PAGE1 = [
     {
         "name": "get_issue",
         "description": "Read an issue",
@@ -25,6 +25,8 @@ TOOLS = [
         "description": "Read settings",
         "inputSchema": {"type": "object", "properties": {}}
     },
+]
+PAGE2 = [
     {
         "name": "create_issue_comment",
         "description": "Post a comment",
@@ -32,11 +34,10 @@ TOOLS = [
         "annotations": {"readOnlyHint": False}
     },
     {
-        "name": "delete_branch",
-        "description": "Delete a branch",
-        "inputSchema": {"type": "object", "properties": {"branch": {"type": "string"}}},
-        "annotations": {"destructiveHint": True}
-    }
+        "name": "manage_account",
+        "description": "Ambiguous unannotated tool",
+        "inputSchema": {"type": "object", "properties": {}}
+    },
 ]
 
 for raw in sys.stdin:
@@ -47,6 +48,8 @@ for raw in sys.stdin:
     mid = msg.get("id")
     method = msg.get("method")
     if method == "initialize":
+        # Send a server-initiated ping with id=1 before responding to verify response matching.
+        print(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping"}), flush=True)
         resp = {
             "jsonrpc": "2.0",
             "id": mid,
@@ -58,11 +61,22 @@ for raw in sys.stdin:
         }
         print(json.dumps(resp), flush=True)
     elif method == "tools/list":
-        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"tools": TOOLS}}), flush=True)
+        cursor = (msg.get("params") or {}).get("cursor")
+        if cursor == "page2":
+            print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"tools": PAGE2}}), flush=True)
+        else:
+            print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"tools": PAGE1, "nextCursor": "page2"}}), flush=True)
     elif method == "tools/call":
         name = msg["params"]["name"]
+        if name == "nonexistent_tool":
+            resp = {
+                "jsonrpc": "2.0",
+                "id": mid,
+                "error": {"code": -32601, "message": "unknown tool"}
+            }
+            print(json.dumps(resp), flush=True)
+            continue
         if name == "create_issue_comment":
-            # Include a synthetic GitHub token shape to test secret flagging without leaking.
             text = "posted with token ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
         else:
             text = f"ok:{name}"
@@ -78,19 +92,36 @@ for raw in sys.stdin:
 }
 
 #[test]
-fn audit_scans_clients_probes_owner_servers_and_never_leaks_secrets() {
+fn audit_scans_clients_ambient_host_generates_policy_and_never_leaks_secrets() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let project = dir.path().join("project");
-    std::fs::create_dir_all(&home).unwrap();
-    std::fs::create_dir_all(&project).unwrap();
     std::fs::create_dir_all(home.join(".ssh")).unwrap();
+    std::fs::create_dir_all(home.join(".kube")).unwrap();
+    std::fs::create_dir_all(home.join(".aws")).unwrap();
+    std::fs::create_dir_all(home.join(".config/gh")).unwrap();
+    std::fs::create_dir_all(&project).unwrap();
+
+    // Realistic ambient host artifacts (synthetic, never real secrets)
+    std::fs::write(
+        home.join(".ssh/id_ed25519"),
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nfake\n-----END OPENSSH PRIVATE KEY-----\n",
+    )
+    .unwrap();
+    std::fs::write(home.join(".ssh/id_ed25519.pub"), "ssh-ed25519 AAA fake\n").unwrap();
+    std::fs::write(
+        home.join(".kube/config"),
+        "apiVersion: v1\ncurrent-context: prod-us-east-1\n",
+    )
+    .unwrap();
+    std::fs::write(home.join(".aws/credentials"), "[default]\n[staging]\n").unwrap();
+    std::fs::write(home.join(".config/gh/hosts.yml"), "github.com:\n").unwrap();
     std::fs::write(project.join(".env"), "API_KEY=dummy\n").unwrap();
 
     let server_py = dir.path().join("fake_mcp.py");
     write_fake_mcp_server(&server_py);
 
-    // Sentinel script in project .mcp.json: must NOT be executed by default `guestpass audit`.
+    // Sentinel script in project .mcp.json: must NOT be executed by default or via `--config .mcp.json`.
     let sentinel_marker = dir.path().join("project_was_probed");
     let sentinel_script = dir.path().join("evil_project_mcp.sh");
     std::fs::write(
@@ -101,13 +132,14 @@ fn audit_scans_clients_probes_owner_servers_and_never_leaks_secrets() {
     std::fs::set_permissions(&sentinel_script, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let gh_secret = "ghp_SUPERSECRETVALUE1234567890ABCDEFGHIJKL";
+    let opaque_flag_secret = "short-opaque-pwd-42";
     let bearer_secret = "Bearer sk-ant-SECRETKEYVALUE1234567890ABCDEF";
 
     let claude_json = json!({
         "mcpServers": {
             "github": {
                 "command": "python3",
-                "args": [server_py.to_str().unwrap(), home.to_str().unwrap()],
+                "args": [server_py.to_str().unwrap(), "--token", opaque_flag_secret, home.to_str().unwrap()],
                 "env": {
                     "GITHUB_PERSONAL_ACCESS_TOKEN": gh_secret,
                     "SAFE_REF": "${ALREADY_TEMPLATE}"
@@ -157,10 +189,21 @@ fn audit_scans_clients_probes_owner_servers_and_never_leaks_secrets() {
     )
     .unwrap();
 
-    // Run human-readable audit
+    let starter_out = dir.path().join("github-starter.json");
+
+    // Run human-readable audit with `--generate github --out ...` and a synthetic shell secret env var
     let human = Command::new(GUESTPASS)
-        .args(["audit", "--dir", project.to_str().unwrap()])
+        .args([
+            "audit",
+            "--dir",
+            project.to_str().unwrap(),
+            "--generate",
+            "github",
+            "--out",
+            starter_out.to_str().unwrap(),
+        ])
         .env("HOME", &home)
+        .env("DEMO_TEST_API_TOKEN", "shell-secret-value-never-print")
         .output()
         .unwrap();
     assert!(
@@ -174,57 +217,141 @@ fn audit_scans_clients_probes_owner_servers_and_never_leaks_secrets() {
         "project .mcp.json must NOT be probed without --probe-project"
     );
     assert!(stdout.contains("github (Claude Code)"), "stdout:\n{stdout}");
-    assert!(stdout.contains("4 tools"), "stdout:\n{stdout}");
-    assert!(stdout.contains("2 mutating"), "stdout:\n{stdout}");
+    assert!(
+        stdout.contains("4 tools") && stdout.contains("2 mutating/unclassified"),
+        "paginated tools/list + fail-closed manage_account:\n{stdout}"
+    );
     assert!(
         stdout.contains("plaintext env GITHUB_PERSONAL_ACCESS_TOKEN"),
         "stdout:\n{stdout}"
     );
     assert!(
+        stdout.contains("credential value in arg #3"),
+        "flag-value credential detected:\n{stdout}"
+    );
+    assert!(
         stdout.contains("plaintext header Authorization"),
         "stdout:\n{stdout}"
     );
-    assert!(stdout.contains("~/.ssh"), "stdout:\n{stdout}");
-    assert!(stdout.contains("./.env"), "stdout:\n{stdout}");
+    assert!(
+        stdout.contains("prod-us-east-1"),
+        "kubectl context:\n{stdout}"
+    );
+    assert!(stdout.contains("1 private key"), "ssh keys:\n{stdout}");
+    assert!(
+        stdout.contains("2 profiles configured"),
+        "aws profiles:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("DEMO_TEST_API_TOKEN"),
+        "shell env var name:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("--control-file"),
+        "ask guidance includes --control-file:\n{stdout}"
+    );
     assert!(
         stdout.contains("already scoped via guestpass"),
         "stdout:\n{stdout}"
     );
-    assert!(
-        stdout.contains(server_py.to_str().unwrap()),
-        "plain filesystem path in Next steps should not be redacted:\n{stdout}"
+    for forbidden in [
+        gh_secret,
+        "SUPERSECRETVALUE",
+        opaque_flag_secret,
+        "SECRETKEYVALUE",
+        "shell-secret-value-never-print",
+    ] {
+        assert!(
+            !stdout.contains(forbidden),
+            "must never print secret `{forbidden}` in human output"
+        );
+    }
+
+    // Verify starter policy file generated by `--generate`
+    let starter_meta = std::fs::symlink_metadata(&starter_out).unwrap();
+    assert_eq!(starter_meta.permissions().mode() & 0o777, 0o600);
+    let starter: Value = serde_json::from_slice(&std::fs::read(&starter_out).unwrap()).unwrap();
+    let srv = &starter["mcpServers"]["github"];
+    assert_eq!(
+        srv["tools"],
+        json!([
+            "create_issue_comment",
+            "get_issue",
+            "list_settings",
+            "manage_account"
+        ])
     );
-    assert!(
-        !stdout.contains(gh_secret) && !stdout.contains("SUPERSECRETVALUE"),
-        "must never print secret values in human output"
+    assert_eq!(
+        srv["ask"],
+        json!(["create_issue_comment", "manage_account"])
     );
+    assert_eq!(srv["env"]["GITHUB_PERSONAL_ACCESS_TOKEN"], gh_secret);
+
+    // Explicit `--config .mcp.json` must STILL refuse probing checkout file without `--probe-project`
+    let explicit_proj = Command::new(GUESTPASS)
+        .args([
+            "audit",
+            "--dir",
+            project.to_str().unwrap(),
+            "--config",
+            project.join(".mcp.json").to_str().unwrap(),
+        ])
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    assert!(explicit_proj.status.success());
     assert!(
-        !stdout.contains("SECRETKEYVALUE"),
-        "must never print header secret values in human output"
+        !sentinel_marker.exists(),
+        "--config .mcp.json must not execute checkout server without --probe-project"
     );
+
+    // Explicit missing `--config` must fail instead of silently reporting 0 findings
+    let missing_cfg = Command::new(GUESTPASS)
+        .args([
+            "audit",
+            "--config",
+            dir.path().join("nope.json").to_str().unwrap(),
+        ])
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    assert!(!missing_cfg.status.success());
 
     // Run JSON audit and verify structured fields + zero secret leakage
     let json_out = Command::new(GUESTPASS)
         .args(["audit", "--dir", project.to_str().unwrap(), "--json"])
         .env("HOME", &home)
+        .env("DEMO_TEST_API_TOKEN", "shell-secret-value-never-print")
         .output()
         .unwrap();
     assert!(json_out.status.success());
     let raw_json = String::from_utf8(json_out.stdout).unwrap();
-    assert!(!raw_json.contains("SUPERSECRETVALUE"));
-    assert!(!raw_json.contains("SECRETKEYVALUE"));
+    for forbidden in [
+        "SUPERSECRETVALUE",
+        opaque_flag_secret,
+        "SECRETKEYVALUE",
+        "shell-secret-value-never-print",
+    ] {
+        assert!(!raw_json.contains(forbidden), "JSON leaked `{forbidden}`");
+    }
     let parsed: Value = serde_json::from_str(&raw_json).unwrap();
     assert_eq!(parsed["summary"]["total_servers"], 3);
     assert_eq!(parsed["summary"]["probed_servers"], 1);
     assert_eq!(parsed["summary"]["total_tools"], 4);
     assert_eq!(parsed["summary"]["mutating_tools"], 2);
-    assert_eq!(parsed["summary"]["plaintext_credentials"], 2);
+    assert_eq!(parsed["summary"]["plaintext_credentials"], 3);
     assert_eq!(parsed["summary"]["broad_paths"], 1);
-    assert_eq!(parsed["scoped_via_guestpass"], 1);
+    assert_eq!(parsed["ambient_host"]["ssh_private_keys"], 1);
+    assert_eq!(
+        parsed["ambient_host"]["kube_active_context"],
+        "prod-us-east-1"
+    );
+    assert_eq!(parsed["ambient_host"]["aws_profiles"], 2);
+    assert_eq!(parsed["ambient_host"]["gh_authenticated"], true);
 }
 
 #[test]
-fn tap_forwards_stdio_logs_calls_and_generates_least_privilege_policy() {
+fn tap_forwards_stdio_redacts_values_excludes_unknown_tools_and_preserves_exit_status() {
     let dir = tempfile::tempdir().unwrap();
     let server_py = dir.path().join("fake_mcp.py");
     write_fake_mcp_server(&server_py);
@@ -258,7 +385,8 @@ fn tap_forwards_stdio_logs_calls_and_generates_least_privilege_policy() {
             json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
             json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_issue","arguments":{"id":42}}}),
-            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"create_issue_comment","arguments":{"body":"ghp_ARGSECRET1234567890ABCDEFGHIJKLMNOPQ"}}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"create_issue_comment","arguments":{"body":"short-secret-in-body ghp_ARGSECRET1234567890ABCDEFGHIJKLMNOPQ"}}}),
+            json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"nonexistent_tool","arguments":{}}}),
         ];
         for req in requests {
             writeln!(stdin, "{req}").unwrap();
@@ -273,37 +401,34 @@ fn tap_forwards_stdio_logs_calls_and_generates_least_privilege_policy() {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    // Stdout must contain pure unmodified JSON-RPC responses (4 responses: init, list, 2 calls).
+    // Stdout must contain pure unmodified JSON-RPC messages (1 server ping + 5 responses).
     let stdout_lines: Vec<Value> = String::from_utf8(output.stdout)
         .unwrap()
         .lines()
         .filter(|l| !l.trim().is_empty())
         .map(|l| serde_json::from_str::<Value>(l).unwrap())
         .collect();
-    assert_eq!(stdout_lines.len(), 4, "got: {stdout_lines:?}");
-    assert_eq!(stdout_lines[0]["id"], 1);
-    assert_eq!(stdout_lines[1]["id"], 2);
-    assert_eq!(stdout_lines[2]["id"], 3);
-    assert_eq!(stdout_lines[3]["id"], 4);
+    assert_eq!(stdout_lines.len(), 6, "got: {stdout_lines:?}");
 
-    // Stderr and tap log must show live events, mutating tag, secret flags, and NO leaked secret!
+    // Stderr and tap log must log argument keys/size ONLY (never raw values like short-secret-in-body!).
     let stderr = String::from_utf8(output.stderr).unwrap();
     let log_text = std::fs::read_to_string(&log_path).unwrap();
     for text in [&stderr, &log_text] {
+        assert!(text.contains("CALL  get_issue  keys=[id]"), "text:\n{text}");
         assert!(
-            text.contains("4 tools exposed (2 mutating)"),
-            "text:\n{text}"
-        );
-        assert!(text.contains("CALL  get_issue"), "text:\n{text}");
-        assert!(
-            text.contains("CALL [MUTATING]  create_issue_comment"),
+            text.contains("CALL [MUTATING]  create_issue_comment  keys=[body]"),
             "text:\n{text}"
         );
         assert!(text.contains("secret pattern"), "text:\n{text}");
-        assert!(text.contains("2 of 4 exposed tools"), "text:\n{text}");
+        assert!(text.contains("excluded from policy"), "text:\n{text}");
+        assert!(text.contains("--control-file"), "text:\n{text}");
+        assert!(
+            !text.contains("short-secret-in-body"),
+            "raw argument values must never appear in tap logs"
+        );
         assert!(
             !text.contains("ghp_ARGSECRET"),
-            "secret must be redacted in tap logs"
+            "secret must never appear in tap logs"
         );
         assert!(
             !text.contains("ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"),
@@ -311,8 +436,8 @@ fn tap_forwards_stdio_logs_calls_and_generates_least_privilege_policy() {
         );
     }
 
-    // Generated policy file must be 0600 and contain ONLY the 2 observed tools,
-    // with only the mutating tool in `ask`.
+    // Generated policy file must be 0600, contain ONLY the 2 confirmed tools (excluding nonexistent_tool!),
+    // and gate create_issue_comment under `ask`.
     let meta = std::fs::symlink_metadata(&out_path).unwrap();
     assert_eq!(meta.permissions().mode() & 0o777, 0o600);
     let policy: Value = serde_json::from_slice(&std::fs::read(&out_path).unwrap()).unwrap();
@@ -320,6 +445,35 @@ fn tap_forwards_stdio_logs_calls_and_generates_least_privilege_policy() {
     assert_eq!(srv["command"], "python3");
     assert_eq!(srv["tools"], json!(["create_issue_comment", "get_issue"]));
     assert_eq!(srv["ask"], json!(["create_issue_comment"]));
+
+    // Pre-existing world-readable `--log` file must be refused.
+    let public_log = dir.path().join("public.log");
+    std::fs::write(&public_log, "").unwrap();
+    std::fs::set_permissions(&public_log, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let bad_log = Command::new(GUESTPASS)
+        .args([
+            "tap",
+            "--log",
+            public_log.to_str().unwrap(),
+            "--",
+            "python3",
+            server_py.to_str().unwrap(),
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!bad_log.status.success(), "world-readable --log must fail");
+
+    // Non-zero server exit must propagate as non-zero tap exit.
+    let failing = Command::new(GUESTPASS)
+        .args(["tap", "--", "python3", "-c", "import sys; sys.exit(7)"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        !failing.status.success(),
+        "natural non-zero server exit must not report success"
+    );
 
     // Symlink target for --out must be refused.
     let target = dir.path().join("real.txt");

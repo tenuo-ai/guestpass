@@ -1,26 +1,30 @@
-//! Local MCP blast-radius audit (`guestpass audit`).
+//! Local MCP and ambient host blast-radius audit (`guestpass audit`).
 //!
 //! Scans local MCP client configurations (Claude Code, Claude Desktop, Cursor,
-//! Windsurf, and project `.mcp.json`), flags plaintext credentials and broad
-//! filesystem paths without ever printing secret values, optionally probes
-//! owner-configured stdio MCP servers for their exposed tools, and reports
-//! mutating tools reachable without approval.
+//! Windsurf, and project `.mcp.json`), inspects ambient host credential exposure
+//! (shell secret env var names, SSH private key count, active kubectl context,
+//! AWS profiles, GitHub CLI auth, and local credential files) without ever
+//! printing secret values, probes owner-configured stdio MCP servers for their
+//! exposed tools, and optionally generates a private `0600` starter `--upstreams`
+//! config gating mutating and unclassified tools behind per-call approval.
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::Semaphore;
 
 const MAX_CONFIG_BYTES: u64 = 512 * 1024;
 const MAX_PROBE_BYTES: usize = 1024 * 1024;
+const MAX_PROBE_PAGES: usize = 20;
 const PROBE_CONCURRENCY: usize = 4;
 
 #[derive(Args, Clone, Debug)]
@@ -28,7 +32,7 @@ pub struct Audit {
     /// Scan one or more specific MCP config files instead of default client locations.
     #[arg(long = "config", value_name = "PATH")]
     pub configs: Vec<PathBuf>,
-    /// Project directory whose `.mcp.json` should also be checked.
+    /// Project directory whose `.mcp.json` and `.env` should also be checked.
     #[arg(long = "dir", value_name = "PATH", default_value = ".")]
     pub dir: PathBuf,
     /// Static config scan only; do not spawn stdio MCP servers to list tools.
@@ -41,6 +45,14 @@ pub struct Audit {
     /// Maximum seconds to wait when probing each stdio MCP server.
     #[arg(long = "probe-timeout", value_name = "SECONDS", default_value_t = 6)]
     pub probe_timeout: u64,
+    /// Generate a private (`chmod 600`) starter `--upstreams` JSON for the named
+    /// audited MCP server, gating all mutating and unclassified tools under `"ask"`.
+    /// Requires `--out`.
+    #[arg(long = "generate", value_name = "SERVER", requires = "out")]
+    pub generate: Option<String>,
+    /// Output path for `--generate` (`chmod 600`, refusing symlinks).
+    #[arg(long = "out", value_name = "PATH", requires = "generate")]
+    pub out: Option<PathBuf>,
     /// Print the audit report as JSON on stdout.
     #[arg(long)]
     pub json: bool,
@@ -51,8 +63,20 @@ pub struct AuditReport {
     pub scanned_configs: Vec<String>,
     pub servers: Vec<ServerAudit>,
     pub scoped_via_guestpass: usize,
+    pub ambient_host: AmbientHostAudit,
     pub host_credential_paths: Vec<String>,
     pub summary: AuditSummary,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct AmbientHostAudit {
+    pub shell_secret_env_vars: Vec<String>,
+    pub ssh_private_keys: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kube_active_context: Option<String>,
+    pub aws_profiles: usize,
+    pub gh_authenticated: bool,
+    pub other_credential_files: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -63,6 +87,7 @@ pub struct AuditSummary {
     pub mutating_tools: usize,
     pub plaintext_credentials: usize,
     pub broad_paths: usize,
+    pub ambient_shell_secrets: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -71,6 +96,7 @@ pub struct ServerAudit {
     pub source: String,
     pub config_path: String,
     pub transport: String,
+    pub owner_controlled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -81,6 +107,8 @@ pub struct ServerAudit {
     pub readonly_tools: Vec<String>,
     pub credential_findings: Vec<String>,
     pub broad_path_findings: Vec<String>,
+    #[serde(skip)]
+    raw_server: Option<DiscoveredServer>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -97,6 +125,7 @@ struct DiscoveredServer {
     source: String,
     config_path: PathBuf,
     owner_controlled: bool,
+    launch_dir: Option<PathBuf>,
     command: Option<String>,
     args: Vec<String>,
     env: BTreeMap<String, String>,
@@ -107,7 +136,7 @@ struct DiscoveredServer {
 #[derive(Debug, Clone)]
 pub(super) struct ProbedTool {
     pub name: String,
-    pub mutating: bool,
+    pub confident_readonly: bool,
 }
 
 pub async fn run(args: Audit) -> Result<()> {
@@ -120,12 +149,158 @@ pub async fn run(args: Audit) -> Result<()> {
             .join(&args.dir)
     };
     let report = run_audit(&args, &home, &cwd).await?;
+
+    if let (Some(target_name), Some(out_path)) = (&args.generate, &args.out) {
+        let written = generate_starter_policy(&report, target_name, out_path, args.probe_project)?;
+        if args.json {
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        } else {
+            let color = use_color(std::io::stdout().is_terminal());
+            print!("{}", render_report(&report, color));
+            println!();
+            println!(
+                "Wrote starter least-privilege config for `{}` to {} ({} tool{}, {} gated under \"ask\").",
+                written.server_name,
+                out_path.display(),
+                written.total_tools,
+                if written.total_tools == 1 { "" } else { "s" },
+                written.ask_tools,
+            );
+            let quoted_out = shell_quote(&out_path.to_string_lossy());
+            if written.ask_tools > 0 {
+                println!(
+                    "Use with: guestpass expose . --no-auto --upstreams {quoted_out} --listen --control-file /tmp/guestpass-ctl.json"
+                );
+                println!(
+                    "          (or pass --telegram instead of --control-file to approve calls on your phone)"
+                );
+            } else {
+                println!(
+                    "Use with: guestpass expose . --no-auto --upstreams {quoted_out} --listen"
+                );
+            }
+        }
+        return Ok(());
+    }
+
     if args.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
-        print!("{}", render_report(&report, &home));
+        let color = use_color(std::io::stdout().is_terminal());
+        print!("{}", render_report(&report, color));
     }
     Ok(())
+}
+
+struct GeneratedStarterSummary {
+    server_name: String,
+    total_tools: usize,
+    ask_tools: usize,
+}
+
+fn generate_starter_policy(
+    report: &AuditReport,
+    target_name: &str,
+    out_path: &Path,
+    probe_project: bool,
+) -> Result<GeneratedStarterSummary> {
+    let matches: Vec<&ServerAudit> = report
+        .servers
+        .iter()
+        .filter(|s| s.name == target_name)
+        .collect();
+    ensure!(
+        !matches.is_empty(),
+        "no audited MCP server named `{target_name}` was found"
+    );
+    ensure!(
+        matches.len() == 1,
+        "multiple MCP servers named `{target_name}` were found across configs; pass --config to select one"
+    );
+    let srv = matches[0];
+    ensure!(
+        srv.owner_controlled || probe_project,
+        "`{target_name}` comes from checkout-controlled .mcp.json; re-run with --probe-project to explicitly opt in"
+    );
+    let raw = srv
+        .raw_server
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("server metadata unavailable"))?;
+
+    let mut server_obj = Map::new();
+    if let Some(cmd) = &raw.command {
+        server_obj.insert("command".into(), Value::String(cmd.clone()));
+        if !raw.args.is_empty() {
+            server_obj.insert(
+                "args".into(),
+                Value::Array(raw.args.iter().cloned().map(Value::String).collect()),
+            );
+        }
+        if !raw.env.is_empty() {
+            let env_map: Map<String, Value> = raw
+                .env
+                .iter()
+                .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+                .collect();
+            server_obj.insert("env".into(), Value::Object(env_map));
+        }
+    } else if let Some(url) = &raw.url {
+        server_obj.insert("url".into(), Value::String(url.clone()));
+        if !raw.headers.is_empty() {
+            let hdr_map: Map<String, Value> = raw
+                .headers
+                .iter()
+                .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+                .collect();
+            server_obj.insert("headers".into(), Value::Object(hdr_map));
+        }
+    } else {
+        bail!("server `{target_name}` has neither command nor url");
+    }
+
+    let mut all_tools: Vec<String> = srv
+        .readonly_tools
+        .iter()
+        .chain(srv.mutating_tools.iter())
+        .cloned()
+        .collect();
+    all_tools.sort();
+    all_tools.dedup();
+
+    if !all_tools.is_empty() {
+        server_obj.insert(
+            "tools".into(),
+            Value::Array(all_tools.iter().cloned().map(Value::String).collect()),
+        );
+    }
+    if !srv.mutating_tools.is_empty() {
+        server_obj.insert(
+            "ask".into(),
+            Value::Array(
+                srv.mutating_tools
+                    .iter()
+                    .cloned()
+                    .map(Value::String)
+                    .collect(),
+            ),
+        );
+    }
+
+    let server_key = sanitize_server_name(&raw.name);
+    let mut servers_map = Map::new();
+    servers_map.insert(server_key.clone(), Value::Object(server_obj));
+    let mut root = Map::new();
+    root.insert("mcpServers".into(), Value::Object(servers_map));
+
+    let mut bytes = serde_json::to_vec_pretty(&Value::Object(root))?;
+    bytes.push(b'\n');
+    super::tap::write_private_atomic(out_path, &bytes)?;
+
+    Ok(GeneratedStarterSummary {
+        server_name: server_key,
+        total_tools: all_tools.len(),
+        ask_tools: srv.mutating_tools.len(),
+    })
 }
 
 pub(crate) async fn run_audit(args: &Audit, home: &Path, cwd: &Path) -> Result<AuditReport> {
@@ -142,7 +317,7 @@ pub(crate) async fn run_audit(args: &Audit, home: &Path, cwd: &Path) -> Result<A
         let no_probe = args.no_probe;
         let probe_project = args.probe_project;
         handles.push(tokio::spawn(async move {
-            let credential_findings = find_plaintext_credentials(&srv);
+            let (credential_findings, redacted_args) = analyze_credentials_and_args(&srv);
             let broad_path_findings = find_broad_paths(&srv.args, &home_clone);
             let transport = if srv.command.is_some() {
                 "stdio".to_string()
@@ -160,17 +335,27 @@ pub(crate) async fn run_audit(args: &Audit, home: &Path, cwd: &Path) -> Result<A
             } else if !srv.owner_controlled && !probe_project {
                 (
                     ProbeStatus::Skipped {
-                        reason: "project .mcp.json (pass --probe-project to inspect tools)".into(),
+                        reason: "checkout .mcp.json (pass --probe-project to inspect tools)".into(),
                     },
                     Vec::new(),
                 )
             } else if let Some(cmd) = &srv.command {
-                let _permit = sem.acquire_owned().await.ok();
-                match probe_stdio_tools(cmd, &srv.args, &srv.env, timeout).await {
-                    Ok(listed) => (ProbeStatus::Probed, listed),
-                    Err(err) => (
-                        ProbeStatus::Failed {
-                            error: err.to_string(),
+                match &srv.launch_dir {
+                    Some(dir) => {
+                        let _permit = sem.acquire_owned().await.ok();
+                        match probe_stdio_tools(cmd, &srv.args, &srv.env, dir, timeout).await {
+                            Ok(listed) => (ProbeStatus::Probed, listed),
+                            Err(err) => (
+                                ProbeStatus::Failed {
+                                    error: err.to_string(),
+                                },
+                                Vec::new(),
+                            ),
+                        }
+                    }
+                    None => (
+                        ProbeStatus::Skipped {
+                            reason: "configured project directory does not exist".into(),
                         },
                         Vec::new(),
                     ),
@@ -187,28 +372,17 @@ pub(crate) async fn run_audit(args: &Audit, home: &Path, cwd: &Path) -> Result<A
             let mut mutating_tools = Vec::new();
             let mut readonly_tools = Vec::new();
             for tool in tools {
-                if tool.mutating {
-                    mutating_tools.push(tool.name);
-                } else {
+                if tool.confident_readonly {
                     readonly_tools.push(tool.name);
+                } else {
+                    mutating_tools.push(tool.name);
                 }
             }
             mutating_tools.sort();
             readonly_tools.sort();
             let total_tools = mutating_tools.len() + readonly_tools.len();
 
-            let redacted_args: Vec<String> = srv
-                .args
-                .iter()
-                .map(|a| {
-                    if is_plain_filesystem_path(a) {
-                        a.clone()
-                    } else {
-                        guestpass_tools::redact::redact(a).text
-                    }
-                })
-                .collect();
-
+            let raw_clone = srv.clone();
             (
                 idx,
                 ServerAudit {
@@ -216,6 +390,7 @@ pub(crate) async fn run_audit(args: &Audit, home: &Path, cwd: &Path) -> Result<A
                     source: srv.source,
                     config_path: display_path(&srv.config_path, &home_clone),
                     transport,
+                    owner_controlled: srv.owner_controlled,
                     command: srv.command,
                     args: redacted_args,
                     probe_status,
@@ -224,6 +399,7 @@ pub(crate) async fn run_audit(args: &Audit, home: &Path, cwd: &Path) -> Result<A
                     readonly_tools,
                     credential_findings,
                     broad_path_findings,
+                    raw_server: Some(raw_clone),
                 },
             )
         }));
@@ -238,6 +414,7 @@ pub(crate) async fn run_audit(args: &Audit, home: &Path, cwd: &Path) -> Result<A
     ordered.sort_by_key(|(idx, _)| *idx);
     let servers: Vec<ServerAudit> = ordered.into_iter().map(|(_, s)| s).collect();
 
+    let ambient_host = inspect_ambient_host(home, cwd);
     let host_credential_paths = detect_host_credential_paths(home, cwd);
 
     let summary = AuditSummary {
@@ -250,6 +427,7 @@ pub(crate) async fn run_audit(args: &Audit, home: &Path, cwd: &Path) -> Result<A
         mutating_tools: servers.iter().map(|s| s.mutating_tools.len()).sum(),
         plaintext_credentials: servers.iter().map(|s| s.credential_findings.len()).sum(),
         broad_paths: servers.iter().map(|s| s.broad_path_findings.len()).sum(),
+        ambient_shell_secrets: ambient_host.shell_secret_env_vars.len(),
     };
 
     Ok(AuditReport {
@@ -259,9 +437,36 @@ pub(crate) async fn run_audit(args: &Audit, home: &Path, cwd: &Path) -> Result<A
             .collect(),
         servers,
         scoped_via_guestpass,
+        ambient_host,
         host_credential_paths,
         summary,
     })
+}
+
+fn is_checkout_config(path: &Path, cwd: &Path, home: &Path) -> bool {
+    let project_mcp = cwd.join(".mcp.json");
+    if path == project_mcp {
+        return true;
+    }
+    if let (Ok(canon_path), Ok(canon_proj)) = (
+        std::fs::canonicalize(path),
+        std::fs::canonicalize(&project_mcp),
+    ) && canon_path == canon_proj
+    {
+        return true;
+    }
+    // Any `.mcp.json` inside `cwd` (and not one of the known owner home configs) is checkout-controlled.
+    if let (Ok(canon_path), Ok(canon_cwd)) =
+        (std::fs::canonicalize(path), std::fs::canonicalize(cwd))
+        && canon_path.starts_with(&canon_cwd)
+        && canon_path.file_name().and_then(|n| n.to_str()) == Some(".mcp.json")
+    {
+        let owner_home_cfg = home.join(".mcp.json");
+        if std::fs::canonicalize(&owner_home_cfg).ok().as_ref() != Some(&canon_path) {
+            return true;
+        }
+    }
+    false
 }
 
 fn discover_servers(
@@ -269,7 +474,7 @@ fn discover_servers(
     home: &Path,
     cwd: &Path,
 ) -> Result<(Vec<PathBuf>, Vec<DiscoveredServer>, usize)> {
-    let mut sources: Vec<(String, PathBuf, bool)> = Vec::new();
+    let mut sources: Vec<(String, PathBuf, bool, bool)> = Vec::new(); // (label, path, owner_controlled, explicit)
     if !args.configs.is_empty() {
         for cfg in &args.configs {
             let path = if cfg.is_absolute() {
@@ -282,57 +487,77 @@ fn discover_servers(
                 .and_then(|n| n.to_str())
                 .unwrap_or("config")
                 .to_string();
-            sources.push((label, path, true));
+            let owner_controlled = !is_checkout_config(&path, cwd, home);
+            sources.push((label, path, owner_controlled, true));
         }
     } else {
-        sources.push(("Claude Code".into(), home.join(".claude.json"), true));
+        sources.push(("Claude Code".into(), home.join(".claude.json"), true, false));
         sources.push((
             "Claude Desktop".into(),
             home.join("Library/Application Support/Claude/claude_desktop_config.json"),
             true,
+            false,
         ));
         sources.push((
             "Claude Desktop".into(),
             home.join(".config/Claude/claude_desktop_config.json"),
             true,
+            false,
         ));
-        sources.push(("Cursor".into(), home.join(".cursor/mcp.json"), true));
+        sources.push(("Cursor".into(), home.join(".cursor/mcp.json"), true, false));
         sources.push((
             "Windsurf".into(),
             home.join(".codeium/windsurf/mcp_config.json"),
             true,
+            false,
         ));
-        sources.push(("project .mcp.json".into(), cwd.join(".mcp.json"), false));
+        sources.push((
+            "project .mcp.json".into(),
+            cwd.join(".mcp.json"),
+            false,
+            false,
+        ));
     }
 
     let mut scanned_configs = Vec::new();
     let mut discovered = Vec::new();
-    let mut seen = BTreeSet::new();
+    let mut seen: BTreeSet<(PathBuf, Option<String>, String)> = BTreeSet::new();
     let mut scoped_via_guestpass = 0usize;
 
-    for (source_label, path, owner_controlled) in sources {
-        let bytes = if owner_controlled {
-            match read_bounded_file(&path, false) {
-                Some(b) => b,
-                None => continue,
+    for (source_label, path, owner_controlled, explicit) in sources {
+        let refuse_symlink = !owner_controlled;
+        let bytes = match read_bounded_file(&path, refuse_symlink) {
+            Ok(b) => b,
+            Err(err) if explicit => {
+                bail!("could not read --config {}: {err}", path.display());
             }
-        } else {
-            match read_bounded_file(&path, true) {
-                Some(b) => b,
-                None => continue,
+            Err(_) => continue,
+        };
+        let doc = match serde_json::from_slice::<Value>(&bytes) {
+            Ok(doc) => doc,
+            Err(err) if explicit => {
+                bail!("invalid JSON in --config {}: {err}", path.display());
             }
+            Err(_) => continue,
         };
-        let Ok(doc) = serde_json::from_slice::<Value>(&bytes) else {
-            continue;
-        };
+        let canon_cfg = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
         scanned_configs.push(path.clone());
+
+        let default_launch_dir = if owner_controlled {
+            Some(home.to_path_buf())
+        } else {
+            path.parent().map(Path::to_path_buf)
+        };
 
         if let Some(servers) = doc.get("mcpServers").and_then(Value::as_object) {
             collect_server_map(
                 servers,
                 &source_label,
                 &path,
+                &canon_cfg,
+                None,
                 owner_controlled,
+                default_launch_dir.as_deref(),
                 &mut seen,
                 &mut discovered,
                 &mut scoped_via_guestpass,
@@ -354,11 +579,16 @@ fn discover_servers(
                     .filter(|s| !s.is_empty())
                     .unwrap_or(proj_path.as_str());
                 let label = format!("{source_label} ({folder})");
+                let proj_dir = PathBuf::from(proj_path);
+                let launch = proj_dir.is_dir().then_some(proj_dir);
                 collect_server_map(
                     servers,
                     &label,
                     &path,
+                    &canon_cfg,
+                    Some(proj_path.as_str()),
                     owner_controlled,
+                    launch.as_deref(),
                     &mut seen,
                     &mut discovered,
                     &mut scoped_via_guestpass,
@@ -370,12 +600,16 @@ fn discover_servers(
     Ok((scanned_configs, discovered, scoped_via_guestpass))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_server_map(
     servers: &serde_json::Map<String, Value>,
     source_label: &str,
     config_path: &Path,
+    canon_cfg: &Path,
+    project_scope: Option<&str>,
     owner_controlled: bool,
-    seen: &mut BTreeSet<(String, String)>,
+    launch_dir: Option<&Path>,
+    seen: &mut BTreeSet<(PathBuf, Option<String>, String)>,
     out: &mut Vec<DiscoveredServer>,
     scoped_via_guestpass: &mut usize,
 ) {
@@ -405,16 +639,16 @@ fn collect_server_map(
             })
             .unwrap_or_default();
 
-        if name == "guestpass"
-            || command.as_deref().is_some_and(|c| {
-                Path::new(c).file_name().and_then(|n| n.to_str()) == Some("guestpass")
-            })
-        {
+        if is_scoped_guestpass_entry(command.as_deref(), &args) {
             *scoped_via_guestpass += 1;
             continue;
         }
 
-        if !seen.insert((source_label.to_string(), name.clone())) {
+        if !seen.insert((
+            canon_cfg.to_path_buf(),
+            project_scope.map(ToOwned::to_owned),
+            name.clone(),
+        )) {
             continue;
         }
 
@@ -443,6 +677,7 @@ fn collect_server_map(
             source: source_label.to_string(),
             config_path: config_path.to_path_buf(),
             owner_controlled,
+            launch_dir: launch_dir.map(Path::to_path_buf),
             command,
             args,
             env,
@@ -452,9 +687,38 @@ fn collect_server_map(
     }
 }
 
+/// Only entries actually running `guestpass standby` or `guestpass connect`
+/// are scoped. A server wrapped with `guestpass tap` is still unscoped.
+fn is_scoped_guestpass_entry(command: Option<&str>, args: &[String]) -> bool {
+    let Some(cmd) = command else { return false };
+    let is_guestpass_bin = Path::new(cmd).file_name().and_then(|n| n.to_str()) == Some("guestpass");
+    if is_guestpass_bin {
+        return matches!(
+            args.first().map(String::as_str),
+            Some("standby" | "connect")
+        );
+    }
+    // Also detect `npx @tenuo/guestpass standby|connect`
+    let is_npx = matches!(
+        Path::new(cmd).file_name().and_then(|n| n.to_str()),
+        Some("npx")
+    );
+    if is_npx
+        && let Some(idx) = args
+            .iter()
+            .position(|a| a == "@tenuo/guestpass" || a.starts_with("@tenuo/guestpass@"))
+    {
+        return matches!(
+            args.get(idx + 1).map(String::as_str),
+            Some("standby" | "connect")
+        );
+    }
+    false
+}
+
 /// Reads a bounded regular file. When `refuse_symlink` is true (used for
 /// checkout-controlled `.mcp.json`), refuses symlinks and FIFOs via `O_NOFOLLOW | O_NONBLOCK`.
-fn read_bounded_file(path: &Path, refuse_symlink: bool) -> Option<Vec<u8>> {
+fn read_bounded_file(path: &Path, refuse_symlink: bool) -> Result<Vec<u8>> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
 
@@ -465,19 +729,23 @@ fn read_bounded_file(path: &Path, refuse_symlink: bool) -> Option<Vec<u8>> {
     let mut file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(flags)
-        .open(path)
-        .ok()?;
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.len() > MAX_CONFIG_BYTES {
-        return None;
-    }
+        .open(path)?;
+    let meta = file.metadata()?;
+    ensure!(meta.is_file(), "not a regular file");
+    ensure!(
+        meta.len() <= MAX_CONFIG_BYTES,
+        "exceeds {} KiB limit",
+        MAX_CONFIG_BYTES / 1024
+    );
     let mut buf = Vec::with_capacity(meta.len() as usize);
     let mut limited = file.by_ref().take(MAX_CONFIG_BYTES + 1);
-    limited.read_to_end(&mut buf).ok()?;
-    if buf.len() as u64 > MAX_CONFIG_BYTES {
-        return None;
-    }
-    Some(buf)
+    limited.read_to_end(&mut buf)?;
+    ensure!(
+        buf.len() as u64 <= MAX_CONFIG_BYTES,
+        "exceeds {} KiB limit",
+        MAX_CONFIG_BYTES / 1024
+    );
+    Ok(buf)
 }
 
 fn is_env_placeholder(value: &str) -> bool {
@@ -491,7 +759,7 @@ fn is_env_placeholder(value: &str) -> bool {
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_'))
 }
 
-fn is_secret_key_name(key: &str) -> bool {
+pub(super) fn is_secret_key_name(key: &str) -> bool {
     let upper = key.to_ascii_uppercase();
     [
         "TOKEN",
@@ -517,6 +785,37 @@ fn is_secret_key_name(key: &str) -> bool {
     .any(|needle| upper.contains(needle))
 }
 
+fn is_credential_flag(flag: &str) -> bool {
+    let lower = flag.to_ascii_lowercase();
+    let trimmed = lower.trim_start_matches('-');
+    if trimmed.is_empty() || trimmed == lower {
+        return false;
+    }
+    matches!(
+        trimmed,
+        "token"
+            | "api-key"
+            | "apikey"
+            | "api_key"
+            | "password"
+            | "passwd"
+            | "pass"
+            | "secret"
+            | "auth"
+            | "authorization"
+            | "bearer"
+            | "access-token"
+            | "private-key"
+            | "dsn"
+            | "connection-string"
+            | "database-url"
+    ) || trimmed.contains("token")
+        || trimmed.contains("secret")
+        || trimmed.contains("password")
+        || trimmed.contains("api-key")
+        || trimmed.contains("apikey")
+}
+
 fn is_plain_filesystem_path(arg: &str) -> bool {
     (arg.starts_with('/')
         || arg.starts_with("./")
@@ -526,7 +825,10 @@ fn is_plain_filesystem_path(arg: &str) -> bool {
         && !arg.contains('=')
 }
 
-fn find_plaintext_credentials(srv: &DiscoveredServer) -> Vec<String> {
+/// Finds plaintext credentials across env, headers, url, and CLI args (both
+/// `--flag=value` and `--flag value` forms), and returns redacted printable args
+/// using the same classification so secret values never leak into output.
+fn analyze_credentials_and_args(srv: &DiscoveredServer) -> (Vec<String>, Vec<String>) {
     let mut findings = Vec::new();
     for (k, v) in &srv.env {
         if is_env_placeholder(v) {
@@ -556,15 +858,49 @@ fn find_plaintext_credentials(srv: &DiscoveredServer) -> Vec<String> {
     {
         findings.push("embedded credential in url".into());
     }
+
+    let mut redacted_args = Vec::with_capacity(srv.args.len());
+    let mut expect_secret_value = false;
     for (i, arg) in srv.args.iter().enumerate() {
-        if is_env_placeholder(arg) || is_plain_filesystem_path(arg) {
+        if expect_secret_value {
+            expect_secret_value = false;
+            if is_env_placeholder(arg) {
+                redacted_args.push(arg.clone());
+            } else {
+                findings.push(format!("credential value in arg #{}", i + 1));
+                redacted_args.push(guestpass_tools::redact::REDACTED.to_string());
+            }
             continue;
         }
-        if guestpass_tools::redact::redact(arg).count > 0 {
+        if let Some((flag, val)) = arg.split_once('=')
+            && is_credential_flag(flag)
+        {
+            if is_env_placeholder(val) {
+                redacted_args.push(arg.clone());
+            } else {
+                findings.push(format!("credential flag {flag} in arg #{}", i + 1));
+                redacted_args.push(format!("{flag}={}", guestpass_tools::redact::REDACTED));
+            }
+            continue;
+        }
+        if is_credential_flag(arg) {
+            expect_secret_value = true;
+            redacted_args.push(arg.clone());
+            continue;
+        }
+        if is_env_placeholder(arg) || is_plain_filesystem_path(arg) {
+            redacted_args.push(arg.clone());
+            continue;
+        }
+        let red = guestpass_tools::redact::redact(arg);
+        if red.count > 0 {
             findings.push(format!("embedded credential in arg #{}", i + 1));
+            redacted_args.push(red.text);
+        } else {
+            redacted_args.push(arg.clone());
         }
     }
-    findings
+    (findings, redacted_args)
 }
 
 fn find_broad_paths(args: &[String], home: &Path) -> Vec<String> {
@@ -583,6 +919,120 @@ fn find_broad_paths(args: &[String], home: &Path) -> Vec<String> {
         }
     }
     findings
+}
+
+/// Inspects ambient host exposure (shell env var names, SSH private key count,
+/// active kubectl context, AWS profile count, GitHub CLI auth, and other
+/// credential files). Never prints or stores secret values.
+fn inspect_ambient_host(home: &Path, cwd: &Path) -> AmbientHostAudit {
+    let mut shell_secret_env_vars: Vec<String> = std::env::vars()
+        .filter(|(k, v)| !v.trim().is_empty() && !is_env_placeholder(v) && is_secret_key_name(k))
+        .map(|(k, _)| k)
+        .collect();
+    shell_secret_env_vars.sort();
+    shell_secret_env_vars.dedup();
+
+    let ssh_private_keys = count_ssh_private_keys(&home.join(".ssh"));
+    let kube_active_context = read_kube_current_context(&home.join(".kube/config"));
+    let aws_profiles = count_aws_profiles(&home.join(".aws"));
+    let gh_authenticated = home.join(".config/gh/hosts.yml").exists();
+
+    let other_candidates: [(&str, PathBuf); 5] = [
+        ("~/.docker/config.json", home.join(".docker/config.json")),
+        ("~/.npmrc", home.join(".npmrc")),
+        ("~/.pypirc", home.join(".pypirc")),
+        ("~/.netrc", home.join(".netrc")),
+        ("./.env", cwd.join(".env")),
+    ];
+    let other_credential_files = other_candidates
+        .into_iter()
+        .filter(|(_, p)| p.exists())
+        .map(|(label, _)| label.to_string())
+        .collect();
+
+    AmbientHostAudit {
+        shell_secret_env_vars,
+        ssh_private_keys,
+        kube_active_context,
+        aws_profiles,
+        gh_authenticated,
+        other_credential_files,
+    }
+}
+
+fn count_ssh_private_keys(ssh_dir: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(ssh_dir) else {
+        return 0;
+    };
+    let mut count = 0usize;
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else { continue };
+        if !ft.is_file() {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name.ends_with(".pub")
+            || matches!(
+                name,
+                "config"
+                    | "known_hosts"
+                    | "known_hosts.old"
+                    | "authorized_keys"
+                    | "authorized_keys2"
+                    | "environment"
+            )
+            || name.starts_with('.')
+        {
+            continue;
+        }
+        // Only inspect the first line to verify it's a private key header without retaining contents.
+        if let Ok(bytes) = read_bounded_file(&entry.path(), true)
+            && let Ok(text) = std::str::from_utf8(&bytes)
+            && text
+                .lines()
+                .next()
+                .is_some_and(|l| l.starts_with("-----BEGIN ") && l.contains("PRIVATE KEY"))
+        {
+            count += 1;
+        }
+    }
+    count
+}
+
+fn read_kube_current_context(kube_config: &Path) -> Option<String> {
+    let bytes = read_bounded_file(kube_config, false).ok()?;
+    let text = std::str::from_utf8(&bytes).ok()?;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("current-context:") {
+            let ctx = rest.trim().trim_matches('"').trim_matches('\'');
+            if !ctx.is_empty() && ctx != "null" && ctx != "~" {
+                return Some(ctx.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn count_aws_profiles(aws_dir: &Path) -> usize {
+    let mut profiles = BTreeSet::new();
+    for (file, prefix) in [("credentials", ""), ("config", "profile ")] {
+        if let Ok(bytes) = read_bounded_file(&aws_dir.join(file), false)
+            && let Ok(text) = std::str::from_utf8(&bytes)
+        {
+            for line in text.lines() {
+                let trimmed = line.trim();
+                if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                    let name = inner.strip_prefix(prefix).unwrap_or(inner).trim();
+                    if !name.is_empty() {
+                        profiles.insert(name.to_string());
+                    }
+                }
+            }
+        }
+    }
+    profiles.len()
 }
 
 fn detect_host_credential_paths(home: &Path, cwd: &Path) -> Vec<String> {
@@ -604,18 +1054,24 @@ fn detect_host_credential_paths(home: &Path, cwd: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Classifies whether an MCP tool is likely mutating or high-impact, using
-/// standard MCP tool annotations first and word-boundary verb heuristics second.
-pub(super) fn is_mutating_tool(name: &str, annotations: Option<&Value>) -> bool {
+/// Fail-closed read-only classifier: returns `true` ONLY when a tool is
+/// confidently read-only (not marked destructive, explicitly annotated
+/// `readOnlyHint: true`, OR unannotated with a clear read-only verb and zero
+/// mutating verbs). Ambiguous tools like `manage_account` return `false` so
+/// generated policies gate them under `"ask"` until the owner reviews them.
+pub(super) fn is_confident_readonly(name: &str, annotations: Option<&Value>) -> bool {
     if let Some(ann) = annotations.and_then(Value::as_object) {
         if ann.get("destructiveHint").and_then(Value::as_bool) == Some(true) {
-            return true;
+            return false;
         }
         if let Some(read_only) = ann.get("readOnlyHint").and_then(Value::as_bool) {
-            return !read_only;
+            return read_only;
         }
     }
     let tokens = split_identifier_tokens(name);
+    if tokens.is_empty() {
+        return false;
+    }
     const MUTATING_VERBS: &[&str] = &[
         "write",
         "create",
@@ -680,10 +1136,23 @@ pub(super) fn is_mutating_tool(name: &str, annotations: Option<&Value>) -> bool 
         "install",
         "uninstall",
         "add",
+        "manage",
+    ];
+    if tokens
+        .iter()
+        .any(|tok| MUTATING_VERBS.contains(&tok.as_str()))
+    {
+        return false;
+    }
+    const READONLY_VERBS: &[&str] = &[
+        "get", "list", "read", "describe", "search", "find", "show", "inspect", "view", "fetch",
+        "check", "status", "stat", "cat", "head", "tail", "grep", "diff", "log", "logs", "explain",
+        "count", "ping", "health", "info", "whoami", "version", "lookup", "resolve", "browse",
+        "ls",
     ];
     tokens
         .iter()
-        .any(|tok| MUTATING_VERBS.contains(&tok.as_str()))
+        .any(|tok| READONLY_VERBS.contains(&tok.as_str()))
 }
 
 fn split_identifier_tokens(name: &str) -> Vec<String> {
@@ -710,15 +1179,21 @@ fn split_identifier_tokens(name: &str) -> Vec<String> {
     tokens
 }
 
+pub(super) fn is_jsonrpc_response(msg: &Value) -> bool {
+    msg.get("method").is_none() && (msg.get("result").is_some() || msg.get("error").is_some())
+}
+
 async fn probe_stdio_tools(
     command: &str,
     args: &[String],
     env: &BTreeMap<String, String>,
+    launch_dir: &Path,
     timeout: Duration,
 ) -> Result<Vec<ProbedTool>> {
     let mut cmd = Command::new(command);
     cmd.args(args)
         .envs(env)
+        .current_dir(launch_dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -751,20 +1226,25 @@ async fn probe_stdio_tools(
         stdin.write_all(init_line.as_bytes()).await?;
         stdin.flush().await?;
 
-        let mut reader = BufReader::new(stdout);
+        // Cap total bytes read BEFORE buffering so a single huge line cannot exceed 1 MiB.
+        let limited = stdout.take((MAX_PROBE_BYTES + 1) as u64);
+        let mut reader = BufReader::new(limited);
         let mut line = String::new();
         let mut total_bytes = 0usize;
         let mut initialized = false;
+        let mut expected_list_id: i64 = 2;
+        let mut pages = 0usize;
+        let mut out = Vec::new();
 
         loop {
             line.clear();
             let n = reader.read_line(&mut line).await?;
-            if n == 0 {
-                anyhow::bail!("server closed before listing tools");
-            }
             total_bytes += n;
             if total_bytes > MAX_PROBE_BYTES {
                 anyhow::bail!("response exceeded 1 MiB limit");
+            }
+            if n == 0 {
+                anyhow::bail!("server closed before listing tools");
             }
             let trimmed = line.trim();
             if trimmed.is_empty() {
@@ -773,6 +1253,23 @@ async fn probe_stdio_tools(
             let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
                 continue;
             };
+
+            // Answer server-initiated ping requests without colliding with our response IDs.
+            if msg.get("method").and_then(Value::as_str) == Some("ping")
+                && let Some(ping_id) = msg.get("id")
+            {
+                let pong = json!({"jsonrpc": "2.0", "id": ping_id, "result": {}});
+                let mut pong_line = serde_json::to_string(&pong)?;
+                pong_line.push('\n');
+                let _ = stdin.write_all(pong_line.as_bytes()).await;
+                let _ = stdin.flush().await;
+                continue;
+            }
+
+            if !is_jsonrpc_response(&msg) {
+                continue;
+            }
+
             let id = msg.get("id").and_then(Value::as_i64);
             if id == Some(1) && !initialized {
                 if msg.get("error").is_some() || !msg.get("result").is_some_and(Value::is_object) {
@@ -785,24 +1282,45 @@ async fn probe_stdio_tools(
                 stdin.write_all(notif.as_bytes()).await?;
                 stdin.write_all(list.as_bytes()).await?;
                 stdin.flush().await?;
-            } else if id == Some(2) && initialized {
-                let tools = msg
+            } else if id == Some(expected_list_id) && initialized {
+                let result = msg
                     .get("result")
-                    .and_then(|r| r.get("tools"))
-                    .and_then(Value::as_array)
+                    .and_then(Value::as_object)
                     .ok_or_else(|| anyhow::anyhow!("MCP tools/list failed"))?;
-                let mut out = Vec::with_capacity(tools.len());
+                let tools = result
+                    .get("tools")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| anyhow::anyhow!("MCP tools/list missing tools array"))?;
                 for t in tools {
                     let Some(name) = t.get("name").and_then(Value::as_str) else {
                         continue;
                     };
-                    let mutating = is_mutating_tool(name, t.get("annotations"));
                     out.push(ProbedTool {
                         name: name.to_string(),
-                        mutating,
+                        confident_readonly: is_confident_readonly(name, t.get("annotations")),
                     });
                 }
-                return Ok(out);
+                pages += 1;
+                if let Some(cursor) = result
+                    .get("nextCursor")
+                    .and_then(Value::as_str)
+                    .filter(|c| !c.is_empty())
+                    && pages < MAX_PROBE_PAGES
+                {
+                    expected_list_id += 1;
+                    let next_req = json!({
+                        "jsonrpc": "2.0",
+                        "id": expected_list_id,
+                        "method": "tools/list",
+                        "params": { "cursor": cursor }
+                    });
+                    let mut next_line = serde_json::to_string(&next_req)?;
+                    next_line.push('\n');
+                    stdin.write_all(next_line.as_bytes()).await?;
+                    stdin.flush().await?;
+                } else {
+                    return Ok(out);
+                }
             }
         }
     };
@@ -827,18 +1345,68 @@ fn display_path(path: &Path, home: &Path) -> String {
     }
 }
 
-pub(crate) fn render_report(report: &AuditReport, _home: &Path) -> String {
+pub(super) fn use_color(is_tty: bool) -> bool {
+    is_tty && std::env::var_os("NO_COLOR").is_none()
+}
+
+pub(super) fn shell_quote(arg: &str) -> String {
+    if !arg.is_empty()
+        && arg.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'-' | b'_' | b':' | b'@')
+        })
+    {
+        arg.to_string()
+    } else {
+        format!("'{}'", arg.replace('\'', "'\\''"))
+    }
+}
+
+struct Palette {
+    bold: &'static str,
+    dim: &'static str,
+    red: &'static str,
+    yellow: &'static str,
+    green: &'static str,
+    reset: &'static str,
+}
+
+impl Palette {
+    fn new(color: bool) -> Self {
+        if color {
+            Self {
+                bold: "\x1b[1m",
+                dim: "\x1b[2m",
+                red: "\x1b[31m",
+                yellow: "\x1b[33m",
+                green: "\x1b[32m",
+                reset: "\x1b[0m",
+            }
+        } else {
+            Self {
+                bold: "",
+                dim: "",
+                red: "",
+                yellow: "",
+                green: "",
+                reset: "",
+            }
+        }
+    }
+}
+
+pub(crate) fn render_report(report: &AuditReport, color: bool) -> String {
     use std::fmt::Write;
+    let p = Palette::new(color);
     let mut out = String::new();
 
     if report.servers.is_empty() {
-        let _ = writeln!(out, "Local MCP exposure audit");
+        let _ = writeln!(out, "{}Local MCP exposure audit{}", p.bold, p.reset);
         let _ = writeln!(out);
         if report.scoped_via_guestpass > 0 {
             let _ = writeln!(
                 out,
-                "  No unscoped MCP servers found ({} already routed through guestpass).",
-                report.scoped_via_guestpass
+                "  {}No unscoped MCP servers found ({} already routed through guestpass).{}",
+                p.green, report.scoped_via_guestpass, p.reset
             );
         } else {
             let _ = writeln!(
@@ -847,124 +1415,250 @@ pub(crate) fn render_report(report: &AuditReport, _home: &Path) -> String {
             );
         }
     } else {
-        let _ = writeln!(out, "Local MCP exposure on this machine:");
+        let _ = writeln!(
+            out,
+            "{}Local MCP exposure on this machine:{}",
+            p.bold, p.reset
+        );
         let _ = writeln!(out);
         for srv in &report.servers {
             let status_desc = match &srv.probe_status {
                 ProbeStatus::Probed => {
                     if srv.mutating_tools.is_empty() {
-                        format!("{} tools (all read-only)", srv.total_tools)
+                        format!(
+                            "{}{} tools (all read-only){}",
+                            p.green, srv.total_tools, p.reset
+                        )
                     } else {
                         format!(
-                            "{} tools · {} mutating ({})",
+                            "{} tools · {}{} mutating/unclassified{} ({})",
                             srv.total_tools,
+                            p.red,
                             srv.mutating_tools.len(),
+                            p.reset,
                             sample_names(&srv.mutating_tools, 4)
                         )
                     }
                 }
-                ProbeStatus::Skipped { reason } => format!("{} · {}", srv.transport, reason),
-                ProbeStatus::Failed { error } => format!("probe failed: {error}"),
+                ProbeStatus::Skipped { reason } => {
+                    format!("{}{} · {}{}", p.dim, srv.transport, reason, p.reset)
+                }
+                ProbeStatus::Failed { error } => {
+                    format!("{}probe failed: {error}{}", p.yellow, p.reset)
+                }
             };
-            let _ = writeln!(out, "  {} ({})", srv.name, srv.source);
+            let _ = writeln!(
+                out,
+                "  {}{}{} {}({}){}",
+                p.bold, srv.name, p.reset, p.dim, srv.source, p.reset
+            );
             let _ = writeln!(out, "    tools:  {status_desc}");
             if !srv.credential_findings.is_empty() {
                 let _ = writeln!(
                     out,
-                    "    creds:  {} in {}",
+                    "    creds:  {}{}{} in {}",
+                    p.yellow,
                     srv.credential_findings.join(", "),
+                    p.reset,
                     srv.config_path
                 );
             }
             if !srv.broad_path_findings.is_empty() {
-                let _ = writeln!(out, "    scope:  {}", srv.broad_path_findings.join("; "));
+                let _ = writeln!(
+                    out,
+                    "    scope:  {}{}{}",
+                    p.red,
+                    srv.broad_path_findings.join("; "),
+                    p.reset
+                );
             }
         }
     }
 
-    if !report.host_credential_paths.is_empty() {
+    let amb = &report.ambient_host;
+    let has_ambient = !amb.shell_secret_env_vars.is_empty()
+        || amb.ssh_private_keys > 0
+        || amb.kube_active_context.is_some()
+        || amb.aws_profiles > 0
+        || amb.gh_authenticated
+        || !amb.other_credential_files.is_empty();
+    if has_ambient {
         let _ = writeln!(out);
         let _ = writeln!(
             out,
-            "Host credential files present (reachable by unisolated local agents):"
+            "{}Ambient host exposure{} {}(reachable by unisolated local agents):{}",
+            p.bold, p.reset, p.dim, p.reset
         );
-        let _ = writeln!(out, "  {}", report.host_credential_paths.join("  "));
+        if !amb.shell_secret_env_vars.is_empty() {
+            let _ = writeln!(
+                out,
+                "  shell env:  {}{}{} secret-shaped variable{} ({})",
+                p.yellow,
+                amb.shell_secret_env_vars.len(),
+                p.reset,
+                if amb.shell_secret_env_vars.len() == 1 {
+                    ""
+                } else {
+                    "s"
+                },
+                sample_names(&amb.shell_secret_env_vars, 4)
+            );
+        }
+        if let Some(ctx) = &amb.kube_active_context {
+            let _ = writeln!(
+                out,
+                "  kubectl:    active context {}{}{}",
+                p.yellow, ctx, p.reset
+            );
+        }
+        if amb.ssh_private_keys > 0 {
+            let _ = writeln!(
+                out,
+                "  ~/.ssh:     {} private key{}",
+                amb.ssh_private_keys,
+                if amb.ssh_private_keys == 1 { "" } else { "s" }
+            );
+        }
+        if amb.aws_profiles > 0 {
+            let _ = writeln!(
+                out,
+                "  ~/.aws:     {} profile{} configured",
+                amb.aws_profiles,
+                if amb.aws_profiles == 1 { "" } else { "s" }
+            );
+        }
+        if amb.gh_authenticated {
+            let _ = writeln!(out, "  gh CLI:     authenticated (~/.config/gh/hosts.yml)");
+        }
+        if !amb.other_credential_files.is_empty() {
+            let _ = writeln!(
+                out,
+                "  files:      {}",
+                amb.other_credential_files.join("  ")
+            );
+        }
     }
 
     let _ = writeln!(out);
-    let _ = writeln!(
-        out,
-        "Summary: {} server{} · {} tools reachable without approval ({} mutating) · {} plaintext credential{} in MCP configs",
+    let mut summary_parts = Vec::new();
+    summary_parts.push(format!(
+        "{}/{} server{} probed",
+        report.summary.probed_servers,
         report.summary.total_servers,
         if report.summary.total_servers == 1 {
             ""
         } else {
             "s"
-        },
-        report.summary.total_tools,
-        report.summary.mutating_tools,
-        report.summary.plaintext_credentials,
-        if report.summary.plaintext_credentials == 1 {
-            ""
-        } else {
-            "s"
-        },
+        }
+    ));
+    if report.summary.probed_servers > 0 {
+        summary_parts.push(format!(
+            "{} observed tools ({}{} mutating/unclassified{})",
+            report.summary.total_tools, p.red, report.summary.mutating_tools, p.reset
+        ));
+    }
+    if report.summary.plaintext_credentials > 0 {
+        summary_parts.push(format!(
+            "{}{} plaintext credential{}{} in MCP configs",
+            p.yellow,
+            report.summary.plaintext_credentials,
+            if report.summary.plaintext_credentials == 1 {
+                ""
+            } else {
+                "s"
+            },
+            p.reset
+        ));
+    }
+    if report.summary.ambient_shell_secrets > 0 {
+        summary_parts.push(format!(
+            "{}{} shell secret env var{}{}",
+            p.yellow,
+            report.summary.ambient_shell_secrets,
+            if report.summary.ambient_shell_secrets == 1 {
+                ""
+            } else {
+                "s"
+            },
+            p.reset
+        ));
+    }
+    let _ = writeln!(
+        out,
+        "{}Summary:{} {}",
+        p.bold,
+        p.reset,
+        summary_parts.join(" · ")
     );
     if report.scoped_via_guestpass > 0 && !report.servers.is_empty() {
         let _ = writeln!(
             out,
-            "         {} server{} already scoped via guestpass.",
+            "         {}{} server{} already scoped via guestpass.{}",
+            p.green,
             report.scoped_via_guestpass,
             if report.scoped_via_guestpass == 1 {
                 ""
             } else {
                 "s"
             },
+            p.reset
         );
     }
 
-    if let Some(top) = pick_highest_risk_stdio_server(&report.servers)
+    if let Some(top) = pick_highest_risk_trusted_stdio_server(&report.servers)
         && let Some(cmd) = &top.command
     {
         let slug = sanitize_server_name(&top.name);
+        let has_redacted = top
+            .args
+            .iter()
+            .any(|a| a.contains(guestpass_tools::redact::REDACTED));
         let mut tap_cmd = format!(
-            "guestpass tap --name {slug} --log /tmp/{slug}-tap.log --out {slug}-scoped.json -- {cmd}"
+            "guestpass tap --name {} --log {} --out {} -- {}",
+            shell_quote(&slug),
+            shell_quote(&format!("/tmp/{slug}-tap.log")),
+            shell_quote(&format!("{slug}-scoped.json")),
+            shell_quote(cmd)
         );
         for arg in &top.args {
             tap_cmd.push(' ');
             if arg.contains(guestpass_tools::redact::REDACTED) {
                 tap_cmd.push_str("<redacted>");
-            } else if arg.chars().any(char::is_whitespace) {
-                tap_cmd.push('"');
-                tap_cmd.push_str(&arg.replace('"', "\\\""));
-                tap_cmd.push('"');
             } else {
-                tap_cmd.push_str(arg);
+                tap_cmd.push_str(&shell_quote(arg));
             }
         }
         let _ = writeln!(out);
-        let _ = writeln!(out, "Next steps:");
+        let _ = writeln!(out, "{}Next steps:{}", p.bold, p.reset);
         let _ = writeln!(
             out,
-            "  1. Wrap `{}` in your MCP client config to watch live calls and generate a least-privilege allowlist:",
+            "  1. Generate a locked-down config for `{}` right now (mutating tools require approval):",
             top.name
+        );
+        let _ = writeln!(
+            out,
+            "     guestpass audit --generate {} --out {}",
+            shell_quote(&top.name),
+            shell_quote(&format!("{slug}-scoped.json"))
+        );
+        let _ = writeln!(
+            out,
+            "  2. Or watch live calls first to narrow to only the tools actually used{}:",
+            if has_redacted {
+                " (template; fill redacted arg)"
+            } else {
+                ""
+            }
         );
         let _ = writeln!(out, "     {tap_cmd}");
         let _ = writeln!(
             out,
-            "     (watch live in another terminal: tail -f /tmp/{slug}-tap.log)"
+            "     {}(watch live in another terminal: tail -f /tmp/{slug}-tap.log){}",
+            p.dim, p.reset
         );
-        let _ = writeln!(
-            out,
-            "  2. Share only the observed tools (with mutating calls gated by approval):"
-        );
-        let _ = writeln!(
-            out,
-            "     guestpass expose . --no-auto --upstreams {slug}-scoped.json --listen"
-        );
-    } else if !report.host_credential_paths.is_empty() {
+    } else if has_ambient {
         let _ = writeln!(out);
-        let _ = writeln!(out, "Next step:");
+        let _ = writeln!(out, "{}Next step:{}", p.bold, p.reset);
         let _ = writeln!(
             out,
             "  Run agents in a container or VM without copying these credentials, and share only listed files/tools from this machine:"
@@ -975,10 +1669,15 @@ pub(crate) fn render_report(report: &AuditReport, _home: &Path) -> String {
     out
 }
 
-fn pick_highest_risk_stdio_server(servers: &[ServerAudit]) -> Option<&ServerAudit> {
+/// Only recommends runnable commands for trusted/probed servers, never for
+/// checkout-controlled entries that audit skipped.
+fn pick_highest_risk_trusted_stdio_server(servers: &[ServerAudit]) -> Option<&ServerAudit> {
     servers
         .iter()
-        .filter(|s| s.command.is_some())
+        .filter(|s| {
+            s.command.is_some()
+                && (s.owner_controlled || matches!(s.probe_status, ProbeStatus::Probed))
+        })
         .max_by_key(|s| {
             (
                 s.mutating_tools.len(),
@@ -1028,24 +1727,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mutating_classifier_uses_annotations_and_word_boundaries() {
-        assert!(!is_mutating_tool("get_settings", None));
-        assert!(!is_mutating_tool("list_datasets", None));
-        assert!(!is_mutating_tool("read_file", None));
-        assert!(is_mutating_tool("writeFile", None));
-        assert!(is_mutating_tool("create_issue_comment", None));
-        assert!(is_mutating_tool("delete_branch", None));
-        assert!(!is_mutating_tool(
+    fn readonly_classifier_is_fail_closed() {
+        assert!(is_confident_readonly("get_settings", None));
+        assert!(is_confident_readonly("list_datasets", None));
+        assert!(is_confident_readonly("read_file", None));
+        assert!(!is_confident_readonly("writeFile", None));
+        assert!(!is_confident_readonly("create_issue_comment", None));
+        assert!(!is_confident_readonly("delete_branch", None));
+        assert!(!is_confident_readonly("manage_account", None));
+        assert!(!is_confident_readonly("mystery_action", None));
+        assert!(is_confident_readonly(
             "run_readonly_query",
             Some(&json!({"readOnlyHint": true}))
         ));
-        assert!(is_mutating_tool(
+        assert!(!is_confident_readonly(
             "inspect_thing",
             Some(&json!({"readOnlyHint": false}))
         ));
-        assert!(is_mutating_tool(
+        assert!(!is_confident_readonly(
             "get_thing",
             Some(&json!({"readOnlyHint": true, "destructiveHint": true}))
+        ));
+    }
+
+    #[test]
+    fn scoped_guestpass_entry_excludes_tap() {
+        assert!(is_scoped_guestpass_entry(
+            Some("guestpass"),
+            &["standby".into()]
+        ));
+        assert!(is_scoped_guestpass_entry(
+            Some("/usr/local/bin/guestpass"),
+            &["connect".into()]
+        ));
+        assert!(!is_scoped_guestpass_entry(
+            Some("guestpass"),
+            &["tap".into(), "--".into(), "npx".into()]
         ));
     }
 
