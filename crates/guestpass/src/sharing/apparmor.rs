@@ -84,6 +84,30 @@ pub(super) fn remedy(without_namespaces: bool) -> Option<&'static str> {
     )
 }
 
+/// What to say when commands cannot be shared inside a container: Docker's
+/// default seccomp profile keeps guestpass from the namespaces its sandbox
+/// is built from. Like [`remedy`], it names what may be in the way and the
+/// guide, and leaves the refusal as it is.
+pub(super) fn container_remedy(without_namespaces: bool) -> Option<&'static str> {
+    (without_namespaces && in_container()).then_some(
+        ". This looks like a container, whose default seccomp profile blocks the sandbox: \
+         start it with --security-opt seccomp=unconfined (where the host uses AppArmor, \
+         with a profile that allows mounts too). See \"Inside a Docker container\" in the \
+         remote host guide",
+    )
+}
+
+fn in_container() -> bool {
+    use std::path::Path;
+    Path::new("/.dockerenv").exists()
+        || Path::new("/run/.containerenv").exists()
+        || std::fs::read_to_string("/proc/1/cgroup").is_ok_and(|cgroups| {
+            ["docker", "containerd", "kubepods", "libpod"]
+                .iter()
+                .any(|name| cgroups.contains(name))
+        })
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {

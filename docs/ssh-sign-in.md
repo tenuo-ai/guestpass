@@ -54,7 +54,7 @@ export SSH_AUTH_SOCK=/tmp/guestpass-ssh.sock
 
 - **Hosts.** Use host names or `Host` names from `~/.ssh/config`. Each host must already be in your `known_hosts`, so connect once with `ssh HOST` first. guestpass pins each host to the keys `known_hosts` holds for it.
 - **Key.** guestpass uses the key your SSH agent holds. If the agent holds more than one, name one with `--ssh-key ~/.ssh/id_ed25519.pub` or with its `SHA256:` fingerprint.
-- **Approval.** Each sign-in waits for your OK, on Telegram or with `guestpass owner --control-file FILE approve-call ID` when you start with `--control-file FILE`. The approval request shows the host, the user and the server's key fingerprint. Add `--ssh-sign-in-without-asking` to skip it.
+- **Approval.** Each sign-in waits for your OK, on Telegram or with `guestpass owner --control-file FILE approve-call ID` when you start with `--control-file FILE`. The approval request shows the host, the user and the server's key fingerprint. Answer within two minutes: the server waits for the signature only as long as its `LoginGraceTime` (120 s by default in OpenSSH), and closes a sign-in that waits longer. Add `--ssh-sign-in-without-asking` to skip it.
 
 `ssh-add -l` in the box lists the one key you shared. The box does not have the key itself.
 

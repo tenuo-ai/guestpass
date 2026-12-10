@@ -358,6 +358,10 @@ async fn serve(mut stream: UnixStream, current: &Current) -> Result<()> {
     Ok(())
 }
 
+/// How long an approval may take before the server likely gave up on the
+/// sign-in: sshd's LoginGraceTime is 120 s unless set otherwise.
+const LOGIN_GRACE_WARNING: std::time::Duration = std::time::Duration::from_secs(110);
+
 /// Has the owner's machine sign one sign-in request.
 async fn sign(
     guest: &Guest,
@@ -392,6 +396,7 @@ async fn sign(
         data: b64(data),
         flags,
     };
+    let asked = std::time::Instant::now();
     let output = remote::call_output(
         &guest.endpoint,
         &guest.ticket,
@@ -413,6 +418,13 @@ async fn sign(
         output["host"].as_str().unwrap_or("?"),
         output["user"].as_str().unwrap_or("?")
     );
+    let waited = asked.elapsed();
+    if waited >= LOGIN_GRACE_WARNING {
+        eprintln!(
+            "guestpass ssh-agent: the approval took {} s. Servers usually close a sign-in that waits more than 120 s (sshd's LoginGraceTime): if the connection closes now, sign in again and approve sooner.",
+            waited.as_secs()
+        );
+    }
     Ok(signature)
 }
 
