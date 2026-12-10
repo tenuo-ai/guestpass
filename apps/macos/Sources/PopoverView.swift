@@ -717,10 +717,7 @@ struct PopoverView: View {
             HStack {
                 Spacer()
                 Button(editingPreset != nil ? "Save Changes" : "Save Project") {
-                    let reads = newReadFiles
-                        .split(separator: ",")
-                        .map { $0.trimmingCharacters(in: .whitespaces) }
-                        .filter { !$0.isEmpty }
+                    let reads = editedReadPaths(newReadFiles, original: editingPreset?.spec.reads)
                     let saved = controller.saveNewPreset(
                         projectPath: newProjectPath,
                         named: newPresetName.isEmpty ? nil : newPresetName,
@@ -1167,7 +1164,7 @@ struct PopoverView: View {
                     .font(.system(size: 12))
                     .foregroundColor(.red)
                 HStack {
-                    Button("Try Again") { controller.startPairing() }
+                    Button("Try Again") { controller.retryPairing() }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                     Spacer()
@@ -1300,6 +1297,7 @@ struct PopoverView: View {
                 }
                 .pickerStyle(.segmented)
                 .controlSize(.mini)
+                .disabled(controller.isWaitingToPair)
                 .onChange(of: controller.useDirectPairing) { _, _ in
                     controller.startPairing()
                 }

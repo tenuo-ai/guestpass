@@ -314,3 +314,19 @@ final class PrivateSessionsDirectory {
         return SessionDescriptorFile(name: name, data: result, modified: Int(info.st_mtimespec.tv_sec))
     }
 }
+
+/// For older descriptors without a PID, wait for the host address lock to go.
+func externalSessionHasEnded(pid: Int32, addressLock: URL) -> Bool {
+    if pid > 0 {
+        if kill(pid, 0) == 0 { return false }
+        return errno == ESRCH
+    }
+    var info = stat()
+    return lstat(addressLock.path, &info) != 0 && errno == ENOENT
+}
+
+/// Preserve existing paths verbatim when the comma-separated field is unchanged.
+func editedReadPaths(_ text: String, original: [String]?) -> [String] {
+    if let original, text == original.joined(separator: ", ") { return original }
+    return text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+}
