@@ -287,12 +287,11 @@ fn audit_is_static_by_default_maps_recipes_probes_on_opt_in_and_never_leaks_secr
         "must respect KUBECONFIG:\n{static_stdout}"
     );
     assert!(
-        static_stdout.contains("Also      GCP"),
-        "GCP findings:\n{static_stdout}"
+        static_stdout.contains("Also      GCP") && !static_stdout.contains("~/.pgpass"),
+        "GCP findings without double-counting ~/.pgpass:\n{static_stdout}"
     );
     assert!(
-        static_stdout.contains("Codex CLI · http · embedded credential in url")
-            && static_stdout.contains("embedded credential in url"),
+        static_stdout.contains("Codex CLI · http · URL credential in config"),
         "Codex TOML + URL query credential:\n{static_stdout}"
     );
     assert!(
@@ -311,13 +310,18 @@ fn audit_is_static_by_default_maps_recipes_probes_on_opt_in_and_never_leaks_secr
         .env("CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH", "1")
         .output()
         .unwrap();
-    let names = serde_json::from_slice::<Value>(&as_json.stdout).unwrap()["ambient_host"]
-        ["shell_secret_env_vars"]
-        .to_string();
+    let as_json_val = serde_json::from_slice::<Value>(&as_json.stdout).unwrap();
+    let names = as_json_val["ambient_host"]["shell_secret_env_vars"].to_string();
     assert!(
         names.contains("DEMO_TEST_API_TOKEN")
             && !names.contains("CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH"),
         "flag env var must not false-positive: {names}"
+    );
+    assert!(
+        as_json_val["host_credential_paths"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|v| v == "~/.pgpass")),
+        "JSON host_credential_paths must still include ~/.pgpass: {as_json_val}"
     );
     // The commands it suggests write under ~/.guestpass. (A path it
     // reports, such as this test's KUBECONFIG, may be anywhere: on Linux
@@ -378,8 +382,9 @@ fn audit_is_static_by_default_maps_recipes_probes_on_opt_in_and_never_leaks_secr
     let probed_only_stdout = String::from_utf8_lossy(&probed_only.stdout);
     assert!(
         probed_only_stdout.contains("\nNext\n")
-            && !probed_only_stdout.contains("guestpass audit --probe"),
-        "already-probed run must not suggest re-running --probe for failed servers:\n{probed_only_stdout}"
+            && !probed_only_stdout.contains("guestpass audit --probe")
+            && probed_only_stdout.contains("(checkout, pass --probe-project to inspect)"),
+        "already-probed run must not suggest re-running --probe and should explain skipped checkout:\n{probed_only_stdout}"
     );
     assert!(
         probed_stdout.contains("4 tools") && probed_stdout.contains("3 can change things"),
@@ -395,6 +400,7 @@ fn audit_is_static_by_default_maps_recipes_probes_on_opt_in_and_never_leaks_secr
     assert!(
         probed_stdout.contains("Try it with Claude Code here")
             && probed_stdout.contains("--admit \"$(guestpass identity 2>/dev/null)\"")
+            && probed_stdout.contains("--identity ~/.guestpass/ci.key --claude")
             && !probed_stdout.contains("Use it with your paired agent"),
         "unpaired next step:\n{probed_stdout}"
     );
@@ -849,6 +855,12 @@ assert "ok:get_issue" in out
     .unwrap();
     std::fs::set_permissions(&fake_claude, std::fs::Permissions::from_mode(0o755)).unwrap();
 
+    std::fs::write(
+        dir.path().join(".mcp.json"),
+        r#"{"mcpServers":{"proj":{"command":"echo"}}}"#,
+    )
+    .unwrap();
+
     let output = Command::new(GUESTPASS)
         .args([
             "tap",
@@ -897,7 +909,9 @@ assert "ok:get_issue" in out
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains("~/.guestpass/tap/github-scoped.json")
-            && stderr.contains("~/.guestpass/control.json"),
+            && stderr.contains("~/.guestpass/control.json")
+            && stderr.contains("--identity ~/.guestpass/ci.key --claude")
+            && stderr.contains("project .mcp.json in this folder is not watched"),
         "stderr:\n{stderr}"
     );
 
@@ -1142,8 +1156,65 @@ assert "ok:get_issue" in out
     assert!(
         stderr.contains("guestpass tap --codex summary")
             && stderr.contains("Try it with Codex here")
+            && stderr.contains("--identity ~/.guestpass/ci.key --codex")
             && !stderr.contains("ghp_synthetic"),
         "stderr:\n{stderr}"
+    );
+
+    // Missing ~/.codex/config.toml gives a clean error without a raw OS error.
+    let empty_home = dir.path().join("empty_codex_home");
+    std::fs::create_dir_all(&empty_home).unwrap();
+    let missing = Command::new(GUESTPASS)
+        .args(["tap", "--codex"])
+        .env("HOME", &empty_home)
+        .output()
+        .unwrap();
+    let missing_err = String::from_utf8_lossy(&missing.stderr);
+    assert!(
+        !missing.status.success()
+            && missing_err.contains("no ~/.codex/config.toml found")
+            && !missing_err.contains("os error"),
+        "missing codex config stderr:\n{missing_err}"
+    );
+
+    // Non-NotFound metadata errors (e.g. symlink loop on ~/.codex) must not be
+    // masked as "no ~/.codex/config.toml found".
+    let loop_home = dir.path().join("loop_codex_home");
+    std::fs::create_dir_all(&loop_home).unwrap();
+    std::os::unix::fs::symlink(loop_home.join(".codex"), loop_home.join(".codex")).unwrap();
+    let looped = Command::new(GUESTPASS)
+        .args(["tap", "--codex"])
+        .env("HOME", &loop_home)
+        .output()
+        .unwrap();
+    let looped_err = String::from_utf8_lossy(&looped.stderr);
+    assert!(
+        !looped.status.success()
+            && looped_err.contains("could not read")
+            && !looped_err.contains("no ~/.codex/config.toml found"),
+        "symlink-loop codex stderr:\n{looped_err}"
+    );
+
+    // When all Codex stdio servers have names Codex cannot override with -c,
+    // name them instead of saying none were found.
+    let weird_home = dir.path().join("weird_codex_home");
+    std::fs::create_dir_all(weird_home.join(".codex")).unwrap();
+    std::fs::write(
+        weird_home.join(".codex/config.toml"),
+        "[mcp_servers.\"my.weird server\"]\ncommand = \"python3\"\n",
+    )
+    .unwrap();
+    let weird = Command::new(GUESTPASS)
+        .args(["tap", "--codex"])
+        .env("HOME", &weird_home)
+        .output()
+        .unwrap();
+    let weird_err = String::from_utf8_lossy(&weird.stderr);
+    assert!(
+        !weird.status.success()
+            && weird_err.contains("my.weird server")
+            && weird_err.contains("none of the stdio MCP servers"),
+        "skipped-only codex stderr:\n{weird_err}"
     );
 }
 

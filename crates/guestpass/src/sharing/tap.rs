@@ -750,6 +750,11 @@ async fn run_claude_tap(args: Tap) -> Result<()> {
         &wrapped,
         "~/.claude.json is untouched; temporary MCP config will be removed on exit.",
     );
+    if cwd.join(".mcp.json").exists() {
+        eprintln!(
+            "  Note: project .mcp.json in this folder is not watched (only ~/.claude.json servers are wrapped)."
+        );
+    }
 
     let mut child = Command::new(&args.claude_bin)
         .arg("--strict-mcp-config")
@@ -1061,10 +1066,17 @@ async fn run_codex_tap(args: Tap) -> Result<()> {
             None => false,
         })
         .collect();
-    ensure!(
-        !stdio.is_empty(),
-        "no stdio MCP servers of your own found in ~/.codex/config.toml; add one or run `guestpass tap -- <server-cmd>`"
-    );
+    if stdio.is_empty() {
+        if !skipped.is_empty() {
+            bail!(
+                "none of the stdio MCP servers in ~/.codex/config.toml can be wrapped with -c ({}); run `guestpass tap -- <server-cmd>` for one directly",
+                skipped.join(", ")
+            );
+        }
+        bail!(
+            "no stdio MCP servers of your own found in ~/.codex/config.toml; add one or run `guestpass tap -- <server-cmd>`"
+        );
+    }
 
     let tap_dir = home.join(".guestpass").join("tap");
     ensure_private_dir(&home.join(".guestpass"))?;
