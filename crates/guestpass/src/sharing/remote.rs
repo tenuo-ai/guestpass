@@ -815,6 +815,15 @@ impl McpServer {
                             Err(error) if error.is::<network::Failed>() => {
                                 Ok(failed(&error.to_string()))
                             }
+                            Err(error) if error.is::<network::OwnerSaidNo>() => {
+                                Ok(failed(&error.to_string()))
+                            }
+                            // No answer: said as on the first attempt, and
+                            // not made a third time.
+                            Err(error) if network::unanswered(&error) => {
+                                self.recent.forget();
+                                Ok(failed(network::NO_ANSWER))
+                            }
                             Err(_) => Ok(refused()),
                         }
                     }
