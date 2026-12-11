@@ -76,7 +76,7 @@ When a Linux or macOS job fails, the hold step keeps the runner up for your agen
 
 ```yaml
 - if: failure()
-  uses: tenuo-ai/guestpass-hold@v0.1.15
+  uses: tenuo-ai/guestpass-hold@v0.1.16
   with:
     admit: ${{ vars.GUESTPASS_KEY }}
     list: .
