@@ -250,3 +250,130 @@ fn record_verifies(record: &Path) -> bool {
         .unwrap()
         .success()
 }
+
+/// What a guest is told when a call fails on the host, and once the
+/// session is over: the reason, and at once, not after the host has had
+/// its time to answer. Read only, so it runs on any machine. The session
+/// starts on a home with no `~/.guestpass`, the folder of its control file.
+#[test]
+fn a_guest_is_told_why_a_call_failed_and_when_the_session_is_over() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let home = base.join("home");
+    let project = home.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("gone.txt"), "soon gone\n").unwrap();
+    let key = base.join("guest.key");
+    let made = Command::new(GUESTPASS)
+        .args(["identity", "--out"])
+        .arg(&key)
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let public = String::from_utf8(made.stdout).unwrap();
+    let public = public.lines().last().unwrap().trim().to_string();
+
+    let control = home.join(".guestpass/control/owner.json");
+    assert!(!home.join(".guestpass/control").exists());
+    let seconds = 25;
+    let mut host = Command::new(GUESTPASS)
+        .arg("expose")
+        .arg(&project)
+        .args(["--no-auto", "--seconds", &seconds.to_string()])
+        .arg("--control-file")
+        .arg(&control)
+        .arg("--evidence")
+        .arg(base.join("record.json"))
+        .args(["--read", "gone.txt", "--admit", &public])
+        .env("HOME", &home)
+        .current_dir(&project)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let host_out = lines(host.stdout.take().unwrap());
+    let host_err = lines(host.stderr.take().unwrap());
+    let mut host = Running(host);
+    let until = Instant::now() + Duration::from_secs(60);
+    let ticket = loop {
+        if let Ok(line) = host_out.recv_timeout(Duration::from_millis(200))
+            && let Some(rest) = line.strip_prefix("guestpass connect ")
+        {
+            break rest.split_whitespace().next().unwrap().to_string();
+        }
+        if let Some(status) = host.0.try_wait().unwrap() {
+            panic!(
+                "the session ended before it started ({status}):\n{}",
+                drain(&host_err)
+            );
+        }
+        assert!(
+            Instant::now() < until,
+            "the session printed no connect line"
+        );
+    };
+    // The control file's folder was made, private to the owner.
+    use std::os::unix::fs::PermissionsExt;
+    let folder = std::fs::metadata(home.join(".guestpass/control")).unwrap();
+    assert_eq!(folder.permissions().mode() & 0o777, 0o700);
+    assert!(control.exists());
+
+    let mut connect = Command::new(GUESTPASS)
+        .args(["connect", &ticket, "--identity"])
+        .arg(&key)
+        .env("HOME", &home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut guest = Guest {
+        stdin: connect.stdin.take().unwrap(),
+        answers: lines(connect.stdout.take().unwrap()),
+        next: 0,
+    };
+    let _connect = Running(connect);
+    guest.ask(
+        "initialize",
+        json!({"protocolVersion": "2025-06-18", "capabilities": {},
+               "clientInfo": {"name": "shared-command-test", "version": "0"}}),
+    );
+    guest.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    let until = Instant::now() + Duration::from_secs(60);
+    let (item, ends) = loop {
+        let (status, _) = guest.tool("guestpass_status", json!({}));
+        if let Some(id) = status["items"][0]["id"].as_u64() {
+            break (id, status["deadline"].as_u64().unwrap());
+        }
+        assert!(Instant::now() < until, "nothing was granted: {status}");
+        std::thread::sleep(Duration::from_millis(300));
+    };
+    let (read, refused) = guest.tool("guestpass_call", json!({"item": item}));
+    assert!(!refused, "{read}");
+
+    // The file goes: the guest is told so, and nothing of the host's path.
+    std::fs::remove_file(project.join("gone.txt")).unwrap();
+    let (missing, refused) = guest.tool("guestpass_call", json!({"item": item}));
+    assert!(refused, "{missing}");
+    let said = missing.to_string();
+    assert!(said.contains("no longer on the machine"), "{said}");
+    assert!(!said.contains(&*base.to_string_lossy()), "{said}");
+
+    // Past the session's end, as the host gave it, the guest is told at once.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    std::thread::sleep(Duration::from_secs(ends.saturating_sub(now) + 2));
+    let asked = Instant::now();
+    let (after, refused) = guest.tool("guestpass_call", json!({"item": item}));
+    assert!(refused, "{after}");
+    assert!(after.to_string().contains("session has ended"), "{after}");
+    assert!(
+        asked.elapsed() < Duration::from_secs(5),
+        "answered after {:?}: {after}",
+        asked.elapsed()
+    );
+}

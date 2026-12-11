@@ -199,7 +199,7 @@ Under the hood, the runner mints a [Tenuo](https://github.com/tenuo-ai/tenuo) wa
 ## What this does not protect against
 
 - **Model provider exposure:** Whatever your local agent reads from the runner may be sent to its LLM provider.
-- **Writable project files during an allowed command:** A shared command runs offline and cannot read secret filenames or modify `.claude`, `.cursor`, CI workflows, or hook configurations, but it can still read other non-secret files in the project directory while executing.
+- **Writable project files during an allowed command:** A shared command runs offline and cannot read secret filenames or modify `.claude`, `.cursor`, CI workflows, or hook configurations, but it can still read other non-secret files in the project directory, and files outside the home folder such as system files, while executing.
 - **Fork pull requests when `allow-forks: true` is set:** A fork PR controls the repository code and workflow inputs on the runner, so leave `allow-forks` at its default (`false`) unless you trust the fork's code.
 
 See [Send and receive a guestpass](multi-user-sharing.md#after-a-failed-ci-job) for full flag documentation and Ubuntu AppArmor details.
