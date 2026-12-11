@@ -39,7 +39,7 @@ export function checkRegistry(record, version) {
 }
 
 export async function retry(label, operation, {
-  attempts = 8, delayMs = 15000,
+  attempts = 20, delayMs = 20000,
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
   log = message => process.stderr.write(`${message}\n`),
 } = {}) {
@@ -112,11 +112,11 @@ export function installAndCheck(version, platform) {
 async function main() {
   const { values } = parseArgs({ options: {
     check: { type: 'string' }, version: { type: 'string' }, platform: { type: 'string' },
-    attempts: { type: 'string', default: '8' },
+    attempts: { type: 'string', default: '20' },
   } });
   const { check, version, platform } = values;
-  if (!/^[1-8]$/.test(values.attempts)) throw new Error('--attempts must be between 1 and 8');
   const attempts = Number(values.attempts);
+  if (!/^\d+$/.test(values.attempts) || attempts < 1 || attempts > 30) throw new Error('--attempts must be between 1 and 30');
   if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version ?? '')) throw new Error('--version must be an explicit release version');
   const label = `${check}${platform ? ` ${platform}` : ''}, expected release ${version}`;
   if (check === 'manifest') {
