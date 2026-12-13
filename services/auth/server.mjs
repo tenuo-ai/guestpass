@@ -196,6 +196,7 @@ export async function startAuth({
     ],
     scopes: ["openid", "offline_access", "guestpass"],
     responseTypes: ["code"],
+    clientAuthMethods: ["none", "client_secret_basic", "client_secret_post"],
     pkce: { required: () => true },
     features: {
       devInteractions: { enabled: false },
@@ -258,11 +259,14 @@ export async function startAuth({
     extraClientMetadata: {
       properties: ["guestpass_policy"],
       validator(ctx, _key, _value, metadata) {
-        // The confidential introspection client is static. Dynamic clients must
-        // use the public authorization-code flow, without remote key fetching.
+        // The introspection client is static. Dynamic clients must use the
+        // authorization-code flow with PKCE and simple client auth (public or
+        // shared secret), without remote key fetching.
         if (
           ctx &&
-          (metadata.token_endpoint_auth_method !== "none" ||
+          (!["none", "client_secret_basic", "client_secret_post"].includes(
+            metadata.token_endpoint_auth_method,
+          ) ||
             metadata.jwks_uri ||
             metadata.sector_identifier_uri ||
             metadata.request_uris?.length ||
@@ -271,7 +275,7 @@ export async function startAuth({
             ))
         ) {
           throw new errors.InvalidClientMetadata(
-            "only public authorization-code clients are supported",
+            "only authorization-code clients with none, client_secret_basic, or client_secret_post auth are supported",
           );
         }
         // The name is shown to the person who approves: a short line of

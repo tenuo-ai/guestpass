@@ -227,6 +227,10 @@ test("real OAuth: discovery, DCR, resource, PKCE, two subjects, replay, restart,
       discovery.value.code_challenge_methods_supported.includes("S256"),
     );
     assert.ok(discovery.value.scopes_supported.includes("guestpass"));
+    assert.deepEqual(
+      [...discovery.value.token_endpoint_auth_methods_supported].sort(),
+      ["client_secret_basic", "client_secret_post", "none"],
+    );
     assert.equal(
       (await f.request(`${f.admin}/interactions/login?login_challenge=x`))
         .status,
@@ -345,7 +349,8 @@ test("registration rejects privileged clients; introspection and wrong resource 
   const f = await fixture();
   try {
     for (const override of [
-      { token_endpoint_auth_method: "client_secret_basic" },
+      { token_endpoint_auth_method: "client_secret_jwt" },
+      { token_endpoint_auth_method: "private_key_jwt" },
       { grant_types: ["client_credentials"] },
       { jwks_uri: "http://127.0.0.1/private" },
       // Nothing a registration names is fetched by the service.
@@ -397,6 +402,86 @@ test("registration rejects privileged clients; introspection and wrong resource 
       false,
       "refresh credentials cannot authorize MCP calls",
     );
+    // Hosted web MCP clients (e.g. Claude.ai) register as confidential clients
+    // using client_secret_post, client_secret_basic, or the RFC 7591 default.
+    for (const method of ["client_secret_post", "client_secret_basic", undefined]) {
+      const payload = {
+        client_name: "Claude",
+        redirect_uris: ["https://claude.ai/api/mcp/auth_callback"],
+        grant_types: ["authorization_code", "refresh_token"],
+        response_types: ["code"],
+        ...(method ? { token_endpoint_auth_method: method } : {}),
+      };
+      const reg = await f.request(`${f.issuer}/reg`, {
+        method: "POST",
+        data: payload,
+      });
+      assert.equal(reg.status, 201, `${method}: ${JSON.stringify(reg.value)}`);
+      assert.equal(
+        reg.value.token_endpoint_auth_method,
+        method ?? "client_secret_basic",
+      );
+      assert.ok(reg.value.client_secret, "confidential client must receive a secret");
+      const webAuth = await f.authorize(reg.value);
+      // Token exchange without client_secret must fail.
+      assert.equal((await f.exchange(reg.value, webAuth)).status, 401);
+      // Fresh authorization exchanged with the registered auth method succeeds.
+      const webAuth2 = await f.authorize(reg.value);
+      const tokenReq =
+        reg.value.token_endpoint_auth_method === "client_secret_post"
+          ? f.request(`${f.issuer}/token`, {
+              method: "POST",
+              form: true,
+              data: {
+                client_id: reg.value.client_id,
+                client_secret: reg.value.client_secret,
+                grant_type: "authorization_code",
+                code: webAuth2.query.code,
+                redirect_uri: reg.value.redirect_uris[0],
+                code_verifier: webAuth2.verifier,
+                resource: `${f.gateway}/mcp`,
+              },
+            })
+          : f.request(`${f.issuer}/token`, {
+              method: "POST",
+              form: true,
+              headers: {
+                authorization: `Basic ${Buffer.from(`${reg.value.client_id}:${reg.value.client_secret}`).toString("base64")}`,
+              },
+              data: {
+                grant_type: "authorization_code",
+                code: webAuth2.query.code,
+                redirect_uri: reg.value.redirect_uris[0],
+                code_verifier: webAuth2.verifier,
+                resource: `${f.gateway}/mcp`,
+              },
+            });
+      const webTok = await tokenReq;
+      assert.equal(webTok.status, 200, `${method}: ${JSON.stringify(webTok.value)}`);
+      // Dynamically registered confidential clients must still not introspect tokens,
+      // even when authenticating with their registered client_secret method.
+      const introspectAttempt =
+        reg.value.token_endpoint_auth_method === "client_secret_post"
+          ? await f.request(`${f.admin}/token/introspection`, {
+              method: "POST",
+              form: true,
+              data: {
+                client_id: reg.value.client_id,
+                client_secret: reg.value.client_secret,
+                token: webTok.value.access_token,
+              },
+            })
+          : await f.request(`${f.admin}/token/introspection`, {
+              method: "POST",
+              form: true,
+              headers: {
+                authorization: `Basic ${Buffer.from(`${reg.value.client_id}:${reg.value.client_secret}`).toString("base64")}`,
+              },
+              data: { token: webTok.value.access_token },
+            });
+      assert.equal(introspectAttempt.status, 200);
+      assert.equal(introspectAttempt.value.active, false);
+    }
     // Native desktop MCP clients (Cursor, VS Code) register custom-scheme
     // redirect URIs without sending application_type="native".
     for (const uri of [
