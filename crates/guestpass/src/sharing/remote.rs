@@ -528,7 +528,7 @@ fn tool_annotations(target: &Target, title: &str) -> Value {
             json!({
                 "title": title,
                 "readOnlyHint": false,
-                "destructiveHint": false,
+                "destructiveHint": open_world,
                 "openWorldHint": open_world
             })
         }
@@ -550,13 +550,13 @@ fn tool_annotations(target: &Target, title: &str) -> Value {
             // unknown remote tools as read-only.
             let destructive = upstream
                 .and_then(|a| a.get("destructiveHint"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let read_only = !destructive
+                .and_then(Value::as_bool);
+            let read_only = destructive != Some(true)
                 && upstream
                     .and_then(|a| a.get("readOnlyHint"))
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+            let destructive = destructive.unwrap_or(!read_only);
             let open_world = upstream
                 .and_then(|a| a.get("openWorldHint"))
                 .and_then(Value::as_bool)
@@ -1424,6 +1424,10 @@ mod tests {
 
     #[test]
     fn definitions_include_titles_and_annotations_for_all_target_kinds() {
+        let host = guestpass_manifest::RemoteHost {
+            alias: "build".into(),
+            host_key: "fixture".into(),
+        };
         let cases: Vec<(Item, &str, bool, bool, bool)> = vec![
             (
                 Item {
@@ -1494,7 +1498,7 @@ mod tests {
                 },
                 "Run gh pr view",
                 false,
-                false,
+                true,
                 true,
             ),
             (
@@ -1535,7 +1539,7 @@ mod tests {
                 },
                 "create_comment (github)",
                 false,
-                false,
+                true,
                 true,
             ),
             (
@@ -1583,6 +1587,61 @@ mod tests {
                 },
                 "List Linear issues",
                 true,
+                false,
+                true,
+            ),
+            (
+                Item {
+                    id: 9,
+                    selector: "files".into(),
+                    target: Target::Stat { path: "src".into() },
+                },
+                "Stat src",
+                true,
+                false,
+                false,
+            ),
+            (
+                Item {
+                    id: 10,
+                    selector: "env".into(),
+                    target: Target::EnvInfo,
+                },
+                "Inspect host environment",
+                true,
+                false,
+                false,
+            ),
+            (
+                Item {
+                    id: 11,
+                    selector: "remote".into(),
+                    target: Target::Remote {
+                        name: "logs".into(),
+                        host: host.clone(),
+                        argv: vec!["logs".into()],
+                        params: Default::default(),
+                        sudo: false,
+                        timeout_s: 10,
+                    },
+                },
+                "Run logs on build",
+                false,
+                true,
+                true,
+            ),
+            (
+                Item {
+                    id: 12,
+                    selector: "ssh".into(),
+                    target: Target::SignIn {
+                        key: "fixture".into(),
+                        hosts: vec![host],
+                        plain: vec![],
+                    },
+                },
+                "SSH sign-in",
+                false,
                 false,
                 true,
             ),

@@ -234,7 +234,7 @@ fn own_tools(at_address: bool) -> Vec<Value> {
             "name": "guestpass_session",
             "title": "Check or manage guestpass session",
             "description": "Where things stand: no guestpass, a request the owner has not answered (with its link), or a guestpass in use (with its number and its items). action=wait waits for the owner's answer to an open request. action=disconnect drops an open request, or ends the guestpass in use.",
-            "annotations": {"title": "Check or manage guestpass session", "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
+            "annotations": {"title": "Check or manage guestpass session", "readOnlyHint": false, "destructiveHint": true, "openWorldHint": false},
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -257,7 +257,7 @@ fn own_tools(at_address: bool) -> Vec<Value> {
             "name": "guestpass_call",
             "title": "Call granted guestpass item",
             "description": "Use one item of the guestpass in use, by the guestpass's number and the item's. It works when your client has not yet shown the item's own tool. A number from an earlier guestpass is refused.",
-            "annotations": {"title": "Call granted guestpass item", "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
+            "annotations": {"title": "Call granted guestpass item", "readOnlyHint": false, "destructiveHint": true, "openWorldHint": true},
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1548,6 +1548,9 @@ mod tests {
             .iter()
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
+        let call = &sent["tools"][2]["annotations"];
+        assert_eq!(call["destructiveHint"], true);
+        assert_eq!(call["openWorldHint"], true);
         assert_eq!(
             names,
             ["guestpass_request", "guestpass_session", "guestpass_call"]

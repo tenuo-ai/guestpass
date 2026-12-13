@@ -550,7 +550,7 @@ pub(super) fn build_tools(status: Option<&Value>) -> Vec<Value> {
             "name": "guestpass_call",
             "title": "Call granted guestpass item",
             "description": "Execute one exact item returned by guestpass_status. Prefer the dedicated gp<id>_* tools when available. Pass optional `offset` for read_file items or `arguments` for upstream MCP tools.",
-            "annotations": {"title": "Call granted guestpass item", "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
+            "annotations": {"title": "Call granted guestpass item", "readOnlyHint": false, "destructiveHint": true, "openWorldHint": true},
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1502,6 +1502,9 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
+        let call = &sent["tools"][1]["annotations"];
+        assert_eq!(call["destructiveHint"], true);
+        assert_eq!(call["openWorldHint"], true);
         assert_eq!(
             names,
             vec!["guestpass_status", "guestpass_call", "guestpass_done"]
