@@ -467,14 +467,128 @@ fn try_merge_flat_schema(
     Some(Value::Object(out))
 }
 
+fn tool_title(target: &Target) -> String {
+    match target {
+        Target::Read { path, .. } => format!("Read {path}"),
+        Target::List { path, .. } => format!("List {path}"),
+        Target::Stat { path } => format!("Stat {path}"),
+        Target::EnvInfo => "Inspect host environment".into(),
+        Target::Run { argv, .. } => {
+            let cmd = argv.join(" ");
+            if cmd.chars().count() > 64 {
+                let short: String = cmd.chars().take(61).collect();
+                format!("Run {short}...")
+            } else {
+                format!("Run {cmd}")
+            }
+        }
+        Target::Remote { name, host, .. } => format!("Run {name} on {}", host.alias),
+        Target::SignIn { .. } => "SSH sign-in".into(),
+        Target::Mcp {
+            definition,
+            tool,
+            server,
+            ..
+        } => definition
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                definition
+                    .get("annotations")
+                    .and_then(|a| a.get("title"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+            })
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{tool} ({server})")),
+    }
+}
+
+fn tool_annotations(target: &Target, title: &str) -> Value {
+    match target {
+        Target::Read { .. } | Target::List { .. } | Target::Stat { .. } | Target::EnvInfo => {
+            json!({
+                "title": title,
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            })
+        }
+        Target::Run {
+            host_grants,
+            network,
+            ..
+        } => {
+            let open_world = host_grants
+                .as_ref()
+                .is_some_and(|g| !g.destinations.is_empty())
+                || matches!(network, guestpass_manifest::Network::Online);
+            json!({
+                "title": title,
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "openWorldHint": open_world
+            })
+        }
+        Target::Remote { .. } => json!({
+            "title": title,
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "openWorldHint": true
+        }),
+        Target::SignIn { .. } => json!({
+            "title": title,
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "openWorldHint": true
+        }),
+        Target::Mcp { definition, .. } => {
+            let upstream = definition.get("annotations").and_then(Value::as_object);
+            // Fail closed on unannotated upstream tools so clients do not treat
+            // unknown remote tools as read-only.
+            let destructive = upstream
+                .and_then(|a| a.get("destructiveHint"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let read_only = !destructive
+                && upstream
+                    .and_then(|a| a.get("readOnlyHint"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+            let open_world = upstream
+                .and_then(|a| a.get("openWorldHint"))
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let mut ann = serde_json::Map::new();
+            ann.insert("title".into(), json!(title));
+            ann.insert("readOnlyHint".into(), json!(read_only));
+            ann.insert("destructiveHint".into(), json!(destructive));
+            if let Some(idempotent) = upstream
+                .and_then(|a| a.get("idempotentHint"))
+                .and_then(Value::as_bool)
+            {
+                ann.insert("idempotentHint".into(), json!(idempotent));
+            }
+            ann.insert("openWorldHint".into(), json!(open_world));
+            Value::Object(ann)
+        }
+    }
+}
+
 pub(super) fn definition(item: &Item, parts: bool) -> Value {
+    let title = tool_title(&item.target);
+    let annotations = tool_annotations(&item.target, &title);
     match &item.target {
         // What a person is shown for the tool, its description, is as for
         // any read. How to read on is said where the agent looks for it:
         // on the argument.
         Target::Read { .. } if parts => json!({
             "name": name(item),
+            "title": title,
             "description": tool_description(&item.target),
+            "annotations": annotations,
             "inputSchema": {
                 "type": "object",
                 "properties": {"offset": {
@@ -496,6 +610,8 @@ pub(super) fn definition(item: &Item, parts: bool) -> Value {
         } => {
             let mut d = definition.clone();
             d["name"] = json!(name(item));
+            d["title"] = json!(title);
+            d["annotations"] = annotations;
             let base = d["description"].as_str().unwrap_or("");
             let suffix = if fixed.is_empty() {
                 format!("Shared from {server}.")
@@ -518,12 +634,18 @@ pub(super) fn definition(item: &Item, parts: bool) -> Value {
         }
         Target::Run { params, .. } | Target::Remote { params, .. } if !params.is_empty() => json!({
             "name": name(item),
+            "title": title,
             "description": tool_description(&item.target),
+            "annotations": annotations,
             "inputSchema": guestpass_manifest::run_input_schema(params)
         }),
-        _ => {
-            json!({"name":name(item),"description":tool_description(&item.target),"inputSchema":{"type":"object","properties":{},"additionalProperties":false}})
-        }
+        _ => json!({
+            "name": name(item),
+            "title": title,
+            "description": tool_description(&item.target),
+            "annotations": annotations,
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+        }),
     }
 }
 pub(super) async fn call(
@@ -1298,5 +1420,184 @@ mod tests {
         let secret = json!({"file": "tests/.env", "n": 2, "filter": "login"});
         assert!(validate_arguments(&item, true, &secret).is_err());
         assert!(outside_pass(&item, true, &secret));
+    }
+
+    #[test]
+    fn definitions_include_titles_and_annotations_for_all_target_kinds() {
+        let cases: Vec<(Item, &str, bool, bool, bool)> = vec![
+            (
+                Item {
+                    id: 1,
+                    selector: "files".into(),
+                    target: Target::Read {
+                        path: "package.json".into(),
+                        max_bytes: 1024,
+                        file_id: guestpass_manifest::FileId { dev: 1, ino: 1 },
+                    },
+                },
+                "Read package.json",
+                true,
+                false,
+                false,
+            ),
+            (
+                Item {
+                    id: 2,
+                    selector: "files".into(),
+                    target: Target::List {
+                        path: "src".into(),
+                        depth: 2,
+                    },
+                },
+                "List src",
+                true,
+                false,
+                false,
+            ),
+            (
+                Item {
+                    id: 3,
+                    selector: "commands".into(),
+                    target: Target::Run {
+                        host_grants: None,
+                        argv: vec!["node".into(), "--version".into()],
+                        params: Default::default(),
+                        binary_sha256: "0".repeat(64),
+                        cwd: ".".into(),
+                        timeout_s: 60,
+                        network: guestpass_manifest::Network::Offline,
+                        env: Default::default(),
+                    },
+                },
+                "Run node --version",
+                false,
+                false,
+                false,
+            ),
+            (
+                Item {
+                    id: 4,
+                    selector: "commands".into(),
+                    target: Target::Run {
+                        host_grants: Some(guestpass_manifest::HostGrants {
+                            destinations: vec!["api.github.com:443".into()],
+                            secret_env: vec![],
+                        }),
+                        argv: vec!["gh".into(), "pr".into(), "view".into()],
+                        params: Default::default(),
+                        binary_sha256: "0".repeat(64),
+                        cwd: ".".into(),
+                        timeout_s: 60,
+                        network: guestpass_manifest::Network::Offline,
+                        env: Default::default(),
+                    },
+                },
+                "Run gh pr view",
+                false,
+                false,
+                true,
+            ),
+            (
+                Item {
+                    id: 5,
+                    selector: "mcp".into(),
+                    target: Target::Mcp {
+                        server: "github".into(),
+                        tool: "get_issue".into(),
+                        definition: json!({
+                            "name": "get_issue",
+                            "description": "Fetch an issue",
+                            "inputSchema": {"type": "object", "properties": {}},
+                            "annotations": {"readOnlyHint": true}
+                        }),
+                        fixed: Default::default(),
+                    },
+                },
+                "get_issue (github)",
+                true,
+                false,
+                true,
+            ),
+            (
+                Item {
+                    id: 6,
+                    selector: "mcp".into(),
+                    target: Target::Mcp {
+                        server: "github".into(),
+                        tool: "create_comment".into(),
+                        definition: json!({
+                            "name": "create_comment",
+                            "description": "Comment on an issue",
+                            "inputSchema": {"type": "object", "properties": {}}
+                        }),
+                        fixed: Default::default(),
+                    },
+                },
+                "create_comment (github)",
+                false,
+                false,
+                true,
+            ),
+            (
+                Item {
+                    id: 7,
+                    selector: "mcp".into(),
+                    target: Target::Mcp {
+                        server: "github".into(),
+                        tool: "delete_repo".into(),
+                        definition: json!({
+                            "name": "delete_repo",
+                            "title": "Delete repository",
+                            "description": "Delete a repository",
+                            "inputSchema": {"type": "object", "properties": {}},
+                            "annotations": {"readOnlyHint": true, "destructiveHint": true}
+                        }),
+                        fixed: Default::default(),
+                    },
+                },
+                "Delete repository",
+                false,
+                true,
+                true,
+            ),
+            (
+                Item {
+                    id: 8,
+                    selector: "mcp".into(),
+                    target: Target::Mcp {
+                        server: "linear".into(),
+                        tool: "list_issues".into(),
+                        definition: json!({
+                            "name": "list_issues",
+                            "description": "List issues",
+                            "inputSchema": {"type": "object", "properties": {}},
+                            "annotations": {
+                                "title": "List Linear issues",
+                                "readOnlyHint": true,
+                                "openWorldHint": "invalid",
+                                "idempotentHint": "invalid"
+                            }
+                        }),
+                        fixed: Default::default(),
+                    },
+                },
+                "List Linear issues",
+                true,
+                false,
+                true,
+            ),
+        ];
+
+        for (item, want_title, want_ro, want_destr, want_open) in cases {
+            let def = definition(&item, true);
+            let tool: rmcp::model::Tool =
+                serde_json::from_value(def.clone()).expect("must deserialize into rmcp Tool");
+            assert_eq!(tool.title.as_deref(), Some(want_title), "{def}");
+            let ann = tool.annotations.expect("annotations must be present");
+            assert_eq!(ann.title.as_deref(), Some(want_title), "{def}");
+            assert_eq!(ann.read_only_hint, Some(want_ro), "{def}");
+            assert_eq!(ann.destructive_hint, Some(want_destr), "{def}");
+            assert_eq!(ann.open_world_hint, Some(want_open), "{def}");
+        }
     }
 }

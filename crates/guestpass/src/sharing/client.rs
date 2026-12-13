@@ -541,12 +541,16 @@ pub(super) fn build_tools(status: Option<&Value>) -> Vec<Value> {
     let mut tools = vec![
         json!({
             "name": "guestpass_status",
+            "title": "Check guestpass status",
             "description": "Check owner admission and list the exact granted items. Call this after the owner approves access.",
+            "annotations": {"title": "Check guestpass status", "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
         }),
         json!({
             "name": "guestpass_call",
+            "title": "Call granted guestpass item",
             "description": "Execute one exact item returned by guestpass_status. Prefer the dedicated gp<id>_* tools when available. Pass optional `offset` for read_file items or `arguments` for upstream MCP tools.",
+            "annotations": {"title": "Call granted guestpass item", "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -560,7 +564,9 @@ pub(super) fn build_tools(status: Option<&Value>) -> Vec<Value> {
         }),
         json!({
             "name": "guestpass_done",
+            "title": "End guestpass session",
             "description": "Tell the owner you are finished. Your access through this guestpass ends at once and cannot be taken up again, so call it only when you have what you came for.",
+            "annotations": {"title": "End guestpass session", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false},
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
         }),
     ];
@@ -570,7 +576,9 @@ pub(super) fn build_tools(status: Option<&Value>) -> Vec<Value> {
         if active_grant(status).is_some_and(|g| can_delegate(&g)) {
             tools.push(json!({
                 "name": "guestpass_delegate",
+                "title": "Propose narrower grant",
                 "description": "Propose a narrower grant for another agent's public key. Requires owner admission. Never ask for a private key.",
+                "annotations": {"title": "Propose narrower grant", "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -587,7 +595,9 @@ pub(super) fn build_tools(status: Option<&Value>) -> Vec<Value> {
         if status["can_request"] == true {
             tools.push(json!({
                 "name": "guestpass_request_item",
+                "title": "Request another host item",
                 "description": "Ask the owner for one more item on the host when what you were given is not enough: a file to read (kind \"file\", with `path`), the file names under a folder (kind \"list\", with `path`), or one exact command to run (kind \"run\", with `argv`). Say why in `reason`: the person who decides reads it. This waits up to two minutes for the answer. On approval the item appears as a new tool and in guestpass_status.",
+                "annotations": {"title": "Request another host item", "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
                 "inputSchema": {
                     "type": "object",
                     "properties": {

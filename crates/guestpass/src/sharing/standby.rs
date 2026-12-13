@@ -208,7 +208,9 @@ fn own_tools(at_address: bool) -> Vec<Value> {
     vec![
         json!({
             "name": "guestpass_request",
+            "title": "Request a guestpass",
             "description": format!("Ask an owner for a guestpass: temporary access to what they choose to offer on their machine. {how} Nothing is shared until they answer. The granted tools then appear in this server, named p<guestpass>_gp<item>_..., and guestpass_session tells where things stand. One request is open at a time."),
+            "annotations": {"title": "Request a guestpass", "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -230,7 +232,9 @@ fn own_tools(at_address: bool) -> Vec<Value> {
         }),
         json!({
             "name": "guestpass_session",
+            "title": "Check or manage guestpass session",
             "description": "Where things stand: no guestpass, a request the owner has not answered (with its link), or a guestpass in use (with its number and its items). action=wait waits for the owner's answer to an open request. action=disconnect drops an open request, or ends the guestpass in use.",
+            "annotations": {"title": "Check or manage guestpass session", "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -251,7 +255,9 @@ fn own_tools(at_address: bool) -> Vec<Value> {
         }),
         json!({
             "name": "guestpass_call",
+            "title": "Call granted guestpass item",
             "description": "Use one item of the guestpass in use, by the guestpass's number and the item's. It works when your client has not yet shown the item's own tool. A number from an earlier guestpass is refused.",
+            "annotations": {"title": "Call granted guestpass item", "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
             "inputSchema": {
                 "type": "object",
                 "properties": {
