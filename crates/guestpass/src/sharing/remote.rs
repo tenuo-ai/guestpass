@@ -521,6 +521,7 @@ fn tool_annotations(target: &Target, title: &str) -> Value {
             network,
             ..
         } => {
+            // Even offline commands can modify the live project.
             let open_world = host_grants
                 .as_ref()
                 .is_some_and(|g| !g.destinations.is_empty())
@@ -528,7 +529,7 @@ fn tool_annotations(target: &Target, title: &str) -> Value {
             json!({
                 "title": title,
                 "readOnlyHint": false,
-                "destructiveHint": open_world,
+                "destructiveHint": true,
                 "openWorldHint": open_world
             })
         }
@@ -1475,7 +1476,7 @@ mod tests {
                 },
                 "Run node --version",
                 false,
-                false,
+                true,
                 false,
             ),
             (
