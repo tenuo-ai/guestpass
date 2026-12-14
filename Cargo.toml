@@ -36,7 +36,7 @@ guestpass-policy = { path = "crates/guestpass-policy" }
 
 # Keep the manifest compatible with tagged cross-release interop builds, which
 # still require 0.3.3. The application lockfile resolves this range to 0.3.8.
-tenuo = { version = "0.3.10", default-features = false, features = ["data-plane", "control-plane"] }
+tenuo = { version = "0.3.11", default-features = false, features = ["data-plane", "control-plane"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_jcs = "0.1"
