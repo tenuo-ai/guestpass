@@ -1,7 +1,4 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/media/guestpass-logo-dark.svg">
-  <img alt="guestpass" src="docs/media/guestpass-logo-light.svg" height="40">
-</picture>
+# <img src="docs/media/guestpass-mark.svg" alt="" height="30" align="absmiddle"> guestpass
 
 **Turn any machine into a scoped MCP server.**
 

@@ -47,6 +47,15 @@ bottom = max(30, baseline - hh.descent * s)
 pad = 1
 vb = f"0 {top - pad:.2f} {end + pad:.2f} {bottom - top + 2 * pad:.2f}"
 
+# The README pairs this mark with a heading in the page's own text color.
+with open(f"{out}/guestpass-mark.svg", "w") as mark:
+    mark.write(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 30">'
+        f'<path fill="#ba3c21" d="{MARK}"/>'
+        f'<path fill="#fff" d="{g_path}"/>'
+        "</svg>\n"
+    )
+
 for name, ink in (("light", "#222521"), ("dark", "#f5f3ed")):
     svg = (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{vb}" role="img" aria-label="guestpass">'
