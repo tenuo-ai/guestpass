@@ -1,5 +1,7 @@
 # <img src="docs/media/guestpass-mark.svg" alt="" height="30" align="absmiddle"> guestpass
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-tenuo-ai-guestpass-50bbf187/badge.svg)](https://www.tensorblock.co/mcp/servers/github-tenuo-ai-guestpass-50bbf187)
+
 **Turn any machine into a scoped MCP server.**
 
 Share exact files, commands and tools from any laptop, container, VM or CI runner. No shell, no copied secrets, and every session produces a signed record.
