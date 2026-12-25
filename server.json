@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.tenuo-ai/guestpass",
   "title": "Guestpass",
-  "description": "Let your coding agent use another machine, with chosen files, exact commands and local MCP tools.",
+  "description": "Turn any machine into a scoped MCP server. Share exact files, commands and tools. No shell.",
   "websiteUrl": "https://guest.tenuo.ai",
   "repository": {
     "url": "https://github.com/tenuo-ai/guestpass",

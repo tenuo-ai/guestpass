@@ -174,7 +174,6 @@ footer p { margin: 0; font-size: 12px; color: var(--muted); }
 .pass-tab[aria-selected="true"] { background: #f9f7f0; border-color: #f9f7f0; color: #192b43; font-weight: 600; }
 .pass-tab:focus-visible { outline: 2px solid #e5a18d; outline-offset: 3px; }
 .pass h2 { font-size: 30px; letter-spacing: -.8px; margin: 0 0 12px; }
-.pass-story { max-width: 600px; font-size: 15px; color: #d2dae3; margin: 0 0 28px; }
 .pass-lists { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; }
 .pass-lists h3 { font: 11px/1.5 var(--mono); letter-spacing: .3px; text-transform: uppercase; color: #b7c2cf; margin: 0 0 12px; }
 .pass-lists ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
@@ -217,6 +216,57 @@ footer p { margin: 0; font-size: 12px; color: var(--muted); }
   .works-with { grid-template-columns: 1fr; gap: 6px; }
 }
 @media(max-width:650px) { .hero-stacked h1 br { display: none; } }
+
+/* The home page's first screen: what it does and the command to try it on
+   one side, one example pass on the other. */
+.hero-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 520px); gap: 64px; align-items: start; padding: 48px 0 16px; }
+/* Set down from the top by hand, not centred on the pass, so that the text
+   stays where it is when another example makes the pass taller. */
+.hero-split-text { min-width: 0; padding-top: 68px; }
+.hero-split h1 { font-size: clamp(44px, 4.7vw, 60px); letter-spacing: -.04em; margin: 16px 0 0; }
+.hero-split-lede { max-width: 34rem; font-size: 18px; line-height: 28px; margin: 24px 0 0; }
+.hero-split-lede span { color: var(--muted); }
+.hero-split .quickstart { max-width: 34rem; margin: 32px 0 0; }
+.hero-split .quickstart pre { padding: 16px 20px; }
+.hero-split .quickstart-row button { background: var(--accent); color: #fff; border-left-color: var(--ink); }
+.hero-split .quickstart-row button:hover { background: #8f2d18; }
+.hero-split #install-panel > .small { margin: 12px 0 0; }
+.hero-split-more { margin: 0; }
+.hero-split-more a { display: inline-block; margin-top: 20px; }
+.hero-split .pass { grid-template-columns: 1fr; box-shadow: 0 1px 2px rgba(34,37,33,.08), 0 16px 40px rgba(34,37,33,.12); }
+.hero-split .pass-main { padding: 28px 32px 28px; }
+.hero-split .pass-head { margin-bottom: 24px; }
+.hero-split .pass h2 { font-size: 24px; line-height: 1.2; letter-spacing: -.02em; margin: 0 0 24px; text-wrap: balance; }
+.hero-split .pass-tabs { gap: 4px; }
+.hero-split .pass-tab { border-radius: 4px; padding: 4px 10px; }
+.hero-split .pass-lists { grid-template-columns: 1fr; gap: 20px; }
+.hero-split .pass-lists h3 { margin: 0 0 8px; }
+.hero-split .pass-stub { border-left: 0; border-top: 2px dashed #55657a; padding: 24px 32px 28px; }
+.hero-split .pass-stub::before, .hero-split .pass-stub::after { top: -13px; bottom: auto; }
+.hero-split .pass-stub::before { left: -12px; }
+.hero-split .pass-stub::after { left: auto; right: -12px; }
+.hero-split .pass-stub dl { grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto; gap: 20px; align-items: start; }
+.hero-split .pass-stub dd { font-size: 14px; line-height: 20px; white-space: nowrap; }
+.hero-split .pass-stub dd.pass-valid { font-size: 32px; letter-spacing: -.03em; line-height: 28px; }
+.hero-split .pass-bars { height: 28px; margin: 24px 0 12px; }
+.hero-split .pass-note { margin: 0; }
+@media(max-width:1050px) {
+  .hero-split { grid-template-columns: 1fr; gap: 48px; padding: 40px 0 0; }
+  .hero-split-text { padding-top: 0; }
+  .hero-split .pass { max-width: 560px; }
+}
+@media(max-width:650px) {
+  .hero-split { gap: 40px; padding: 28px 0 0; }
+  .hero-split h1 { font-size: clamp(36px, 9.6vw, 44px); line-height: 1.08; }
+  .hero-split h1 br { display: none; }
+  .hero-split-lede { font-size: 17px; line-height: 26px; margin-top: 20px; }
+  .hero-split .quickstart { margin-top: 24px; }
+  .hero-split .pass-main { padding: 24px 20px; }
+  .hero-split .pass-stub { padding: 20px 20px 24px; }
+  .hero-split .pass-stub dl { grid-template-columns: 1fr 1fr; gap: 16px; }
+  .hero-split .pass-stub dd { white-space: normal; }
+  .hero-split .pass-stub dl div:last-child { grid-column: 1 / -1; }
+}
 
 /* The live demo sample shown beneath the CI pass card when /guest/demo is up. */
 .demo-sample { display: flex; align-items: center; justify-content: space-between; gap: 28px; border: 1px solid var(--line); background: #fff; padding: 22px 26px; margin: 18px 0 0; }

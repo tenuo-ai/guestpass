@@ -1,8 +1,10 @@
 # <img src="docs/media/guestpass-mark.svg" alt="" height="30" align="absmiddle"> guestpass
 
-**Turn any machine into a scoped MCP server.**
+**Give your agent part of another machine.**
 
-Share exact files, commands and tools from any laptop, container, VM or CI runner. No shell, no copied secrets, and every session produces a signed record.
+The files, commands and tools you list, and nothing else: no shell, no copied secrets. Debug a failing CI job on the runner itself, or let an agent in a container use your laptop's tools. Every session produces a signed record.
+
+![Guestpass macOS menu-bar app showing a project approval card with exact files and commands, plus live session activity.](docs/media/mac-app-demo.gif)
 
 ```sh
 # npm (macOS and Linux)
@@ -14,29 +16,9 @@ brew install tenuo-ai/tap/guestpass
 guestpass demo
 ```
 
-For macOS, you can also install the signed, Apple-notarized menu-bar app via Homebrew (`brew install --cask tenuo-ai/tap/guestpass-app`) or download the universal `.dmg` from [GitHub Releases](https://github.com/tenuo-ai/guestpass/releases).
-
 `guestpass demo` runs a whole session on a sample project: it opens the dashboard, a script plays the agent, and nothing is sent anywhere. Works on macOS and Linux (`x64`, `arm64`) with Claude Code, Cursor and any MCP client. No account required.
 
-![Guestpass macOS menu-bar app showing a project approval card with exact files and commands, plus live session activity.](docs/media/mac-app-demo.gif)
-
-## How it works
-
-Run Guestpass on the **host** (the machine with the files, commands or credentials) to turn it into a temporary, scoped MCP server. The **agent** connects from somewhere else with a key: its own, or for a browser link, one the bridge holds for it.
-
-1. **Offer.** On the host, you list the files, commands and local MCP tools to expose, and set a deadline. That list is the guestpass.
-2. **Connect.** The agent connects as an MCP client with that key. The host admits only keys it trusts.
-3. **Call.** The host checks every call against the guestpass. Calls you mark for approval wait for you.
-4. **End.** You end the session, or the deadline passes. The host signs a record of every call, which you can verify offline.
-
-| Use case | Agent runs on | Host (MCP server) | How the host learns the agent's key |
-| --- | --- | --- | --- |
-| [Container or VPS agent](#run-your-agent-unattended-in-a-container-with-your-laptops-tools) | Docker container or VPS | Your laptop | `guestpass pair` on the laptop, `guestpass join` in the box |
-| [Failed CI runner](#debug-the-ci-job-that-only-fails-on-the-runner) | Your laptop | The failed CI runner | The repository variable `GUESTPASS_KEY` |
-| [Remote VM or container](docs/remote-host.md) | Your laptop | A container, staging VM or headless box | `guestpass expose --admit` (no SSH shell) |
-| [Check and fix your servers](docs/servers.md) | A container, VPS or your laptop | Your laptop, which runs the commands you pick over your own `ssh` | `guestpass pair` and `join` for a box, or an invitation for an agent on your laptop |
-| [Use your SSH key from a box](docs/ssh-sign-in.md) | A container or VPS | Your laptop, whose SSH agent signs each sign-in to the hosts you list | `guestpass join --ssh-sign-in`, or `guestpass expose --admit` with the box's key |
-| [A person helping you](docs/multi-user-sharing.md) | Their machine | Your laptop | A link you send; you approve when the key their page shows matches the one on your dashboard |
+For macOS, you can also install the signed, Apple-notarized menu-bar app via Homebrew (`brew install --cask tenuo-ai/tap/guestpass-app`) or download the universal `.dmg` from [GitHub Releases](https://github.com/tenuo-ai/guestpass/releases).
 
 ## Use cases
 
@@ -86,6 +68,24 @@ When a Linux or macOS job fails, the hold step keeps the runner up for your agen
 `GUESTPASS_KEY` is a repository variable holding your agent's public key: `guestpass identity` makes the key and prints the `gh variable set` line. When the job fails, its log prints a `guestpass connect` line to run on your machine. Only your key can use it, so it is safe in a public log. [CI debugging guide](docs/ci-debugging.md)
 
 To try it first, fork [tenuo-ai/guestpass-hold-demo](https://github.com/tenuo-ai/guestpass-hold-demo): its test passes on your machine and fails on the runner, and the job log does not say why.
+
+## How it works
+
+Run Guestpass on the **host** (the machine with the files, commands or credentials) to turn it into a temporary, scoped MCP server. The **agent** connects from somewhere else with a key: its own, or for a browser link, one the bridge holds for it.
+
+1. **Offer.** On the host, you list the files, commands and local MCP tools to expose, and set a deadline. That list is the guestpass.
+2. **Connect.** The agent connects as an MCP client with that key. The host admits only keys it trusts.
+3. **Call.** The host checks every call against the guestpass. Calls you mark for approval wait for you.
+4. **End.** You end the session, or the deadline passes. The host signs a record of every call, which you can verify offline.
+
+| Use case | Agent runs on | Host (MCP server) | How the host learns the agent's key |
+| --- | --- | --- | --- |
+| [Container or VPS agent](#run-your-agent-unattended-in-a-container-with-your-laptops-tools) | Docker container or VPS | Your laptop | `guestpass pair` on the laptop, `guestpass join` in the box |
+| [Failed CI runner](#debug-the-ci-job-that-only-fails-on-the-runner) | Your laptop | The failed CI runner | The repository variable `GUESTPASS_KEY` |
+| [Remote VM or container](docs/remote-host.md) | Your laptop | A container, staging VM or headless box | `guestpass expose --admit` (no SSH shell) |
+| [Check and fix your servers](docs/servers.md) | A container, VPS or your laptop | Your laptop, which runs the commands you pick over your own `ssh` | `guestpass pair` and `join` for a box, or an invitation for an agent on your laptop |
+| [Use your SSH key from a box](docs/ssh-sign-in.md) | A container or VPS | Your laptop, whose SSH agent signs each sign-in to the hosts you list | `guestpass join --ssh-sign-in`, or `guestpass expose --admit` with the box's key |
+| [A person helping you](docs/multi-user-sharing.md) | Their machine | Your laptop | A link you send; you approve when the key their page shows matches the one on your dashboard |
 
 ## Limits and where your data goes
 
