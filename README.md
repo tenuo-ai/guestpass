@@ -1,8 +1,8 @@
 # <img src="docs/media/guestpass-mark.svg" alt="" height="30" align="absmiddle"> guestpass
 
-**Turn any machine into a scoped MCP server.**
+**Give your agent part of another machine.**
 
-Share exact files, commands and tools from any laptop, container, VM or CI runner. No shell, no copied secrets, and every session produces a signed record.
+The files, commands and tools you list, and nothing else: no shell, no copied secrets. Debug a failing CI job on the runner itself, or let an agent in a container use your laptop's tools. Every session produces a signed record.
 
 ![Guestpass macOS menu-bar app showing a project approval card with exact files and commands, plus live session activity.](docs/media/mac-app-demo.gif)
 

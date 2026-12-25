@@ -1,9 +1,10 @@
 # guestpass
 
-**Turn any machine into a scoped MCP server.**
+**Give your agent part of another machine.**
 
-Share exact files, commands and tools from any laptop, container, VM or CI
-runner. No shell, no copied secrets, and every session produces a signed record.
+The files, commands and tools you list, and nothing else: no shell, no copied
+secrets. Debug a failing CI job on the runner itself, or let an agent in a
+container use your laptop's tools. Every session produces a signed record.
 
     npm install -g @tenuo/guestpass
     guestpass demo
