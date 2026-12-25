@@ -1,27 +1,58 @@
 # guestpass
 
-**Invite an AI agent to debug on your machine.**
+**Turn any machine into a scoped MCP server.**
 
-Send the person helping you a guestpass: a link that lets their AI agent read
-the files and run the commands you pick, for as long as you allow. You approve
-who connects, watch every call, end access when you like, and keep a signed
-record of the session. No installation is required on their side.
+Share exact files, commands and tools from any laptop, container, VM or CI
+runner. No shell, no copied secrets, and every session produces a signed record.
 
-Try both sides of a session on a sample project. It takes about a minute, and
-nothing leaves your machine:
+    npm install -g @tenuo/guestpass
+    guestpass demo
 
-    npx @tenuo/guestpass demo
+`guestpass demo` runs a whole session on a sample project: it opens the
+dashboard, a script plays the agent, and nothing is sent anywhere. Works on
+macOS and Linux (`x64`, `arm64`) with Claude Code, Cursor and any MCP client.
+No account required.
 
-Then share from the project that fails:
+![Guestpass macOS menu-bar app showing a project approval card with exact files and commands, plus live session activity.](https://raw.githubusercontent.com/tenuo-ai/guestpass/main/docs/media/mac-app-demo.gif)
 
-    npx @tenuo/guestpass expose . --gateway https://guest.tenuo.ai --open -- npm run build
+## Run your agent unattended in a container, with your laptop's tools
 
-The command opens a private dashboard on your machine. Pick what your guest may
-use, send them the link, and approve them when they open it.
+Run your agent without permission prompts in Docker or on a VPS, and let it use
+the files, commands and local MCP servers you list on your laptop. Your
+credentials stay on your laptop.
 
-Guides are at [guest.tenuo.ai/guides](https://guest.tenuo.ai/guides), and the
-source is at [github.com/tenuo-ai/guestpass](https://github.com/tenuo-ai/guestpass).
-Guestpass runs on macOS and Linux, x64 and arm64.
+    # On your laptop (once): prints a 6-digit pairing code
+    guestpass pair
+
+    # In the container or VPS (once), with its MCP clients stopped
+    guestpass join 605-271 --name my-box --claude --clients-stopped
+
+    # On your laptop: share a project
+    guestpass expose . --read package.json --listen -- npm test
+
+[Container and VPS guide](https://guest.tenuo.ai/guides/throwaway-box)
+
+## Debug the CI job that only fails on the runner
+
+When a Linux or macOS GitHub Actions job fails, the hold step keeps the runner
+up for your agent. Your agent reads the files you listed and reruns the exact
+commands you listed, offline and without the job's secrets. The step ends with
+a summary on the job page and a signed record.
+
+    - if: failure()
+      uses: tenuo-ai/guestpass-hold@vVERSION
+      with:
+        admit: ${{ vars.GUESTPASS_KEY }}
+        list: .
+        read: test-results/failure.json
+        run: '["npm","test"]'
+
+`guestpass identity` makes your agent's key and prints the line that sets
+`GUESTPASS_KEY`. [CI debugging guide](https://guest.tenuo.ai/guides/ci-debugging)
+
+More use cases and all guides are at
+[guest.tenuo.ai/guides](https://guest.tenuo.ai/guides), and the source is at
+[github.com/tenuo-ai/guestpass](https://github.com/tenuo-ai/guestpass).
 
 ## When a repository's bot asks you to share
 

@@ -2517,6 +2517,7 @@ async fn gateway_serves_head_favicon_robots_guide_js_and_html_404() {
     // page's own policy allows. The page serves the still, and its script
     // plays the recording, which a button stops.
     for (path, kind, magic) in [
+        ("/social-card.jpg", "image/jpeg", &[0xff, 0xd8][..]),
         ("/ci-demo.gif", "image/gif", &b"GIF8"[..]),
         ("/container-demo.gif", "image/gif", &b"GIF8"[..]),
         ("/ci-demo.jpg", "image/jpeg", &[0xff, 0xd8][..]),
@@ -2536,6 +2537,25 @@ async fn gateway_serves_head_favicon_robots_guide_js_and_html_404() {
         )));
     }
     assert_eq!(page.matches("class=\"secondary demo-toggle\"").count(), 3);
+
+    // A link to the site is shown with a large picture, named by this
+    // bridge's own public address: a preview needs the address in full.
+    let home = http
+        .get(format!("{origin}/"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(home.contains(&format!(
+        "<meta property=\"og:image\" content=\"{origin}/social-card.jpg\">"
+    )));
+    assert!(home.contains("<meta name=\"twitter:card\" content=\"summary_large_image\">"));
+    assert!(home.contains(&format!(
+        "<meta name=\"twitter:image\" content=\"{origin}/social-card.jpg\">"
+    )));
+    assert!(!home.contains("{{origin}}"));
 
     let robots = http
         .get(format!("{origin}/robots.txt"))

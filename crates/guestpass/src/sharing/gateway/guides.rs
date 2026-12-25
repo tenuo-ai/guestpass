@@ -74,16 +74,19 @@ const GUIDES: &[Guide] = &[
 const REPOSITORY: &str = "https://github.com/tenuo-ai/guestpass/blob/main/";
 const SHELL: &str = include_str!("guide.html");
 
-fn escape(text: &str) -> String {
+pub(super) fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
 }
 
-fn shell(title: &str, description: &str, body: &str) -> String {
+/// A page in the guides' frame. `origin` is this bridge's public address,
+/// which the link-preview image needs in full.
+fn shell(origin: &str, title: &str, description: &str, body: &str) -> String {
     SHELL
         .replace("{{version}}", env!("CARGO_PKG_VERSION"))
+        .replace("{{origin}}", &escape(origin))
         .replace("{{title}}", &escape(title))
         .replace("{{description}}", &escape(description))
         .replace("{{body}}", body)
@@ -215,7 +218,7 @@ fn render(guide: &Guide) -> (String, Vec<(String, String)>) {
 }
 
 /// The list of guides.
-pub(super) fn index() -> String {
+pub(super) fn index(origin: &str) -> String {
     let mut body = String::from(
         "<p class=\"eyebrow\">GUIDES</p><h1>Guides</h1><p class=\"guide-lede\">Turn any machine into a scoped MCP server, with only the files, exact commands and local tools you list. Start with pairing a container or VPS agent to your laptop, or debugging a failing CI runner. The others cover headless hosts, sharing with a teammate, GitHub issue triage, Kubernetes and running your own bridge.</p><div class=\"scope-table\">",
     );
@@ -229,6 +232,7 @@ pub(super) fn index() -> String {
     }
     body.push_str("</div>");
     shell(
+        origin,
         "Guides",
         "Guides for debugging a failing CI job, running an agent unattended in a container with your laptop's tools, sharing with a person helping you, GitHub issue triage, Kubernetes and running your own bridge.",
         &body,
@@ -236,7 +240,7 @@ pub(super) fn index() -> String {
 }
 
 /// One guide, or `None` for a name that is not one.
-pub(super) fn page(slug: &str) -> Option<String> {
+pub(super) fn page(origin: &str, slug: &str) -> Option<String> {
     let canonical = if slug == "gateway" { "bridge" } else { slug };
     let pos = GUIDES.iter().position(|g| g.slug == canonical)?;
     let guide = &GUIDES[pos];
@@ -277,13 +281,14 @@ pub(super) fn page(slug: &str) -> Option<String> {
         "<p class=\"eyebrow\"><a href=\"/guides\">GUIDES</a></p>{toc_html}<article class=\"guide\">{rendered}</article>{pager}<p class=\"fine-print\">This page is <a href=\"{REPOSITORY}{}\">{}</a> in the repository.</p>",
         guide.path, guide.path
     );
-    Some(shell(guide.title, guide.about, &body))
+    Some(shell(origin, guide.title, guide.about, &body))
 }
 
 /// Styled 404 page for browser requests to unknown routes.
-pub(super) fn not_found() -> String {
+pub(super) fn not_found(origin: &str) -> String {
     let body = "<section class=\"not-found\"><span class=\"step\">404</span><h1>Page not found</h1><p class=\"guide-lede\">This address does not exist on this Guestpass bridge. If you followed an invitation or request link, check that the full link was copied.</p><div class=\"hero-actions\"><a class=\"button\" href=\"/\">Back to home <span aria-hidden=\"true\">→</span></a><a class=\"text-link\" href=\"/guides\">Browse guides</a><a class=\"text-link\" href=\"/send\">Send a guestpass</a></div></section>";
     shell(
+        origin,
         "Page not found",
         "The requested page was not found on this Guestpass bridge.",
         body,
@@ -294,6 +299,9 @@ pub(super) fn not_found() -> String {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// The public address of the bridge these pages are drawn for.
+    const AT: &str = "https://share.example";
 
     #[test]
     fn links_between_guides_stay_on_the_site() {
@@ -308,7 +316,7 @@ mod tests {
             ),
             "/guides/bridge#operate-it"
         );
-        assert!(page("gateway").is_some());
+        assert!(page(AT, "gateway").is_some());
         assert_eq!(
             link("deploy/gateway/README.md", "../demo/project"),
             format!("{REPOSITORY}deploy/demo/project")
@@ -327,9 +335,19 @@ mod tests {
     #[test]
     fn every_guide_renders_with_anchors_and_no_markup_of_its_own() {
         for guide in GUIDES {
-            let page = page(guide.slug).unwrap();
+            let page = page(AT, guide.slug).unwrap();
             assert!(page.contains("<h1 id="), "{}", guide.slug);
             assert!(page.contains("</footer>"), "{}", guide.slug);
+            // A link to the guide is shown with the site's picture, at this
+            // bridge's own address.
+            assert!(
+                page.contains(
+                    "<meta property=\"og:image\" content=\"https://share.example/social-card.jpg\">"
+                ),
+                "{}",
+                guide.slug
+            );
+            assert!(!page.contains("{{origin}}"), "{}", guide.slug);
             // No link is left pointing at a file beside the page.
             for href in page.split("href=\"").skip(1) {
                 let href = href.split('"').next().unwrap();
@@ -347,12 +365,12 @@ mod tests {
             "share-tools-from-an-mcp-server"
         );
         assert!(
-            page("sharing")
+            page(AT, "sharing")
                 .unwrap()
                 .contains("id=\"share-tools-from-an-mcp-server\"")
         );
-        assert!(page("no-such-guide").is_none());
-        assert!(index().contains("/guides/github"));
+        assert!(page(AT, "no-such-guide").is_none());
+        assert!(index(AT).contains("/guides/github"));
         // Raw HTML in a file is shown as text.
         let raw = Guide {
             slug: "x",
@@ -362,11 +380,11 @@ mod tests {
             source: "# T\n\n<script>alert(1)</script>\n",
         };
         assert!(!render(&raw).0.contains("<script>"));
-        let sharing = page("sharing").unwrap();
+        let sharing = page(AT, "sharing").unwrap();
         assert!(sharing.contains("class=\"guide-toc\""));
         assert!(sharing.contains("class=\"heading-anchor\""));
         assert!(sharing.contains("class=\"guide-pager\""));
-        assert!(not_found().contains("Page not found"));
+        assert!(not_found(AT).contains("Page not found"));
     }
 
     /// The guide pages and the main page share one header and footer.

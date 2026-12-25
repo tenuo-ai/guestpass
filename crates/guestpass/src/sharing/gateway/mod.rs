@@ -1328,12 +1328,13 @@ fn request_error(
         json!({"error":"invalid_request","error_description":"This request is unavailable. Reopen your invitation in the same browser, or contact the owner if the problem continues."}),
     )
 }
-/// The page, with this build's version in its footer.
-fn guest_page() -> &'static str {
+/// The page, with this build's version in its footer and this bridge's
+/// public address where a link preview needs it in full.
+fn guest_page(origin: &str) -> String {
     static PAGE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         include_str!("guest.html").replace("{{version}}", env!("CARGO_PKG_VERSION"))
     });
-    &PAGE
+    PAGE.replace("{{origin}}", &guides::escape(origin))
 }
 const FAVICON_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 30\"><path fill=\"#ba3c21\" d=\"M0 0h24v12l-3.4 3L24 18v12H0V18l3.4-3L0 12z\"/><text x=\"12\" y=\"21\" text-anchor=\"middle\" fill=\"#fff\" font-family=\"Georgia,serif\" font-weight=\"700\" font-size=\"20\">g</text></svg>";
 const ROBOTS_TXT: &str = "User-agent: *\nAllow: /\nDisallow: /r/\nDisallow: /login\nDisallow: /consent\nDisallow: /passes\nDisallow: /guest/\nDisallow: /oauth/\nDisallow: /mcp\n";
@@ -1589,7 +1590,7 @@ async fn handle(
                 return Ok(head_response(
                     200,
                     "text/html; charset=utf-8",
-                    guest_page(),
+                    guest_page(&state.origin),
                     is_head,
                 ));
             }
@@ -1617,10 +1618,11 @@ async fn handle(
                     is_head,
                 ));
             }
-            // The recordings on the home page, of real sessions, and a still
-            // frame of each. They may be kept for an hour: they change only
-            // with a build.
-            "/ci-demo.gif"
+            // The recordings on the home page, of real sessions, a still frame
+            // of each, and the picture a link to this site is shown with. They
+            // may be kept for an hour: they change only with a build.
+            "/social-card.jpg"
+            | "/ci-demo.gif"
             | "/container-demo.gif"
             | "/mac-app-demo.gif"
             | "/ci-demo.jpg"
@@ -1646,6 +1648,10 @@ async fn handle(
                     "/ci-demo.jpg" => (
                         "image/jpeg",
                         include_bytes!("../../../../../docs/media/ci-demo.jpg"),
+                    ),
+                    "/social-card.jpg" => (
+                        "image/jpeg",
+                        include_bytes!("../../../../../docs/media/social-card.jpg"),
                     ),
                     _ => (
                         "image/jpeg",
@@ -1695,7 +1701,7 @@ async fn handle(
                 return Ok(head_response(
                     200,
                     "text/html; charset=utf-8",
-                    guides::index(),
+                    guides::index(&state.origin),
                     is_head,
                 ));
             }
@@ -1706,17 +1712,17 @@ async fn handle(
             return Ok(head_response(
                 200,
                 "text/html; charset=utf-8",
-                guest_page(),
+                guest_page(&state.origin),
                 is_head,
             ));
         }
         if let Some(slug) = path.strip_prefix("/guides/") {
-            return Ok(match guides::page(slug) {
+            return Ok(match guides::page(&state.origin, slug) {
                 Some(page) => head_response(200, "text/html; charset=utf-8", page, is_head),
                 None if wants_html => head_response(
                     404,
                     "text/html; charset=utf-8",
-                    guides::not_found(),
+                    guides::not_found(&state.origin),
                     is_head,
                 ),
                 None => head_response(
@@ -2317,7 +2323,7 @@ async fn handle(
         return Ok(head_response(
             404,
             "text/html; charset=utf-8",
-            guides::not_found(),
+            guides::not_found(&state.origin),
             is_head,
         ));
     }
