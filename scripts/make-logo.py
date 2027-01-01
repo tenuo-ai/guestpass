@@ -58,8 +58,9 @@ with open(f"{out}/guestpass-mark.svg", "w") as mark:
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 30">'
         f"<style>.t{{fill:{NAVY}}}.g{{fill:{WHITE}}}"
         f"@media (prefers-color-scheme:dark){{.t{{fill:{WHITE}}}.g{{fill:{NAVY}}}}}</style>"
-        f'<path class="t" d="{MARK}"/>'
-        f'<path class="g" d="{g_path}"/>'
+        # The fills are what shows where a viewer ignores the stylesheet.
+        f'<path class="t" fill="{NAVY}" d="{MARK}"/>'
+        f'<path class="g" fill="{WHITE}" d="{g_path}"/>'
         "</svg>\n"
     )
 

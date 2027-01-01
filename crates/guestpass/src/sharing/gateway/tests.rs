@@ -2511,7 +2511,12 @@ async fn gateway_serves_head_favicon_robots_guide_js_and_html_404() {
             .unwrap()
             .starts_with("image/svg+xml")
     );
-    assert!(fav.text().await.unwrap().contains("<svg"));
+    // This response's policy blocks the favicon's inline stylesheet when the
+    // file is opened by itself, so each shape also carries its own fill.
+    let fav = fav.text().await.unwrap();
+    assert!(fav.contains("<svg"));
+    assert!(fav.contains(r##"<path class="t" fill="#001848""##), "{fav}");
+    assert!(fav.contains(r##"<text class="g" fill="#fff""##), "{fav}");
 
     // The home page's recordings and their still frames are images the
     // page's own policy allows. The page serves the still, and its script

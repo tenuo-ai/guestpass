@@ -1335,7 +1335,9 @@ fn guest_page() -> &'static str {
     });
     &PAGE
 }
-const FAVICON_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 30\"><style>.t{fill:#001848}.g{fill:#fff}@media (prefers-color-scheme:dark){.t{fill:#fff}.g{fill:#001848}}</style><path class=\"t\" d=\"M0 0h24v12l-3.4 3L24 18v12H0V18l3.4-3L0 12z\"/><text class=\"g\" x=\"12\" y=\"21\" text-anchor=\"middle\" font-family=\"Georgia,serif\" font-weight=\"700\" font-size=\"20\">g</text></svg>";
+// The fill attributes are what shows where the page's policy blocks the
+// inline stylesheet, as it does when this file is opened by itself.
+const FAVICON_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 30\"><style>.t{fill:#001848}.g{fill:#fff}@media (prefers-color-scheme:dark){.t{fill:#fff}.g{fill:#001848}}</style><path class=\"t\" fill=\"#001848\" d=\"M0 0h24v12l-3.4 3L24 18v12H0V18l3.4-3L0 12z\"/><text class=\"g\" fill=\"#fff\" x=\"12\" y=\"21\" text-anchor=\"middle\" font-family=\"Georgia,serif\" font-weight=\"700\" font-size=\"20\">g</text></svg>";
 const ROBOTS_TXT: &str = "User-agent: *\nAllow: /\nDisallow: /r/\nDisallow: /login\nDisallow: /consent\nDisallow: /passes\nDisallow: /guest/\nDisallow: /oauth/\nDisallow: /mcp\n";
 
 fn response(
