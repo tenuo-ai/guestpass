@@ -6,7 +6,11 @@
   --ink: #222521;
   --muted: #62655f;
   --line: #d3d2c9;
-  --accent: #ba3c21;
+  --accent: #305ba9;
+  --action: #001848;
+  --action-hover: #14306b;
+  --mark: #001848;
+  --danger: #b93333;
   --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
 }
 * { box-sizing: border-box; }
@@ -16,7 +20,7 @@ main { max-width: 1240px; margin: auto; padding: 0 48px; }
 a { color: inherit; text-underline-offset: 4px; }
 header { min-height: 94px; display: flex; align-items: center; justify-content: space-between; gap: 24px; border-bottom: 1px solid var(--ink); }
 .brand { display: inline-flex; align-items: center; gap: 9px; font-size: 29px; font-weight: 650; letter-spacing: -1.5px; text-decoration: none; }
-.brand-mark { display: inline-grid; place-items: center; width: 24px; height: 30px; background: var(--accent); color: #fff; font: 700 23px/1 Georgia, serif; padding-bottom: 3px; clip-path: polygon(0 0,100% 0,100% 40%,86% 50%,100% 60%,100% 100%,0 100%,0 60%,14% 50%,0 40%); }
+.brand-mark { display: inline-grid; place-items: center; width: 24px; height: 30px; background: var(--mark); color: #fff; font: 700 23px/1 Georgia, serif; padding-bottom: 3px; clip-path: polygon(0 0,100% 0,100% 40%,86% 50%,100% 60%,100% 100%,0 100%,0 60%,14% 50%,0 40%); }
 nav { display: flex; align-items: center; gap: 28px; font-size: 13px; }
 nav a { text-decoration: none; white-space: nowrap; }
 nav a:hover { text-decoration: underline; }
@@ -30,10 +34,11 @@ nav a[aria-current="page"] { text-decoration: underline; text-underline-offset: 
 .hero { display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 36px; align-items: end; padding: 29px 0 48px; }
 h1 { font-size: clamp(42px, 5.3vw, 68px); font-weight: 500; line-height: 1.04; letter-spacing: -3.4px; margin: 0; }
 .hero-aside > p:first-child { margin: 0 0 22px; font-size: 15px; line-height: 1.55; }
-.button, button { display: inline-flex; align-items: center; justify-content: space-between; gap: 32px; background: var(--accent); color: #fff; border: 1px solid var(--accent); border-radius: 0; padding: 12px 18px; font: 500 14px/1.4 "Helvetica Neue", Helvetica, Arial, sans-serif; text-decoration: none; cursor: pointer; white-space: nowrap; flex-shrink: 0; }
-.button:hover, button:hover { background: #8f2d18; border-color: #8f2d18; }
+.button, button { display: inline-flex; align-items: center; justify-content: space-between; gap: 32px; background: var(--action); color: #fff; border: 1px solid var(--action); border-radius: 0; padding: 12px 18px; font: 500 14px/1.4 "Helvetica Neue", Helvetica, Arial, sans-serif; text-decoration: none; cursor: pointer; white-space: nowrap; flex-shrink: 0; }
+.button:hover, button:hover { background: var(--action-hover); border-color: var(--action-hover); }
 button:disabled { opacity: .55; cursor: wait; }
 button.secondary { background: transparent; color: var(--ink); border-color: var(--line); }
+button.secondary:hover { background: var(--ink); color: #fff; border-color: var(--ink); }
 .small, .muted { color: var(--muted); font-size: 12px; line-height: 1.6; }
 .hero-aside .small { margin: 14px 0 0; }
 h2 { font-size: 32px; font-weight: 500; line-height: 1.15; letter-spacing: -1px; margin: 0 0 20px; }
@@ -86,7 +91,7 @@ footer { display: flex; align-items: center; gap: 28px; justify-content: space-b
 footer .brand { font-size: 22px; }
 footer .brand-mark { width: 18px; height: 23px; font-size: 18px; }
 footer p { margin: 0; font-size: 12px; color: var(--muted); }
-:focus-visible { outline: 2px solid #244fa2; outline-offset: 5px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 5px; }
 [hidden] { display: none !important; }
 @media(max-width:1050px) {
   main { padding: 0 32px; }
@@ -162,40 +167,40 @@ footer p { margin: 0; font-size: 12px; color: var(--muted); }
 .text-link { font-size: 14px; font-weight: 550; }
 
 /* The example, drawn as the pass it is: a body and a tear-off stub. */
-.pass { position: relative; display: grid; grid-template-columns: minmax(0,1fr) 270px; background: #192b43; color: #f9f7f0; border-radius: 14px; }
+.pass { position: relative; display: grid; grid-template-columns: minmax(0,1fr) 270px; background: #001848; color: #f9f7f0; border-radius: 14px; }
 .pass-main { padding: 30px 34px 32px; }
 .pass-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin-bottom: 26px; }
 .pass-brand { display: inline-flex; align-items: center; gap: 8px; font-size: 20px; font-weight: 650; letter-spacing: -.8px; }
-.pass-brand .brand-mark { width: 17px; height: 22px; font-size: 17px; }
-.pass-kind { font: 11px/1.5 var(--mono); letter-spacing: .3px; color: #b7c2cf; border: 1px solid #55657a; border-radius: 99px; padding: 3px 11px; }
+.pass-brand .brand-mark { width: 17px; height: 22px; font-size: 17px; background: #fff; color: var(--mark); }
+.pass-kind { font: 11px/1.5 var(--mono); letter-spacing: .3px; color: #afc8f4; border: 1px solid #20427d; border-radius: 99px; padding: 3px 11px; }
 .pass-tabs { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.pass-tab { background: transparent; color: #c3cdd8; border: 1px solid #55657a; border-radius: 99px; padding: 4px 12px; gap: 0; font: 11px/1.5 var(--mono); letter-spacing: .2px; }
-.pass-tab:hover { background: rgba(249,247,240,.12); border-color: #9fadbd; color: #f9f7f0; }
-.pass-tab[aria-selected="true"] { background: #f9f7f0; border-color: #f9f7f0; color: #192b43; font-weight: 600; }
-.pass-tab:focus-visible { outline: 2px solid #e5a18d; outline-offset: 3px; }
+.pass-tab { background: transparent; color: #c3d9ff; border: 1px solid #20427d; border-radius: 99px; padding: 4px 12px; gap: 0; font: 11px/1.5 var(--mono); letter-spacing: .2px; }
+.pass-tab:hover { background: rgba(249,247,240,.12); border-color: #8fa9d8; color: #f9f7f0; }
+.pass-tab[aria-selected="true"] { background: #f9f7f0; border-color: #f9f7f0; color: #001848; font-weight: 600; }
+.pass-tab:focus-visible { outline: 2px solid #73a5ff; outline-offset: 3px; }
 .pass h2 { font-size: 30px; letter-spacing: -.8px; margin: 0 0 12px; }
-.pass-story { max-width: 600px; font-size: 15px; color: #d2dae3; margin: 0 0 28px; }
+.pass-story { max-width: 600px; font-size: 15px; color: #dce9ff; margin: 0 0 28px; }
 .pass-lists { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; }
-.pass-lists h3 { font: 11px/1.5 var(--mono); letter-spacing: .3px; text-transform: uppercase; color: #b7c2cf; margin: 0 0 12px; }
+.pass-lists h3 { font: 11px/1.5 var(--mono); letter-spacing: .3px; text-transform: uppercase; color: #afc8f4; margin: 0 0 12px; }
 .pass-lists ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .pass-lists li { display: flex; align-items: center; gap: 10px; font-size: 14px; }
 .pass-lists li::before { flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font: 700 12px/1 var(--mono); }
 .allowed li { font: 13px/1.5 var(--mono); }
-.allowed li::before { content: "\2713"; background: #d96a4b; color: #192b43; }
-.refused li { color: #9fadbd; }
-.refused li::before { content: "\00d7"; border: 1px solid #55657a; color: #9fadbd; }
-.pass-stub { position: relative; display: flex; flex-direction: column; padding: 30px 28px 26px; border-left: 2px dashed #55657a; }
+.allowed li::before { content: "\2713"; background: #508fff; color: #001848; }
+.refused li { color: #8fa9d8; }
+.refused li::before { content: "\00d7"; border: 1px solid #20427d; color: #8fa9d8; }
+.pass-stub { position: relative; display: flex; flex-direction: column; padding: 30px 28px 26px; border-left: 2px dashed #20427d; }
 /* The notches where the stub tears off, in the page's own colour. */
 .pass-stub::before, .pass-stub::after { content: ""; position: absolute; left: -13px; width: 24px; height: 24px; border-radius: 50%; background: #f5f3ed; }
 .pass-stub::before { top: -12px; }
 .pass-stub::after { bottom: -12px; }
 .pass-stub dl { margin: 0; display: grid; gap: 18px; }
-.pass-stub dt { font: 11px/1.5 var(--mono); letter-spacing: .3px; color: #b7c2cf; margin-bottom: 3px; }
+.pass-stub dt { font: 11px/1.5 var(--mono); letter-spacing: .3px; color: #afc8f4; margin-bottom: 3px; }
 .pass-stub dd { margin: 0; font-size: 15px; }
-.pass-stub dd.pass-valid { font-size: 38px; font-weight: 500; letter-spacing: -1.4px; line-height: 1.1; color: #e5a18d; }
+.pass-stub dd.pass-valid { font-size: 38px; font-weight: 500; letter-spacing: -1.4px; line-height: 1.1; color: #73a5ff; }
 .pass-bars { height: 34px; margin: 24px 0 14px; opacity: .55; background: repeating-linear-gradient(90deg, #f9f7f0 0 2px, transparent 2px 5px, #f9f7f0 5px 6px, transparent 6px 11px, #f9f7f0 11px 14px, transparent 14px 17px); }
-.pass-note { margin: auto 0 0; font-size: 12px; line-height: 1.5; color: #c3cdd8; }
-.pass-scope { margin: 18px 0 0; font-size: 12px; line-height: 1.55; color: #b7c2cf; max-width: 600px; }
+.pass-note { margin: auto 0 0; font-size: 12px; line-height: 1.5; color: #c3d9ff; }
+.pass-scope { margin: 18px 0 0; font-size: 12px; line-height: 1.55; color: #afc8f4; max-width: 600px; }
 .works-with { display: grid; grid-template-columns: 80px minmax(0,1fr); gap: 24px; border-top: 1px solid var(--ink); margin-top: 6px; padding-top: 22px; }
 .works-label { font: 11px/1.5 var(--mono); letter-spacing: .3px; color: var(--accent); padding-top: 3px; }
 .works-with p { font-size: 15px; margin: 0; max-width: 630px; }
@@ -208,7 +213,7 @@ footer p { margin: 0; font-size: 12px; color: var(--muted); }
   .pass-main { padding: 22px 20px 24px; }
   .pass h2 { font-size: 24px; }
   .pass-lists { grid-template-columns: 1fr; gap: 22px; }
-  .pass-stub { border-left: 0; border-top: 2px dashed #55657a; padding: 22px 20px; }
+  .pass-stub { border-left: 0; border-top: 2px dashed #20427d; padding: 22px 20px; }
   .pass-stub::before, .pass-stub::after { top: -13px; bottom: auto; }
   .pass-stub::before { left: -12px; }
   .pass-stub::after { left: auto; right: -12px; }
@@ -303,7 +308,7 @@ nav a.star:hover { background: var(--ink); color: #fff; text-decoration: none; }
 .tool-result-actions { display: flex; align-items: center; gap: 8px; }
 .tool-result-actions button { padding: 6px 12px; font-size: 12px; gap: 8px; }
 .tool-result pre { margin: 0; }
-.tool-result.is-error pre { border-left: 3px solid var(--accent); background: #fdf3f1; }
+.tool-result.is-error pre { border-left: 3px solid var(--danger); background: #fbeded; }
 
 /* The helper's pages are for one task: the site menu stays out of the way. */
 .helper header nav a:not([href="/guides"]) { display: none; }

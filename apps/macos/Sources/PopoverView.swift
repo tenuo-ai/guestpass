@@ -1,7 +1,21 @@
 import AppKit
 import SwiftUI
 
-let brandAccent = Color(red: 0.73, green: 0.24, blue: 0.13) // #ba3c21
+/// Accent for icons, tinted panels and prominent buttons. Dark mode takes the
+/// lighter blue so icons stay visible on a dark window.
+let brandAccent = Color(NSColor(name: nil) { appearance in
+    isDark(appearance)
+        ? NSColor(srgbRed: 0.251, green: 0.459, blue: 0.831, alpha: 1) // #4075d4
+        : NSColor(srgbRed: 0.188, green: 0.357, blue: 0.663, alpha: 1) // #305ba9
+})
+private let brandNavy = NSColor(srgbRed: 0, green: 0.094, blue: 0.282, alpha: 1) // #001848
+private func isDark(_ appearance: NSAppearance) -> Bool {
+    appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+}
+/// The guestpass mark: a navy tile with a white "g", and the reverse in dark
+/// mode, where a navy tile would disappear into the window.
+let brandMarkFill = Color(NSColor(name: nil) { isDark($0) ? .white : brandNavy })
+let brandMarkGlyph = Color(NSColor(name: nil) { isDark($0) ? brandNavy : .white })
 
 /// Notched boarding-pass mark matching `docs/media/guestpass-logo-light.svg`.
 struct BoardingPassShape: Shape {
@@ -34,10 +48,10 @@ struct BoardingPassMark: View {
         let width = height * (24.0 / 30.0)
         ZStack {
             BoardingPassShape()
-                .fill(brandAccent)
+                .fill(brandMarkFill)
             Text("g")
                 .font(.custom("Georgia-Bold", size: height * 0.66))
-                .foregroundColor(.white)
+                .foregroundColor(brandMarkGlyph)
                 .offset(y: -height * 0.04)
         }
         .frame(width: width, height: height)
