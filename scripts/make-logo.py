@@ -47,20 +47,28 @@ bottom = max(30, baseline - hh.descent * s)
 pad = 1
 vb = f"0 {top - pad:.2f} {end + pad:.2f} {bottom - top + 2 * pad:.2f}"
 
-# The README pairs this mark with a heading in the page's own text color.
+# The mark is navy with a white "g" on light backgrounds and the reverse on
+# dark ones, where a navy tile would disappear.
+NAVY, WHITE = "#001848", "#fff"
+
+# The README pairs this mark with a heading in the page's own text color, so
+# the one file follows the reader's light or dark setting.
 with open(f"{out}/guestpass-mark.svg", "w") as mark:
     mark.write(
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 30">'
-        f'<path fill="#ba3c21" d="{MARK}"/>'
-        f'<path fill="#fff" d="{g_path}"/>'
+        f"<style>.t{{fill:{NAVY}}}.g{{fill:{WHITE}}}"
+        f"@media (prefers-color-scheme:dark){{.t{{fill:{WHITE}}}.g{{fill:{NAVY}}}}}</style>"
+        # The fills are what shows where a viewer ignores the stylesheet.
+        f'<path class="t" fill="{NAVY}" d="{MARK}"/>'
+        f'<path class="g" fill="{WHITE}" d="{g_path}"/>'
         "</svg>\n"
     )
 
-for name, ink in (("light", "#222521"), ("dark", "#f5f3ed")):
+for name, ink, tile, glyph in (("light", "#222521", NAVY, WHITE), ("dark", "#f5f3ed", WHITE, NAVY)):
     svg = (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{vb}" role="img" aria-label="guestpass">'
-        f'<path fill="#ba3c21" d="{MARK}"/>'
-        f'<path fill="#fff" d="{g_path}"/>'
+        f'<path fill="{tile}" d="{MARK}"/>'
+        f'<path fill="{glyph}" d="{g_path}"/>'
         f'<path fill="{ink}" d="{word_path}"/>'
         "</svg>\n"
     )

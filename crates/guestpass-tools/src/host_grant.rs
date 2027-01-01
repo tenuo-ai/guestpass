@@ -35,7 +35,7 @@ impl SecretSource {
                 && meta.mode() & 0o077 == 0
                 && self.matches(&meta)
         };
-        self.file.metadata().is_ok_and(&valid) && self.path.symlink_metadata().is_ok_and(valid)
+        self.file.metadata().is_ok_and(valid) && self.path.symlink_metadata().is_ok_and(valid)
     }
 }
 
